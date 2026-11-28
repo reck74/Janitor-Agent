@@ -224,20 +224,27 @@ inject_env() {
     dash_pass=$(grep '^WAHA_DASHBOARD_PASSWORD=' "$ENV_FILE" | cut -d= -f2)
     swagger_pass=$(grep '^WHATSAPP_SWAGGER_PASSWORD=' "$ENV_FILE" | cut -d= -f2)
 
-    # Eliminar vars previas para evitar duplicados
-    sed -i '/^WAHA_BASE_URL=/d'           "$JANITOR_ENV" 2>/dev/null || true
-    sed -i '/^WAHA_API_KEY=/d'            "$JANITOR_ENV" 2>/dev/null || true
-    sed -i '/^WAHA_DASHBOARD_PASSWORD=/d' "$JANITOR_ENV" 2>/dev/null || true
-    sed -i '/^WAHA_SWAGGER_PASSWORD=/d'   "$JANITOR_ENV" 2>/dev/null || true
-
+    # Reemplaza el bloque entero (cabecera, claves y las líneas en blanco que lo preceden),
+    # también los duplicados que dejaron versiones anteriores: N deploys dejan el mismo
+    # archivo. El resto de líneas no se toca; se escribe sobre el mismo archivo (mismo dueño).
+    local header="# WAHA — WhatsApp HTTP API (self-hosted local)" tmp
+    [ -f "$JANITOR_ENV" ] || (umask 077 && : > "$JANITOR_ENV")
+    tmp=$(mktemp "${JANITOR_ENV}.XXXXXX")
+    awk -v header="$header" '
+        /^[[:space:]]*$/ { pending = pending $0 "\n"; next }
+        $0 == header || /^(WAHA_BASE_URL|WAHA_API_KEY|WAHA_DASHBOARD_PASSWORD|WAHA_SWAGGER_PASSWORD)=/ { pending = ""; next }
+        { printf "%s", pending; pending = ""; print }
+    ' "$JANITOR_ENV" > "$tmp"
     {
         echo ""
-        echo "# WAHA — WhatsApp HTTP API (self-hosted local)"
+        echo "$header"
         echo "WAHA_BASE_URL=http://127.0.0.1:3000"
         echo "WAHA_API_KEY=${api_key}"
         echo "WAHA_DASHBOARD_PASSWORD=${dash_pass}"
         echo "WAHA_SWAGGER_PASSWORD=${swagger_pass}"
-    } >> "$JANITOR_ENV"
+    } >> "$tmp"
+    cat "$tmp" > "$JANITOR_ENV"
+    rm -f "$tmp"
 
     chmod 600 "$JANITOR_ENV"
     log_info "Vars inyectadas en $JANITOR_ENV (WAHA_BASE_URL, WAHA_API_KEY, WAHA_DASHBOARD_PASSWORD, WAHA_SWAGGER_PASSWORD)"

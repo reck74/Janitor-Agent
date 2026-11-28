@@ -21,6 +21,9 @@ changes are documented in the upstream release notes.
   senders only; everyone else falls through to upstream's pairing / ignore handling.
 
 ### Fixed
+- `janitor services deploy waha` added a blank line and its `# WAHA — …` header to the
+  profile `.env` on every redeploy. It now replaces its own block, so N redeploys leave
+  the same file and the duplicates left by earlier runs are removed.
 - `janitor update` failed at "Restoring local changes" with `package-lock.json`
   would be overwritten. The TUI step ran a plain `npm install` in `ui-tui/`,
   which rewrote the root `package-lock.json` on every update, and the next
