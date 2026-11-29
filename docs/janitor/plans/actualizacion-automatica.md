@@ -364,9 +364,13 @@ touchpoint`; `python -m janitor.catalog check` → `40/40 catalog entries resolv
 
 ### 9.4 Lo que tiene que hacer el dueño a mano
 
-1. Crear el par de claves, guardar la privada como secreto `JANITOR_UPDATE_SIGNING_KEY`
-   del entorno `janitor-release` y subir la pública a
-   `apps/desktop-janitor/brand/update-key.pem`: pasos exactos en
+1. **Hecho el 2026-11-29 por Codex por orden expresa del dueño:** par de claves
+   preparado, entorno `janitor-release` con regla de etiquetas `v*`, secreto
+   `JANITOR_UPDATE_SIGNING_KEY` y clave pública incorporada al repositorio en
+   `apps/desktop-janitor/brand/update-key.pem`. Evidencia: SHA-256 de la pública
+   `63b444085a92407737a592e0605cf56dcb0f530428ec85b95f21c4882551ab68`;
+   comprobados los metadatos del entorno, la regla y la existencia del secreto,
+   sin leer la privada ni el valor del secreto. Pasos exactos en
    [`../actualizacion-firma.md`](../actualizacion-firma.md).
 2. Ordenar la etiqueta de la primera versión con actualizador.
 3. Instalar esa versión a mano por última vez en su equipo (`sudo pacman -U`) y

@@ -48,7 +48,9 @@ gh secret set JANITOR_UPDATE_SIGNING_KEY --env janitor-release --repo reck74/Jan
 ## 3. Subir la clave pública al repositorio
 
 Copia `update-key.pem` a `apps/desktop-janitor/brand/update-key.pem` y súbela por un PR
-normal. Desde ese commit:
+normal. La primera vez hay que añadirla con
+`git add -f apps/desktop-janitor/brand/update-key.pem` porque `.gitignore` excluye `*.pem`.
+Desde ese commit:
 
 - la app compilada lleva esa clave dentro (`brand/app-update-patches.mjs`, parche P22);
 - el paquete de Arch la instala en `/usr/lib/janitor-desktop/update-key.pem`;
