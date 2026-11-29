@@ -7,6 +7,31 @@ fusión a `main` no se entrega. Las entradas anteriores a la app de escritorio
 se conservan tal como se escribieron, en inglés, y describen código que ya se
 retiró.
 
+## Sin publicar
+
+### Seguridad
+- Honcho local ya no trae usuario ni contraseña de Postgres en
+  `honcho-compose.yml`. Todas las instalaciones compartían esa credencial, que
+  sigue en el historial público del repositorio: **se da por comprometida**.
+  `deploy` genera ahora una por instalación en `<root>/docker/honcho-db.env`
+  (modo 0600). En una instalación existente basta re-ejecutar `janitor services
+  deploy honcho` (o pedírselo a Janitor): conserva los datos de
+  `janitor-honcho-pgdata` y su rol y cambia la contraseña dentro de la base.
+  `preflight` marca las que siguen con la credencial compartida como
+  `service.db_credentials: legacy-shared`. El puerto de la base nunca se
+  publicó: la exposición se limitaba a la red Docker de la propia máquina.
+- `/start` de Telegram respondía a cualquiera: el plugin de Janitor corre antes
+  que la autorización del gateway, enviaba la bienvenida a remitentes no
+  autorizados y descartaba el evento, así que el emparejamiento de upstream no
+  llegaba a correr. La bienvenida va ahora solo a remitentes autorizados; el
+  resto sigue el flujo de emparejamiento o descarte de upstream.
+
+### Corregido
+- `janitor services deploy waha` añadía una línea en blanco y su cabecera
+  `# WAHA — …` al `.env` del perfil en cada redeploy. Ahora reemplaza su propio
+  bloque: N redeploys dejan el mismo archivo y se limpian los duplicados
+  anteriores.
+
 ## `0.21.5+janitor.3` — etiqueta `v0.21.5-janitor.3` (2026-11-27)
 
 ### Añadido

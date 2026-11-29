@@ -240,3 +240,33 @@ def test_findings_are_summaries_with_retention_and_forget_erases_them(home, waha
     assert code == 1 and (home / "janitor" / "waha").is_dir()
     doc, code = run(AUDIT, home, waha.url, "forget", "--confirm", preview["digest"])
     assert code == 0 and not (home / "janitor" / "waha").exists()
+
+
+def test_redeploying_leaves_the_profile_env_as_the_first_deploy_did(tmp_path):
+    """`deploy` is documented as idempotent: N runs must leave the same profile ``.env`` as one
+    run, clean the duplicate headers older versions appended, and keep the user's other lines."""
+    home, bin_dir = tmp_path / "home", tmp_path / "bin"
+    home.mkdir()
+    bin_dir.mkdir()
+    fakes = {"docker": 'case "$1" in info) echo 27.0 ;; inspect) echo healthy ;; esac\n',
+             "curl": "printf 200\n", "sleep": ""}
+    for name, body in fakes.items():
+        (bin_dir / name).write_text("#!/bin/sh\n" + body, encoding="utf-8")
+        (bin_dir / name).chmod(0o755)
+    header = "# WAHA — WhatsApp HTTP API (self-hosted local)"
+    env_file = home / ".env"
+    env_file.write_text(f"MINE=1\n\n{header}\n\n{header}\nWAHA_API_KEY=stale\n\nALSO_MINE=2\n", encoding="utf-8")
+    env = {"PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "HOME": str(tmp_path), "JANITOR_HOME": str(home)}
+
+    def deploy() -> str:
+        proc = subprocess.run(["bash", str(SKILL_DIR / "scripts" / "deploy.sh")], capture_output=True, text=True, env=env, timeout=60)
+        assert proc.returncode == 0, proc.stderr
+        return env_file.read_text(encoding="utf-8")
+
+    first = deploy()
+    assert deploy() == first and deploy() == first
+    lines = first.splitlines()
+    assert lines.count(header) == 1 and "MINE=1" in lines and "ALSO_MINE=2" in lines
+    key = (home / "docker" / "waha.env").read_text(encoding="utf-8").split("WAHA_API_KEY=", 1)[1].splitlines()[0]
+    assert [line for line in lines if line.startswith("WAHA_API_KEY=")] == [f"WAHA_API_KEY={key}"]
+    assert oct(env_file.stat().st_mode & 0o777) == "0o600"
