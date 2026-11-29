@@ -9,6 +9,21 @@ retiró.
 
 ## Sin publicar
 
+## `0.21.5+janitor.4` — pendiente de etiqueta `v0.21.5-janitor.4` (2026-11-29)
+
+### Añadido
+- Actualización automática y firmada de la app en **Linux** (AppImage y paquete
+  de Arch): verifica el manifiesto Ed25519 y el instalador antes de cerrar,
+  instala la app antes que el motor, fija ambos al commit de la entrega y
+  reabre Janitor. En Arch, el sistema pide autorización mediante polkit.
+  Incluye el aviso de versión nueva y la opción «Actualizar siempre sin
+  preguntar», desactivada por defecto.
+- Clave pública de firma incorporada en la app y en el paquete de Arch.
+  La publicación exige un manifiesto firmado y verificado y solo después
+  mueve `stable`. Las instalaciones hasta la `.3` necesitan una última
+  instalación manual; la actualización automática se podrá usar desde la
+  `.4` hacia una versión posterior.
+
 ### Seguridad
 - Honcho local ya no trae usuario ni contraseña de Postgres en
   `honcho-compose.yml`. Todas las instalaciones compartían esa credencial, que
@@ -31,6 +46,12 @@ retiró.
   `# WAHA — …` al `.env` del perfil en cada redeploy. Ahora reemplaza su propio
   bloque: N redeploys dejan el mismo archivo y se limpian los duplicados
   anteriores.
+
+### Mantenimiento
+- Sincronización de upstream dividida en dos trabajos de CI, con selección de
+  etiquetas por versión semántica y verificaciones más estrictas.
+- README, guías, directivas y relevo de obreros actualizados; documentación
+  histórica archivada.
 
 ## `0.21.5+janitor.3` — etiqueta `v0.21.5-janitor.3` (2026-11-27)
 
