@@ -20,10 +20,12 @@ from janitor.home import REPO_ROOT
 
 SCRIPT = REPO_ROOT / "scripts" / "janitor-upstream-target.sh"
 
-pytestmark = pytest.mark.skipif(
-    shutil.which("git") is None or shutil.which("bash") is None,
-    reason="needs git and bash",
-)
+# The script only ever runs in the upstream-sync workflow (ubuntu). On a Windows runner
+# `bash` resolves to the WSL launcher, which exists but cannot run it.
+pytestmark = [
+    pytest.mark.linux_only,
+    pytest.mark.skipif(shutil.which("git") is None or shutil.which("bash") is None, reason="needs git and bash"),
+]
 
 _GIT_ENV = {
     "GIT_AUTHOR_NAME": "t",
