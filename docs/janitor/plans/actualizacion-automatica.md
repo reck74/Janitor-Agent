@@ -378,6 +378,12 @@ touchpoint`; `python -m janitor.catalog check` → `40/40 catalog entries resolv
 4. Con la versión siguiente, hacer la prueba real (F9-10): aviso al abrir, contraseña del
    sistema, reapertura sola; y probar a cancelar la contraseña.
 
+**2026-11-30 — Codex por orden del dueño:** la `.4` se publicó firmada en la
+ejecución [46319207326](https://github.com/reck74/Janitor-Agent/actions/runs/46319207326),
+con `stable` en `88d749fc6d39`, y el dueño la instaló a mano. La `.5` se publica
+para la prueba real N→N+1 (`.4` → `.5`) desde el aviso de la propia app en Linux.
+Esa prueba (F9-10) sigue **SIN verificar** hasta que el dueño la haga.
+
 ### 9.5 Revisión del código por un revisor distinto (directiva #20, 2026-11-27)
 
 Un subagente Opus sin el contexto del autor leyó el diff completo del PR 109 contra este
