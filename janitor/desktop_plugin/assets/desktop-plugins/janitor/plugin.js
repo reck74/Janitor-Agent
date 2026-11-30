@@ -1,5 +1,6 @@
 /**
- * Janitor desktop plugin — the "Servicios", "Skills" and "Agentes" screens.
+ * Janitor desktop plugin — the "Servicios", "Skills" and "Agentes" screens and
+ * the "Proyectos" tab next to Sesiones and Bots.
  *
  * Seeded into `<home>/desktop-plugins/janitor/plugin.js` by
  * `janitor.desktop_plugin.sync` (source: janitor/desktop_plugin/assets/ in the
@@ -16,6 +17,10 @@
  *   an open conversation keeps its prompt (prompt caching).
  * - Agentes creates specialists from templates (empty memory, Janitor's
  *   persona plus the role, the template's skills). It never deletes a profile.
+ * - Proyectos lists the folders of the projects folder the user chose
+ *   (backend: janitor/desktop_plugin/proyectos.py). The folder picker opens on
+ *   the app's machine and the backend reads its own disk, so the tab only
+ *   works against a backend on this computer and says so otherwise.
  *
  * The pure helpers are named exports so they can be tested outside the app
  * (apps/desktop-janitor/scripts/servicios-plugin.test.mjs and
@@ -28,6 +33,7 @@ import {
   ErrorState,
   host,
   Input,
+  PANES_AREA,
   ROUTES_AREA,
   SIDEBAR_NAV_AREA,
   PALETTE_AREA,
@@ -555,9 +561,17 @@ async function handOffToAgent(ctx, text) {
   return false
 }
 
+/** The transport's own message of a failed REST call. In the app the call crosses
+ *  Electron's IPC, which wraps it: "Error invoking remote method 'hermes:api': Error: 400: {…}". */
+function restMessage(error) {
+  return String(error?.message ?? error ?? '')
+    .trim()
+    .replace(/^Error invoking remote method '[^']*':\s*(?:Error:\s*)?/i, '')
+}
+
 /** HTTP status of a failed REST call (the transport's message starts with it), or null. */
 export function restStatus(error) {
-  const match = /^(\d{3})\b/.exec(String(error?.message ?? error ?? '').trim())
+  const match = /^(\d{3})\b/.exec(restMessage(error))
 
   return match ? Number(match[1]) : null
 }
@@ -761,7 +775,7 @@ function makeServiciosPage(ctx) {
 const SKILLS_QUERY = ['plugin:janitor', 'skills']
 const AGENTS_QUERY = ['plugin:janitor', 'agentes']
 
-function ProfileSelect({ profiles, value, onChange, locked }) {
+function ProfileSelect({ profiles, value, onChange, locked, lockedText = 'Guarda o descarta los cambios antes de cambiar de agente.' }) {
   return jsxs('label', {
     style: S.field,
     children: [
@@ -774,7 +788,7 @@ function ProfileSelect({ profiles, value, onChange, locked }) {
         value,
         children: profiles.map(p => jsx('option', { value: p.nombre, children: profileLabel(p) }, p.nombre))
       }),
-      locked ? jsx('span', { style: S.meta, children: 'Guarda o descarta los cambios antes de cambiar de agente.' }) : null
+      locked && lockedText ? jsx('span', { style: S.meta, children: lockedText }) : null
     ]
   })
 }
@@ -1127,14 +1141,1137 @@ function makeAgentsPage(ctx) {
   }
 }
 
+// --- Proyectos (F8-06) ---------------------------------------------------------
+
+export const PROJECTS_PANE_ID = 'proyectos'
+export const PROJECTS_REFRESH_MS = 15_000
+const PROJECTS_QUERY = ['plugin:janitor', 'proyectos']
+const CONNECTION_QUERY = ['plugin:janitor', 'conexion']
+
+/** Messages the web server writes by itself (a route an older engine lacks, a
+ *  gate): English, and nothing the user can act on. */
+const SERVER_OWN_DETAIL = /^(not found|method not allowed|unauthorized|forbidden|internal server error|no such api endpoint)/i
+
+/** The Janitor backend's own message for a failed REST call (`409: {"detail":"…"}`), or ''.
+ *  It writes them in Spanish; anything else is not shown. */
+export function restDetail(error) {
+  const text = restMessage(error)
+  const start = text.indexOf('{')
+
+  if (restStatus(error) === null || start < 0) {
+    return ''
+  }
+
+  try {
+    const detail = JSON.parse(text.slice(start))?.detail
+
+    return typeof detail === 'string' && !SERVER_OWN_DETAIL.test(detail.trim()) ? detail : ''
+  } catch {
+    return ''
+  }
+}
+
+/** The connection `ctx.rest` goes through, resolved the way the app resolves it
+ *  (apps/desktop/src/api/plugins.ts `activeConnection`): a registered connection
+ *  by its id, else the profile's own backend. Null without the desktop bridge. */
+export async function resolveActiveConnection(bridge, connectionId, profile) {
+  if (!bridge) {
+    return null
+  }
+
+  if (connectionId && connectionId !== 'local' && typeof bridge.getConnectionFor === 'function') {
+    return (await bridge.getConnectionFor({ connectionId, profile })) ?? null
+  }
+
+  return typeof bridge.getConnection === 'function' ? ((await bridge.getConnection(profile)) ?? null) : null
+}
+
+/** A resolved connection is remote when the backend runs on another machine. */
+export function isRemoteConnection(connection) {
+  return connection?.mode === 'remote'
+}
+
+const SITUACIONES = {
+  adoptado: { label: 'Adoptado', variant: 'success' },
+  por_revisar: { label: 'Por revisar', variant: 'warn' },
+  sin_adoptar: { label: 'Sin adoptar', variant: 'outline' }
+}
+
+export function situacionView(situacion) {
+  return SITUACIONES[situacion] ?? SITUACIONES.sin_adoptar
+}
+
+export function sessionsText(count) {
+  if (!Number.isInteger(count) || count <= 0) {
+    return 'sin sesiones'
+  }
+
+  return count === 1 ? '1 sesión' : `${count} sesiones`
+}
+
+/** "hace 3 h" for a timestamp in seconds; '' when there is none. */
+export function relativeTime(timestamp, nowSeconds) {
+  if (typeof timestamp !== 'number' || !Number.isFinite(timestamp) || timestamp <= 0) {
+    return ''
+  }
+
+  const seconds = Math.max(0, nowSeconds - timestamp)
+
+  if (seconds < 90) {
+    return 'ahora'
+  }
+
+  const steps = [
+    [3600, 60, 'min'],
+    [86_400, 3600, 'h'],
+    [86_400 * 30, 86_400, 'd'],
+    [86_400 * 365, 86_400 * 30, 'mes', 'meses'],
+    [Infinity, 86_400 * 365, 'año', 'años']
+  ]
+  const [, unit, one, many] = steps.find(([limit]) => seconds < limit)
+  const amount = Math.max(1, Math.floor(seconds / unit))
+
+  return `hace ${amount} ${amount > 1 && many ? many : one}`
+}
+
+/** The card's title wins over the folder name; the folder name is always shown too. */
+export function projectTitle(project) {
+  return typeof project?.titulo === 'string' && project.titulo.trim() ? project.titulo.trim() : String(project?.nombre ?? '')
+}
+
+/** One line under the name: branch, sessions, last activity. */
+export function projectMeta(project, nowSeconds) {
+  const parts = []
+  const git = project?.git
+
+  if (git) {
+    parts.push(git.rama || (git.commit ? `commit ${git.commit}` : 'repositorio'))
+  }
+
+  parts.push(sessionsText(project?.sesiones))
+
+  const when = relativeTime(project?.ultima_actividad, nowSeconds)
+
+  if (when) {
+    parts.push(when)
+  }
+
+  return parts.join(' · ')
+}
+
+/** Which of the tab's screens applies. */
+export function projectsPaneState({ connection, remote, pending, failed, payload }) {
+  // Until the connection is known nothing is asked of the backend: a remote one
+  // must never be asked about this computer's folders.
+  if (connection === 'pendiente') {
+    return 'cargando'
+  }
+
+  if (connection === 'fallida') {
+    return 'error'
+  }
+
+  if (remote) {
+    return 'remoto'
+  }
+
+  if (!payload) {
+    return failed ? 'error' : pending ? 'cargando' : 'error'
+  }
+
+  if (!payload.carpeta) {
+    return 'sin_carpeta'
+  }
+
+  if (payload.error) {
+    return 'carpeta_perdida'
+  }
+
+  return Array.isArray(payload.proyectos) && payload.proyectos.length > 0 ? 'lista' : 'vacia'
+}
+
+/** What the list could not show, in Spanish: the backend's notices plus the skipped folders. */
+export function projectsNotices(payload) {
+  const notices = Array.isArray(payload?.avisos) ? payload.avisos.filter(a => typeof a === 'string') : []
+  const skipped = Array.isArray(payload?.omitidos) ? payload.omitidos : []
+  const orphans = Array.isArray(payload?.huerfanas) ? payload.huerfanas.length : 0
+
+  if (skipped.length > 0) {
+    const names = skipped.map(o => `${o.nombre} (${o.motivo})`).join(', ')
+
+    notices.push(`${skipped.length === 1 ? 'Una carpeta no se muestra' : `${skipped.length} carpetas no se muestran`}: ${names}.`)
+  }
+
+  if (orphans > 0) {
+    notices.push(
+      orphans === 1
+        ? 'Hay un proyecto adoptado que ya no está en esta carpeta.'
+        : `Hay ${orphans} proyectos adoptados que ya no están en esta carpeta.`
+    )
+  }
+
+  return notices
+}
+
+const P = {
+  pane: { boxSizing: 'border-box', display: 'flex', flexDirection: 'column', gap: '10px', padding: '10px 12px 16px' },
+  folder: { color: 'var(--ui-text-tertiary)', fontSize: '0.6875rem', lineHeight: 1.4, margin: 0, wordBreak: 'break-all' },
+  project: {
+    borderBottom: '1px solid var(--ui-stroke-tertiary)',
+    cursor: 'pointer',
+    display: 'flex',
+    flexDirection: 'column',
+    gap: '3px',
+    padding: '8px 0'
+  },
+  projectHead: { alignItems: 'center', display: 'flex', gap: '6px', justifyContent: 'space-between' },
+  projectName: {
+    color: 'var(--ui-text-primary)',
+    fontSize: '0.8125rem',
+    fontWeight: 600,
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap'
+  }
+}
+
+function ProjectRow({ project, now, onOpen }) {
+  const view = situacionView(project.situacion)
+  const title = projectTitle(project)
+
+  return jsxs('div', {
+    'aria-label': `Abrir el proyecto ${title}`,
+    onClick: () => onOpen(project.nombre),
+    onKeyDown: event => {
+      if (event.key === 'Enter' || event.key === ' ') {
+        event.preventDefault()
+        onOpen(project.nombre)
+      }
+    },
+    role: 'button',
+    style: P.project,
+    tabIndex: 0,
+    children: [
+      jsxs('div', {
+        style: P.projectHead,
+        children: [
+          jsx('span', { style: P.projectName, title: project.ruta, children: title }),
+          jsx(Badge, { variant: view.variant, children: view.label })
+        ]
+      }),
+      title !== project.nombre ? jsx('p', { style: S.meta, children: project.nombre }) : null,
+      project.descripcion ? jsx('p', { style: S.meta, children: project.descripcion }) : null,
+      jsx('p', { style: S.meta, children: projectMeta(project, now) })
+    ]
+  })
+}
+
+function makeProyectosPane(ctx) {
+  // Older desktops have no paneVisibility: an always-visible stand-in keeps the hook order.
+  const VISIBLE =
+    typeof host.paneVisibility === 'function'
+      ? host.paneVisibility(`${PLUGIN_ID}:${PROJECTS_PANE_ID}`)
+      : { get: () => true, listen: () => () => {}, subscribe: () => () => {}, value: true }
+
+  return function ProyectosPane() {
+    const queryClient = useQueryClient()
+    const appProfile = useValue(host.state.profile)
+    const connectionId = useValue(host.state.connectionId)
+    // The tab stays mounted while another one is in front: only refresh the list on screen.
+    const visible = useValue(VISIBLE)
+    const [busy, setBusy] = useState(false)
+    const [error, setError] = useState('')
+
+    const connection = useQuery({
+      queryKey: [...CONNECTION_QUERY, connectionId ?? '', appProfile ?? ''],
+      queryFn: () => resolveActiveConnection(globalThis.hermesDesktop, connectionId, appProfile || undefined),
+      retry: false,
+      staleTime: 60_000
+    })
+    const remote = isRemoteConnection(connection.data)
+
+    const query = useQuery({
+      queryKey: PROJECTS_QUERY,
+      queryFn: () => ctx.rest('/proyectos', { timeoutMs: LIST_TIMEOUT_MS }),
+      enabled: connection.isSuccess === true && !remote,
+      refetchInterval: visible ? PROJECTS_REFRESH_MS : false,
+      refetchIntervalInBackground: false,
+      retry: false
+    })
+
+    const refresh = () => void queryClient.invalidateQueries({ queryKey: PROJECTS_QUERY })
+    const payload = query.data
+
+    const openProject = name => {
+      selectProject(queryClient, name)
+      host.navigate(PROJECT_PATH)
+    }
+
+    const chooseFolder = async () => {
+      setError('')
+      const picked = await ctx.os.pickOpenPath({ directories: true, title: 'Elige la carpeta de proyectos' })
+
+      if (!picked) {
+        return
+      }
+
+      setBusy(true)
+
+      try {
+        // A refresh already in flight would come back with the old folder and overwrite the new one.
+        await queryClient.cancelQueries({ queryKey: PROJECTS_QUERY })
+        const result = await ctx.rest('/proyectos/carpeta', { method: 'PUT', body: { carpeta: picked } })
+
+        queryClient.setQueryData(PROJECTS_QUERY, result)
+      } catch (failure) {
+        setError(restDetail(failure) || 'No se pudo guardar la carpeta: el motor de Janitor no respondió.')
+      } finally {
+        setBusy(false)
+      }
+    }
+
+    const chooser = label =>
+      jsx(Button, { disabled: busy, onClick: () => void chooseFolder(), size: 'sm', variant: 'secondary', children: label })
+
+    const state = projectsPaneState({
+      connection: connection.isError ? 'fallida' : connection.isSuccess ? 'lista' : 'pendiente',
+      remote,
+      pending: query.isPending,
+      failed: query.isError,
+      payload
+    })
+    const now = Date.now() / 1000
+    let body
+
+    if (state === 'remoto') {
+      body = jsx('p', {
+        style: S.note,
+        children:
+          'Proyectos solo funciona cuando Janitor corre en este mismo equipo. Ahora la app está conectada a un ' +
+          'Janitor de otra máquina, que no puede ver tus carpetas.'
+      })
+    } else if (state === 'cargando') {
+      body = jsx('p', { style: S.help, children: 'Leyendo la carpeta de proyectos…' })
+    } else if (state === 'error') {
+      body = jsxs('div', {
+        style: S.list,
+        children: [
+          jsx('p', {
+            style: S.error,
+            children:
+              restDetail(query.error) ||
+              'No se pudieron leer los proyectos: el motor de Janitor no respondió. Si acabas de actualizar, reinicia la app.'
+          }),
+          jsx('div', {
+            style: S.actions,
+            children: jsx(Button, { onClick: refresh, size: 'sm', variant: 'secondary', children: 'Reintentar' })
+          })
+        ]
+      })
+    } else if (state === 'sin_carpeta') {
+      body = jsxs('div', {
+        style: S.list,
+        children: [
+          jsx('p', {
+            style: S.text,
+            children:
+              'Elige la carpeta donde guardas tus proyectos. Cada carpeta que haya dentro será un proyecto, sea o no ' +
+              'un repositorio.'
+          }),
+          jsx('div', { style: S.actions, children: chooser('Elegir carpeta…') })
+        ]
+      })
+    } else {
+      const notices = projectsNotices(payload)
+
+      body = jsxs('div', {
+        style: S.list,
+        children: [
+          jsx('p', { style: P.folder, title: payload.carpeta, children: payload.carpeta }),
+          jsx('div', { style: S.actions, children: chooser('Cambiar carpeta…') }),
+          state === 'carpeta_perdida' ? jsx('p', { style: S.error, children: payload.error }) : null,
+          state === 'vacia'
+            ? jsx('p', { style: S.help, children: 'Esta carpeta no tiene ninguna subcarpeta que mostrar.' })
+            : null,
+          ...notices.map((notice, index) => jsx('p', { style: S.note, children: notice }, `aviso:${index}`)),
+          ...(state === 'lista'
+            ? payload.proyectos.map(p => jsx(ProjectRow, { now, onOpen: openProject, project: p }, `proyecto:${p.nombre}`))
+            : [])
+        ]
+      })
+    }
+
+    return jsx('div', {
+      style: S.scroll,
+      children: jsxs('div', {
+        style: P.pane,
+        children: [body, error ? jsx('p', { style: S.error, role: 'alert', children: error }) : null]
+      })
+    })
+  }
+}
+
+// --- Un proyecto (F8-07) -----------------------------------------------------
+
+export const PROJECT_PATH = '/proyecto'
+const SELECTED_QUERY = ['plugin:janitor', 'proyecto-elegido']
+const projectQuery = name => ['plugin:janitor', 'proyecto', name]
+const projectSessionsQuery = name => ['plugin:janitor', 'proyecto-sesiones', name]
+
+// Contributed routes carry no parameters: the page shows the project picked in the tab.
+let selectedProject = null
+
+function selectProject(queryClient, name) {
+  selectedProject = name
+  queryClient.setQueryData(SELECTED_QUERY, name)
+}
+
+export function projectPath(name, rest = '') {
+  return `/proyectos/${encodeURIComponent(name)}${rest}`
+}
+
+/** Chats are only opened from the tab in an adopted project whose card is the accepted one. */
+export function canOpenChat(situacion) {
+  return situacion === 'adoptado'
+}
+
+export function sizeText(bytes) {
+  if (!Number.isFinite(bytes) || bytes <= 0) {
+    return ''
+  }
+
+  return bytes < 1024 ? `${bytes} B` : `${(bytes / 1024).toFixed(1).replace('.', ',')} KB`
+}
+
+/** One line per instruction file the engine may load, with what the user must know about it. */
+export function instructionLine(file) {
+  const notes = []
+
+  if (file.heredado) {
+    notes.push('llega de una carpeta de encima del proyecto')
+  }
+
+  if (file.apunta_fuera) {
+    notes.push('es un enlace a un archivo de fuera del proyecto')
+  }
+
+  if (!file.legible) {
+    notes.push('no se pudo comprobar su contenido')
+  }
+
+  const size = sizeText(file.tamano)
+
+  return [file.heredado ? file.ruta : file.etiqueta, size, ...notes].filter(Boolean).join(' · ')
+}
+
+/** What the adoption block says and offers for a project's detail. */
+export function adoptionView(detail) {
+  const broken = Boolean(detail?.error_ficha)
+
+  if (detail?.situacion === 'adoptado') {
+    return {
+      text: 'Adoptaste este proyecto: Janitor usa su ficha en las sesiones que abras en él.',
+      action: null,
+      canRetire: true
+    }
+  }
+
+  if (detail?.situacion === 'por_revisar') {
+    return {
+      text: broken
+        ? 'La ficha cambió desde que la aceptaste y ahora no se puede usar. Janitor no la aplica hasta que la corrijas y la aceptes.'
+        : 'La ficha cambió desde que la aceptaste. Janitor no la aplica hasta que revises lo que dice ahora y la aceptes.',
+      action: broken ? null : 'Aceptar la ficha como está ahora',
+      canRetire: true
+    }
+  }
+
+  return {
+    text: broken
+      ? 'Este proyecto tiene una ficha que no se puede usar. Corrígela antes de adoptarlo.'
+      : 'Adoptar significa que aceptas que Janitor use la ficha de este proyecto. Hasta entonces no la aplica ni abre sesiones aquí.',
+    action: broken ? null : 'Adoptar este proyecto',
+    canRetire: false
+  }
+}
+
+/** The card to save: the three fields the editor changes, plus what it does not touch. */
+export function fichaPayload(current, draft) {
+  const merged = { ...(current ?? {}), ...draft }
+  const payload = {}
+
+  for (const key of ['nombre', 'descripcion', 'instrucciones', 'obrero']) {
+    if (typeof merged[key] === 'string' && merged[key].trim()) {
+      payload[key] = merged[key].trim()
+    }
+  }
+
+  for (const key of ['roles', 'skills']) {
+    if (Array.isArray(merged[key]) && merged[key].length > 0) {
+      payload[key] = merged[key]
+    }
+  }
+
+  return payload
+}
+
+const TITLE_NAME_MAX = 70
+
+/** A title of its own for each new session: the engine rejects a repeated one and a
+ *  long one (100 characters), so the project's name is cut and the time goes to the second. */
+export function sessionTitle(title, date) {
+  const two = n => String(n).padStart(2, '0')
+  const name = String(title ?? '').trim()
+  const short = name.length > TITLE_NAME_MAX ? `${name.slice(0, TITLE_NAME_MAX - 1).trimEnd()}…` : name
+  const day = `${two(date.getDate())}/${two(date.getMonth() + 1)}`
+  const time = `${two(date.getHours())}:${two(date.getMinutes())}:${two(date.getSeconds())}`
+
+  return `${short} · ${day} ${time}`
+}
+
+export function sessionLabel(session) {
+  return session?.titulo || session?.vista_previa || 'Sesión sin título'
+}
+
+/** The agent is ALWAYS named, the main one too: unnamed, the engine uses whichever
+ *  agent the app has active, which changes every time a session of another agent is opened. */
+export function sessionScope(profile) {
+  return { profile: isValidProfileName(profile) ? profile : MAIN_PROFILE }
+}
+
+/** A new session in the project's folder with the chosen agent, opened in the chat.
+ *  Never reuses the current conversation: another project always starts a new one. */
+export async function startProjectSession(detail, profile, date = new Date()) {
+  const scoped = sessionScope(profile)
+  const created = await host.request('session.create', { cwd: detail.ruta, ...scoped })
+
+  if (!created?.session_id || !created?.stored_session_id) {
+    throw new Error('session.create returned no session')
+  }
+
+  // The stored row only exists after a title (or a first message): without it the session
+  // would not show in «Sesiones» and opening it would not find it. A taken title is retried
+  // with a number; if none sticks the session is opened anyway rather than left behind.
+  const title = sessionTitle(detail.ficha?.nombre || detail.nombre, date)
+  let titled = false
+
+  for (const suffix of ['', ' (2)', ' (3)', ' (4)']) {
+    try {
+      await host.request('session.title', { session_id: created.session_id, title: title + suffix, ...scoped })
+      titled = true
+      break
+    } catch (failure) {
+      // Only a taken title is worth another try; anything else would fail the same way.
+      if (!/\b4022\b|already in use/i.test(String(failure?.message ?? failure))) {
+        break
+      }
+    }
+  }
+
+  await host.openSession(created.stored_session_id, scoped)
+
+  return { id: created.stored_session_id, titled }
+}
+
+const D = {
+  section: { borderTop: '1px solid var(--ui-stroke-tertiary)', display: 'flex', flexDirection: 'column', gap: '8px', paddingTop: '14px' },
+  quote: {
+    borderLeft: '2px solid var(--ui-stroke-secondary)',
+    color: 'var(--ui-text-secondary)',
+    fontSize: '0.8125rem',
+    lineHeight: 1.5,
+    margin: 0,
+    paddingLeft: '10px',
+    whiteSpace: 'pre-wrap',
+    wordBreak: 'break-word'
+  },
+  pre: {
+    background: 'var(--ui-bg-secondary, transparent)',
+    border: '1px solid var(--ui-stroke-tertiary)',
+    borderRadius: '6px',
+    color: 'var(--ui-text-primary)',
+    fontFamily: 'var(--font-mono, monospace)',
+    fontSize: '0.75rem',
+    margin: 0,
+    maxHeight: '320px',
+    overflow: 'auto',
+    padding: '10px',
+    whiteSpace: 'pre-wrap',
+    wordBreak: 'break-word'
+  },
+  textarea: {
+    background: 'transparent',
+    border: '1px solid var(--ui-stroke-secondary)',
+    borderRadius: '6px',
+    boxSizing: 'border-box',
+    color: 'var(--ui-text-primary)',
+    fontFamily: 'inherit',
+    fontSize: '0.8125rem',
+    lineHeight: 1.5,
+    minHeight: '120px',
+    padding: '8px',
+    resize: 'vertical',
+    width: '100%'
+  },
+  wide: { maxWidth: '100%', width: '100%' },
+  session: { borderBottom: '1px solid var(--ui-stroke-tertiary)', display: 'flex', flexDirection: 'column', gap: '2px', padding: '8px 0' }
+}
+
+function CardSummary({ detail }) {
+  const card = detail.ficha
+
+  if (detail.error_ficha) {
+    return jsx('p', { style: S.error, children: `La ficha no se puede usar: ${detail.error_ficha}` })
+  }
+
+  if (!card) {
+    return jsx('p', { style: S.help, children: 'Este proyecto no tiene ficha. Puedes adoptarlo así o escribirle una más abajo.' })
+  }
+
+  const suggested = [
+    card.roles?.length ? `Roles que sugiere: ${card.roles.join(', ')}` : '',
+    card.skills?.length ? `Skills que sugiere: ${card.skills.join(', ')}` : '',
+    card.obrero ? `Programa de código que prefiere: ${card.obrero}` : ''
+  ].filter(Boolean)
+
+  return jsxs('div', {
+    style: S.list,
+    children: [
+      card.descripcion ? jsx('p', { style: S.text, children: card.descripcion }) : null,
+      card.instrucciones
+        ? jsxs('div', {
+            style: { ...S.list, gap: '4px', marginTop: '6px' },
+            children: [
+              jsx('p', { style: S.meta, children: 'Indicaciones que la ficha dará a Janitor:' }),
+              jsx('p', { style: D.quote, children: card.instrucciones })
+            ]
+          })
+        : null,
+      ...suggested.map(line => jsx('p', { style: S.meta, children: line }, line)),
+      suggested.length > 0
+        ? jsx('p', { style: S.meta, children: 'Son sugerencias: la ficha no elige agentes ni autoriza nada por sí sola.' })
+        : null
+    ]
+  })
+}
+
+function InstructionFiles({ files }) {
+  if (!files.length) {
+    return jsx('p', { style: S.help, children: 'En esta carpeta no hay archivos de instrucciones (AGENTS.md y similares).' })
+  }
+
+  return jsxs('div', {
+    style: S.list,
+    children: [
+      jsx('p', {
+        style: S.text,
+        children:
+          'Además de la ficha, el motor puede cargar estos archivos como instrucciones en cualquier chat que se ' +
+          'abra en esta carpeta, esté adoptada o no. Míralos antes de aceptar:'
+      }),
+      ...files.map(file => jsx('p', { style: S.meta, children: instructionLine(file) }, file.ruta))
+    ]
+  })
+}
+
+/** What the editor shows and sends: the card it started from plus what was typed.
+ *  The base is fixed when editing starts, so a card that changes on disk meanwhile is
+ *  noticed by the backend instead of silently becoming the new starting point. */
+export function editorState(detail, draft) {
+  const base = draft?.base ?? { ficha: detail.ficha ?? {}, huella: detail.huella_edicion }
+  const fields = draft?.campos ?? {}
+
+  return {
+    base,
+    dirty: Object.keys(fields).length > 0,
+    value: key => (key in fields ? fields[key] : (base.ficha[key] ?? '')),
+    body: { ficha: fichaPayload(base.ficha, fields), huella_edicion: base.huella }
+  }
+}
+
+function CardEditor({ ctx, detail, name, onSaved, onStale }) {
+  const [draft, setDraft] = useState(null)
+  const [preview, setPreview] = useState(null)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+  const [conflict, setConflict] = useState(false)
+  const editor = editorState(detail, draft)
+
+  const change = key => event => {
+    setDraft({ base: editor.base, campos: { ...(draft?.campos ?? {}), [key]: event.target.value } })
+    setPreview(null)
+    setNotice('')
+  }
+
+  const send = async extra => {
+    setBusy(true)
+    setError('')
+
+    try {
+      return await ctx.rest(projectPath(name, '/ficha'), { method: 'PUT', body: { ...editor.body, ...extra } })
+    } catch (failure) {
+      setError(restDetail(failure) || 'No se pudo guardar la ficha: el motor de Janitor no respondió.')
+
+      if (restStatus(failure) === 409) {
+        // The card on disk is no longer the one being edited: show it and let the user decide.
+        setConflict(true)
+        setPreview(null)
+        onStale()
+      }
+
+      return null
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const review = async () => {
+    const result = await send({})
+
+    if (result) {
+      setPreview(result)
+    }
+  }
+
+  const save = async () => {
+    const result = await send({ vista: preview.vista, confirmar: true })
+
+    if (result?.guardada) {
+      setDraft(null)
+      setPreview(null)
+      setNotice(result.aviso || 'Ficha guardada.')
+      onSaved(result.proyecto)
+    }
+  }
+
+  const rebase = () => {
+    setDraft({ base: { ficha: detail.ficha ?? {}, huella: detail.huella_edicion }, campos: draft?.campos ?? {} })
+    setConflict(false)
+    setPreview(null)
+    setError('')
+  }
+
+  const field = (key, label, input) =>
+    jsxs('label', { style: { ...S.list, gap: '4px' }, children: [jsx('span', { style: S.label, children: label }), input] })
+
+  return jsxs('div', {
+    style: D.section,
+    children: [
+      jsx('h2', { style: S.group, children: detail.ficha || detail.error_ficha ? 'Editar la ficha' : 'Escribir una ficha' }),
+      jsx('p', {
+        style: S.help,
+        children:
+          'La ficha se guarda dentro del proyecto, en .janitor/proyecto.yaml, y viaja con él. Antes de escribir ' +
+          'nada verás el archivo exacto. Al guardar se reescribe entero: los comentarios y lo que no sea de la ' +
+          'ficha se pierden.'
+      }),
+      detail.error_ficha
+        ? jsx('p', {
+            style: S.note,
+            children: 'El archivo actual no se puede leer como ficha, así que el editor empieza vacío. Lo que guardes lo sustituye.'
+          })
+        : null,
+      field('nombre', 'Nombre', jsx(Input, { disabled: busy, onChange: change('nombre'), style: D.wide, value: editor.value('nombre') })),
+      field(
+        'descripcion',
+        'Descripción',
+        jsx(Input, { disabled: busy, onChange: change('descripcion'), style: D.wide, value: editor.value('descripcion') })
+      ),
+      field(
+        'instrucciones',
+        'Indicaciones para Janitor (cortas; lo largo va en el AGENTS.md del proyecto)',
+        jsx('textarea', { disabled: busy, onChange: change('instrucciones'), style: D.textarea, value: editor.value('instrucciones') })
+      ),
+      conflict
+        ? jsxs('div', {
+            style: S.list,
+            children: [
+              jsx('p', {
+                style: S.note,
+                children:
+                  'La ficha del disco ya no es la que estabas editando. Arriba ves lo que dice ahora. Lo que ' +
+                  'escribiste sigue aquí: si continúas, tus campos se aplican sobre esa ficha nueva.'
+              }),
+              jsx('div', {
+                style: S.actions,
+                children: jsx(Button, {
+                  disabled: busy,
+                  onClick: rebase,
+                  size: 'sm',
+                  variant: 'secondary',
+                  children: 'Continuar sobre la ficha del disco'
+                })
+              })
+            ]
+          })
+        : null,
+      preview
+        ? jsxs('div', {
+            style: S.list,
+            children: [
+              jsx('p', {
+                style: S.text,
+                children:
+                  `Se va a ${preview.sustituye ? 'sustituir' : 'crear'} ${preview.ruta}` +
+                  (preview.crea_carpeta ? ' (y la carpeta .janitor, que no existe todavía)' : '') +
+                  ' con este contenido:'
+              }),
+              jsx('pre', { style: D.pre, children: preview.texto || '(archivo vacío)' })
+            ]
+          })
+        : null,
+      jsxs('div', {
+        style: S.actions,
+        children: preview
+          ? [
+              jsx(Button, { disabled: busy, onClick: () => void save(), size: 'sm', children: 'Guardar la ficha' }, 'guardar'),
+              jsx(
+                Button,
+                { disabled: busy, onClick: () => setPreview(null), size: 'sm', variant: 'secondary', children: 'Seguir editando' },
+                'editar'
+              )
+            ]
+          : [
+              jsx(
+                Button,
+                {
+                  disabled: busy || conflict || !editor.dirty,
+                  onClick: () => void review(),
+                  size: 'sm',
+                  variant: 'secondary',
+                  children: 'Ver lo que se va a guardar'
+                },
+                'revisar'
+              )
+            ]
+      }),
+      notice ? jsx('p', { style: S.ok, role: 'status', children: notice }) : null,
+      error ? jsx('p', { style: S.error, role: 'alert', children: error }) : null
+    ]
+  })
+}
+
+function ProjectSessions({ ctx, detail, name }) {
+  const queryClient = useQueryClient()
+  const [profile, setProfile] = useState(MAIN_PROFILE)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const allowed = canOpenChat(detail.situacion)
+
+  const sessions = useQuery({
+    queryKey: projectSessionsQuery(name),
+    queryFn: () => ctx.rest(projectPath(name, '/sesiones'), { timeoutMs: LIST_TIMEOUT_MS }),
+    retry: false
+  })
+  const agents = useQuery({ queryKey: AGENTS_QUERY, queryFn: () => ctx.rest('/agentes'), retry: false })
+  const profiles = Array.isArray(agents.data?.perfiles) ? agents.data.perfiles : [{ nombre: MAIN_PROFILE, principal: true }]
+  const rows = Array.isArray(sessions.data?.sesiones) ? sessions.data.sesiones : []
+  const unread = Array.isArray(sessions.data?.sin_leer) ? sessions.data.sin_leer : []
+  const now = Date.now() / 1000
+
+  // The page may be showing an adoption that a `git pull` already undid: ask again right
+  // before any chat is opened, and show what there is now.
+  const stillAdopted = async () => {
+    const fresh = await ctx.rest(projectPath(name), { timeoutMs: LIST_TIMEOUT_MS })
+
+    queryClient.setQueryData(projectQuery(name), fresh)
+
+    return canOpenChat(fresh?.situacion) ? fresh : null
+  }
+
+  const guard = async (run, failed) => {
+    setBusy(true)
+    setError('')
+
+    try {
+      const fresh = await stillAdopted()
+
+      if (!fresh) {
+        setError('La ficha de este proyecto cambió: revísala y acéptala antes de abrir sesiones aquí.')
+
+        return
+      }
+
+      await run(fresh)
+    } catch {
+      setError(failed)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const create = () =>
+    guard(async fresh => {
+      const session = await startProjectSession(fresh, profile)
+
+      if (!session.titled) {
+        setError(
+          'La sesión se abrió, pero no se le pudo poner título. Aquí figura como «Sesión sin título»; en la barra ' +
+            '«Sesiones» aparecerá cuando escribas en ella.'
+        )
+      }
+
+      void queryClient.invalidateQueries({ queryKey: projectSessionsQuery(name) })
+      void queryClient.invalidateQueries({ queryKey: PROJECTS_QUERY })
+    }, 'No se pudo crear la sesión en este proyecto.')
+
+  const open = session => guard(() => host.openSession(session.id, sessionScope(session.agente)), 'No se pudo abrir esa sesión.')
+
+  return jsxs('div', {
+    style: D.section,
+    children: [
+      jsx('h2', { style: S.group, children: 'Sesiones' }),
+      allowed
+        ? jsxs('div', {
+            style: S.actions,
+            children: [
+              jsx(ProfileSelect, { locked: busy, lockedText: '', onChange: setProfile, profiles, value: profile }),
+              jsx(Button, { disabled: busy, onClick: () => void create(), size: 'sm', children: 'Nueva sesión en este proyecto' })
+            ]
+          })
+        : jsx('p', {
+            style: S.note,
+            children:
+              detail.situacion === 'por_revisar'
+                ? 'Acepta la ficha de nuevo para abrir sesiones desde aquí.'
+                : 'Adopta el proyecto para abrir sesiones desde aquí.'
+          }),
+      sessions.isPending ? jsx('p', { style: S.help, children: 'Leyendo las sesiones…' }) : null,
+      sessions.isError
+        ? jsx('p', { style: S.error, children: restDetail(sessions.error) || 'No se pudieron leer las sesiones.' })
+        : null,
+      unread.length > 0
+        ? jsx('p', { style: S.note, children: `No se pudieron leer las sesiones de: ${unread.join(', ')}.` })
+        : null,
+      sessions.data && rows.length === 0
+        ? jsx('p', { style: S.help, children: 'Todavía no hay sesiones en esta carpeta.' })
+        : null,
+      ...rows.map(session =>
+        jsxs(
+          'div',
+          {
+            style: D.session,
+            children: [
+              jsx('span', { style: S.name, children: sessionLabel(session) }),
+              jsx('p', {
+                style: S.meta,
+                children: [profileLabel({ nombre: session.agente, principal: session.agente === MAIN_PROFILE }), relativeTime(session.ultima_actividad, now)]
+                  .filter(Boolean)
+                  .join(' · ')
+              }),
+              allowed
+                ? jsx('div', {
+                    style: S.actions,
+                    children: jsx(Button, {
+                      disabled: busy,
+                      onClick: () => void open(session),
+                      size: 'sm',
+                      variant: 'secondary',
+                      children: 'Abrir'
+                    })
+                  })
+                : null
+            ]
+          },
+          `${session.agente}:${session.id}`
+        )
+      ),
+      error ? jsx('p', { style: S.error, role: 'alert', children: error }) : null
+    ]
+  })
+}
+
+function ProjectDetail({ ctx, name }) {
+  const queryClient = useQueryClient()
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [retiring, setRetiring] = useState(false)
+
+  const query = useQuery({
+    queryKey: projectQuery(name),
+    queryFn: () => ctx.rest(projectPath(name), { timeoutMs: LIST_TIMEOUT_MS }),
+    // The card can change on disk at any time (a `git pull`): what is on screen follows it.
+    refetchInterval: PROJECTS_REFRESH_MS,
+    refetchIntervalInBackground: false,
+    retry: false
+  })
+  const detail = query.data
+
+  const applied = fresh => {
+    if (fresh) {
+      queryClient.setQueryData(projectQuery(name), fresh)
+    } else {
+      void queryClient.invalidateQueries({ queryKey: projectQuery(name) })
+    }
+
+    void queryClient.invalidateQueries({ queryKey: PROJECTS_QUERY })
+  }
+
+  const act = async run => {
+    setBusy(true)
+    setError('')
+
+    try {
+      applied(await run())
+    } catch (failure) {
+      setError(restDetail(failure) || 'No se pudo completar: el motor de Janitor no respondió.')
+      // The usual reason is that the card changed meanwhile: show what is there now.
+      void queryClient.invalidateQueries({ queryKey: projectQuery(name) })
+    } finally {
+      setBusy(false)
+      setRetiring(false)
+    }
+  }
+
+  if (query.isPending) {
+    return jsx('p', { style: S.help, children: 'Leyendo el proyecto…' })
+  }
+
+  if (!detail) {
+    return jsx('p', {
+      style: S.error,
+      children: restDetail(query.error) || 'No se pudo leer el proyecto: el motor de Janitor no respondió.'
+    })
+  }
+
+  const view = situacionView(detail.situacion)
+  const adoption = adoptionView(detail)
+  const git = detail.git
+
+  return jsxs('div', {
+    style: { ...S.list, gap: '16px' },
+    children: [
+      jsxs('div', {
+        style: S.head,
+        children: [
+          jsx('h1', { style: S.title, children: detail.ficha?.nombre || detail.nombre }),
+          jsx(Badge, { variant: view.variant, children: view.label })
+        ]
+      }),
+      jsx('p', {
+        style: S.meta,
+        children: [detail.ruta, git ? git.rama || (git.commit ? `commit ${git.commit}` : 'repositorio') : 'sin Git'].join(' · ')
+      }),
+      jsxs('div', {
+        style: D.section,
+        children: [
+          jsx('h2', { style: S.group, children: 'Lo que declara la ficha' }),
+          jsx(CardSummary, { detail }),
+          jsx(InstructionFiles, { files: Array.isArray(detail.instrucciones) ? detail.instrucciones : [] }),
+          jsx('p', { style: S.note, children: adoption.text }),
+          jsxs('div', {
+            style: S.actions,
+            children: [
+              adoption.action
+                ? jsx(
+                    Button,
+                    {
+                      disabled: busy,
+                      onClick: () =>
+                        void act(() => ctx.rest(projectPath(name, '/adoptar'), { method: 'POST', body: { huella: detail.huella } })),
+                      size: 'sm',
+                      children: adoption.action
+                    },
+                    'adoptar'
+                  )
+                : null,
+              adoption.canRetire && !retiring
+                ? jsx(
+                    Button,
+                    { disabled: busy, onClick: () => setRetiring(true), size: 'sm', variant: 'secondary', children: 'Retirar la adopción' },
+                    'retirar'
+                  )
+                : null,
+              retiring
+                ? jsx(
+                    Button,
+                    {
+                      disabled: busy,
+                      onClick: () =>
+                        void act(async () => {
+                          await ctx.rest(projectPath(name, '/adopcion'), { method: 'DELETE' })
+
+                          return null
+                        }),
+                      size: 'sm',
+                      variant: 'destructive',
+                      children: 'Sí, retirar (no borra nada del disco)'
+                    },
+                    'confirmar-retirar'
+                  )
+                : null,
+              retiring
+                ? jsx(
+                    Button,
+                    { disabled: busy, onClick: () => setRetiring(false), size: 'sm', variant: 'secondary', children: 'Cancelar' },
+                    'cancelar-retirar'
+                  )
+                : null
+            ]
+          }),
+          error ? jsx('p', { style: S.error, role: 'alert', children: error }) : null
+        ]
+      }),
+      jsx(ProjectSessions, { ctx, detail, name }),
+      jsx(CardEditor, { ctx, detail, name, onSaved: applied, onStale: () => applied(null) })
+    ]
+  })
+}
+
+function makeProyectoPage(ctx) {
+  return function ProyectoPage() {
+    const selected = useQuery({ queryKey: SELECTED_QUERY, queryFn: () => selectedProject, staleTime: Infinity })
+    const name = selected.data ?? selectedProject
+
+    return jsx('div', {
+      style: S.scroll,
+      children: jsx('div', {
+        style: S.page,
+        children: name
+          ? jsx(ProjectDetail, { ctx, name }, name)
+          : jsx('p', { style: S.help, children: 'Elige un proyecto en la pestaña Proyectos, junto a Sesiones.' })
+      })
+    })
+  }
+}
+
 export default {
   id: PLUGIN_ID,
   name: 'Janitor',
-  description: 'Pantallas Servicios, Skills y Agentes de Janitor.',
+  description: 'Pantallas Servicios, Skills y Agentes, y pestaña Proyectos de Janitor.',
   register(ctx) {
     const ServiciosPage = makeServiciosPage(ctx)
     const SkillsPage = makeSkillsPage(ctx)
     const AgentsPage = makeAgentsPage(ctx)
+    const ProyectosPane = makeProyectosPane(ctx)
+    const ProyectoPage = makeProyectoPage(ctx)
+
+    // The page of the project picked in the tab. No sidebar entry: it is reached from the list.
+    ctx.register({
+      id: 'proyecto-page',
+      area: ROUTES_AREA,
+      data: { path: PROJECT_PATH },
+      render: () => jsx(ProyectoPage, {})
+    })
+
+    // A third tab next to Sesiones and Bots: stacked into the sessions zone at
+    // every boot, like the Bots pane (apps/desktop/src/plugins/hermes-bots).
+    ctx.register({
+      id: PROJECTS_PANE_ID,
+      area: PANES_AREA,
+      title: 'Proyectos',
+      data: {
+        placement: 'left',
+        width: '260px',
+        collapsible: true,
+        hideOnly: true,
+        tabTitle: () => 'Proyectos',
+        tabTitleText: () => 'Proyectos',
+        dock: { pane: 'sessions', pos: 'center', enforce: true }
+      },
+      render: () => jsx(ProyectosPane, {})
+    })
 
     ctx.registerMany([
       {
