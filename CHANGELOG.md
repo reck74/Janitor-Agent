@@ -9,6 +9,14 @@ retiró.
 
 ## Sin publicar
 
+## `0.21.5+janitor.5` — pendiente de etiqueta `v0.21.5-janitor.5` (2026-11-30)
+
+### Mantenimiento
+- Versión de comprobación de la actualización automática de la app en Linux:
+  primera entrega para instalar desde el aviso de la propia app, con la `.4`
+  instalada a mano como punto de partida. Sin cambios funcionales.
+- La prueba real `.4` → `.5` sigue **sin verificar** hasta que la haga el dueño.
+
 ## `0.21.5+janitor.4` — pendiente de etiqueta `v0.21.5-janitor.4` (2026-11-29)
 
 ### Añadido
