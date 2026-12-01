@@ -11,6 +11,7 @@ Módulos:
 - ``git``: la rama de un proyecto, leída sin ejecutar nada del repositorio.
 - ``adopcion``: aceptar la ficha de un proyecto, detectar que cambió y retirarla.
 - ``instrucciones``: qué archivos (``AGENTS.md`` y similares) cargará el motor en un proyecto.
+- ``equipo``: los agentes que trabajan en un proyecto, cada uno con su rol.
 - ``contexto``: la ficha de un proyecto adoptado como sección del prompt del agente.
 - ``sesiones``: las sesiones abiertas en un proyecto, de todos los agentes.
 - ``texto``: qué caracteres de un proyecto ajeno se pueden enseñar.

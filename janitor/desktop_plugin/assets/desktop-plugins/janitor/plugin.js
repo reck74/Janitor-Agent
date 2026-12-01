@@ -786,7 +786,7 @@ function ProfileSelect({ profiles, value, onChange, locked, lockedText = 'Guarda
         onChange: event => onChange(event.target.value),
         style: S.select,
         value,
-        children: profiles.map(p => jsx('option', { value: p.nombre, children: profileLabel(p) }, p.nombre))
+        children: profiles.map(p => jsx('option', { value: p.nombre, children: p.etiqueta ?? profileLabel(p) }, p.nombre))
       }),
       locked && lockedText ? jsx('span', { style: S.meta, children: lockedText }) : null
     ]
@@ -1570,7 +1570,7 @@ export function adoptionView(detail) {
 
   if (detail?.situacion === 'adoptado') {
     return {
-      text: 'Adoptaste este proyecto: Janitor usa su ficha en las sesiones que abras en él.',
+      text: 'Adoptaste este proyecto: los agentes de su equipo reciben su ficha en las sesiones que abran en él.',
       action: null,
       canRetire: true
     }
@@ -1952,9 +1952,196 @@ function CardEditor({ ctx, detail, name, onSaved, onStale }) {
   })
 }
 
-function ProjectSessions({ ctx, detail, name }) {
+// --- El equipo de un proyecto (F8-08) -----------------------------------------
+
+export const DEFAULT_ROLE = 'principal'
+const ROLE_MAX = 60
+
+/** The project's team as the page uses it: who is in, with which role. Without a
+ *  written team it is the main agent. */
+export function teamOf(detail) {
+  const team = Array.isArray(detail?.equipo) ? detail.equipo.filter(m => m && typeof m.agente === 'string') : []
+
+  return team.length > 0 ? team : [{ agente: MAIN_PROFILE, rol: DEFAULT_ROLE }]
+}
+
+/** One row per agent that exists (plus any team member that no longer does), in a stable order. */
+export function teamRows(detail, profiles, draft) {
+  const team = teamOf(detail)
+  const known = profiles.map(p => p.nombre)
+  const names = [...known, ...team.map(m => m.agente).filter(agente => !known.includes(agente))]
+
+  return names.map(agente => {
+    const member = team.find(m => m.agente === agente)
+    const edited = draft?.[agente]
+    const profile = profiles.find(p => p.nombre === agente)
+
+    return {
+      agente,
+      label: profile ? profileLabel(profile) : agente,
+      missing: !profile,
+      en: edited ? edited.en : Boolean(member),
+      rol: edited ? edited.rol : (member?.rol ?? '')
+    }
+  })
+}
+
+/** What to send, or the Spanish reason it cannot be sent yet. */
+export function teamPayload(rows) {
+  const members = rows.filter(row => row.en)
+
+  if (members.length === 0) {
+    return { error: 'El equipo necesita al menos un agente.' }
+  }
+
+  for (const member of members) {
+    const rol = member.rol.trim()
+
+    // Never dropped in silence: the user takes it out, and sees that it is going.
+    if (member.missing) {
+      return { error: `${member.label} ya no existe: quítalo del equipo para poder guardar.` }
+    }
+
+    if (!rol) {
+      return { error: `Escribe el rol de ${member.label}.` }
+    }
+
+    // By characters, like the engine: an emoji counts as one.
+    if ([...rol].length > ROLE_MAX) {
+      return { error: `El rol de ${member.label} es demasiado largo (máximo ${ROLE_MAX} caracteres).` }
+    }
+  }
+
+  return { equipo: members.map(m => ({ agente: m.agente, rol: m.rol.trim() })) }
+}
+
+/** The agents a new session can be started with: the team, each with its role. */
+export function teamOptions(detail, profiles) {
+  return teamOf(detail).map(member => {
+    const profile = profiles.find(p => p.nombre === member.agente) ?? { nombre: member.agente }
+
+    return { nombre: member.agente, principal: member.agente === MAIN_PROFILE, etiqueta: `${profileLabel(profile)} — ${member.rol}` }
+  })
+}
+
+function ProjectTeam({ ctx, detail, name, profiles, agentsState, onSaved }) {
+  const [draft, setDraft] = useState(null)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+  const rows = teamRows(detail, profiles, draft)
+  const mainOut = rows.some(row => row.agente === MAIN_PROFILE && !row.en)
+  const suggested = Array.isArray(detail.ficha?.roles) ? detail.ficha.roles : []
+
+  const edit = (row, change) => {
+    setDraft({ ...(draft ?? {}), [row.agente]: { en: row.en, rol: row.rol, ...change } })
+    setError('')
+    setNotice('')
+  }
+
+  const save = async () => {
+    const payload = teamPayload(rows)
+
+    if (payload.error) {
+      setError(payload.error)
+
+      return
+    }
+
+    setBusy(true)
+    setError('')
+
+    try {
+      const result = await ctx.rest(projectPath(name, '/equipo'), { method: 'PUT', body: payload })
+
+      setDraft(null)
+      setNotice('Equipo guardado. Las sesiones nuevas lo usan ya; una que esté abierta puede tardar en notarlo.')
+      onSaved(result)
+    } catch (failure) {
+      setError(restDetail(failure) || 'No se pudo guardar el equipo: el motor de Janitor no respondió.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return jsxs('div', {
+    style: D.section,
+    children: [
+      jsx('h2', { style: S.group, children: 'Equipo' }),
+      jsx('p', {
+        style: S.help,
+        children:
+          'Los agentes del equipo reciben la ficha de este proyecto con su rol, y son los que puedes elegir al ' +
+          'abrir una sesión aquí. Un agente que no está en el equipo trabaja sin la ficha. Los agentes se crean ' +
+          'en la pantalla Agentes.'
+      }),
+      suggested.length > 0
+        ? jsx('p', { style: S.meta, children: `La ficha sugiere estos roles: ${suggested.join(', ')}.` })
+        : null,
+      // Without the list of agents nobody can be told apart from an agent that was deleted:
+      // editing then would take real members out of the team.
+      agentsState === 'cargando' ? jsx('p', { style: S.help, children: 'Leyendo los agentes…' }) : null,
+      agentsState === 'error'
+        ? jsx('p', { style: S.error, children: 'No se pudieron leer los agentes, así que el equipo no se puede cambiar ahora.' })
+        : null,
+      ...(agentsState === 'listo' ? rows : []).map(row =>
+        jsxs(
+          'div',
+          {
+            style: { ...S.skill, alignItems: 'center' },
+            children: [
+              jsx(Switch, {
+                'aria-label': `${row.label} en el equipo`,
+                checked: row.en,
+                disabled: busy,
+                onCheckedChange: on => edit(row, { en: on === true, rol: on === true && !row.rol ? DEFAULT_ROLE : row.rol })
+              }),
+              jsx('span', {
+                style: { ...S.name, flex: 1 },
+                children: row.missing ? `${row.label} (este agente ya no existe)` : row.label
+              }),
+              jsx(Input, {
+                'aria-label': `Rol de ${row.label}`,
+                disabled: busy || !row.en,
+                onChange: event => edit(row, { rol: event.target.value }),
+                placeholder: 'rol en este proyecto',
+                style: S.input,
+                value: row.rol
+              })
+            ]
+          },
+          `equipo:${row.agente}`
+        )
+      ),
+      mainOut
+        ? jsx('p', {
+            style: S.note,
+            children:
+              'El Janitor principal queda fuera del equipo: en este proyecto trabajará sin la ficha, también cuando lo ' +
+              'abras desde la terminal.'
+          })
+        : null,
+      jsx('div', {
+        style: S.actions,
+        children: jsx(Button, {
+          disabled: busy || !draft || agentsState !== 'listo',
+          onClick: () => void save(),
+          size: 'sm',
+          children: 'Guardar el equipo'
+        })
+      }),
+      notice ? jsx('p', { style: S.ok, role: 'status', children: notice }) : null,
+      error ? jsx('p', { style: S.error, role: 'alert', children: error }) : null
+    ]
+  })
+}
+
+function ProjectSessions({ ctx, detail, name, profiles }) {
   const queryClient = useQueryClient()
-  const [profile, setProfile] = useState(MAIN_PROFILE)
+  const [picked, setProfile] = useState(null)
+  // Only the team is offered; a pick that left the team falls back to its first member.
+  const options = teamOptions(detail, profiles)
+  const profile = options.some(o => o.nombre === picked) ? picked : options[0].nombre
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const allowed = canOpenChat(detail.situacion)
@@ -1964,8 +2151,6 @@ function ProjectSessions({ ctx, detail, name }) {
     queryFn: () => ctx.rest(projectPath(name, '/sesiones'), { timeoutMs: LIST_TIMEOUT_MS }),
     retry: false
   })
-  const agents = useQuery({ queryKey: AGENTS_QUERY, queryFn: () => ctx.rest('/agentes'), retry: false })
-  const profiles = Array.isArray(agents.data?.perfiles) ? agents.data.perfiles : [{ nombre: MAIN_PROFILE, principal: true }]
   const rows = Array.isArray(sessions.data?.sesiones) ? sessions.data.sesiones : []
   const unread = Array.isArray(sessions.data?.sin_leer) ? sessions.data.sin_leer : []
   const now = Date.now() / 1000
@@ -2003,6 +2188,13 @@ function ProjectSessions({ ctx, detail, name }) {
 
   const create = () =>
     guard(async fresh => {
+      // The team may have changed since the page was drawn (another window).
+      if (!teamOptions(fresh, profiles).some(option => option.nombre === profile)) {
+        setError('Ese agente ya no está en el equipo de este proyecto. Elige otro.')
+
+        return
+      }
+
       const session = await startProjectSession(fresh, profile)
 
       if (!session.titled) {
@@ -2026,7 +2218,7 @@ function ProjectSessions({ ctx, detail, name }) {
         ? jsxs('div', {
             style: S.actions,
             children: [
-              jsx(ProfileSelect, { locked: busy, lockedText: '', onChange: setProfile, profiles, value: profile }),
+              jsx(ProfileSelect, { locked: busy, lockedText: '', onChange: setProfile, profiles: options, value: profile }),
               jsx(Button, { disabled: busy, onClick: () => void create(), size: 'sm', children: 'Nueva sesión en este proyecto' })
             ]
           })
@@ -2056,7 +2248,10 @@ function ProjectSessions({ ctx, detail, name }) {
               jsx('span', { style: S.name, children: sessionLabel(session) }),
               jsx('p', {
                 style: S.meta,
-                children: [profileLabel({ nombre: session.agente, principal: session.agente === MAIN_PROFILE }), relativeTime(session.ultima_actividad, now)]
+                children: [
+                  profileLabel(profiles.find(p => p.nombre === session.agente) ?? { nombre: session.agente }),
+                  relativeTime(session.ultima_actividad, now)
+                ]
                   .filter(Boolean)
                   .join(' · ')
               }),
@@ -2097,6 +2292,9 @@ function ProjectDetail({ ctx, name }) {
     retry: false
   })
   const detail = query.data
+  const agents = useQuery({ queryKey: AGENTS_QUERY, queryFn: () => ctx.rest('/agentes'), retry: false })
+  const profiles = Array.isArray(agents.data?.perfiles) ? agents.data.perfiles : [{ nombre: MAIN_PROFILE, principal: true }]
+  const agentsState = Array.isArray(agents.data?.perfiles) ? 'listo' : agents.isError ? 'error' : 'cargando'
 
   const applied = fresh => {
     if (fresh) {
@@ -2213,7 +2411,8 @@ function ProjectDetail({ ctx, name }) {
           error ? jsx('p', { style: S.error, role: 'alert', children: error }) : null
         ]
       }),
-      jsx(ProjectSessions, { ctx, detail, name }),
+      detail.situacion !== 'sin_adoptar' ? jsx(ProjectTeam, { agentsState, ctx, detail, name, onSaved: applied, profiles }) : null,
+      jsx(ProjectSessions, { ctx, detail, name, profiles }),
       jsx(CardEditor, { ctx, detail, name, onSaved: applied, onStale: () => applied(null) })
     ]
   })

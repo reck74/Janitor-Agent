@@ -188,8 +188,8 @@ def test_cada_agente_del_equipo_recibe_su_papel_y_la_ficha_es_la_misma(raiz, pro
     assert "Tu papel en este proyecto: principal" in vistas[0]
     assert "Tu papel en este proyecto: investigador ## Otra cosa" in vistas[1]
     assert "> Usa uv, nunca pip." in vistas[0] and "> Usa uv, nunca pip." in vistas[1]
-    sin_papel = contexto.seccion_de_proyecto({"cwd": str(ruta), "profile_name": "ajeno"})
-    assert "Tu papel" not in sin_papel and "Tienda en línea" in sin_papel
+    # Un agente que no está en el equipo trabaja en la carpeta sin la ficha.
+    assert contexto.seccion_de_proyecto({"cwd": str(ruta), "profile_name": "ajeno"}) == ""
 
 
 def test_una_sesion_reanudada_conserva_la_seccion_aunque_la_ficha_cambie(proyectos, secciones):

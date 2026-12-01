@@ -96,7 +96,7 @@ const PROJECTS_KEY = 'plugin:janitor/proyectos'
 const connectionKey = () => `plugin:janitor/conexion/${sdk.world.connectionId ?? ''}/${sdk.world.profile}`
 
 /** Expand function components and collect { text, buttons } of a rendered tree. */
-function render(node, out = { text: [], buttons: [], inputs: [] }) {
+function render(node, out = { text: [], buttons: [], inputs: [], switches: [], selects: [] }) {
   if (node === null || node === undefined || node === false) {
     return out
   }
@@ -123,6 +123,14 @@ function render(node, out = { text: [], buttons: [], inputs: [] }) {
 
   if (node.t?.displayName === 'Input' || node.t === 'textarea') {
     out.inputs.push(node.p)
+  }
+
+  if (node.t?.displayName === 'Switch') {
+    out.switches.push(node.p)
+  }
+
+  if (node.t === 'select') {
+    out.selects.push(node.p)
   }
 
   render(node.p?.children, out)
@@ -493,8 +501,13 @@ function page(detail, { sessions = SESSIONS, selected = 'tienda' } = {}) {
     globalThis.__hooks.cursor = 0
     const rendered = render(route.render())
 
+    const isRole = input => String(input['aria-label'] ?? '').startsWith('Rol de')
+
     return {
       ...rendered,
+      // The card editor's fields; the team's role fields go apart.
+      inputs: rendered.inputs.filter(input => !isRole(input)),
+      roles: rendered.inputs.filter(isRole),
       all: rendered.text.join(' | '),
       labels: rendered.buttons.map(b => b.children),
       button: label => rendered.buttons.find(b => b.children === label),
@@ -986,4 +999,212 @@ test('nothing the project page can show says Hermes or is left in English', () =
     assert.doesNotMatch(screen.all, /hermes/i)
     assert.doesNotMatch(screen.all, /\b(loading|retry|save|open|new session|adopt|card|folder|sessions?|failed|not found)\b/i)
   }
+})
+
+
+// --- F8-08: the team of a project ----------------------------------------------
+
+const TEAM = [{ agente: 'default', rol: 'principal' }, { agente: 'inv', rol: 'investigador' }]
+const PROFILES = [{ nombre: 'default', principal: true }, { nombre: 'inv' }, { nombre: 'cons', plantilla: 'creador-proyectos' }]
+
+test('without a written team the team is the main agent, and only the team can start a session', () => {
+  assert.deepEqual(plugin.teamOf({}), [{ agente: 'default', rol: 'principal' }])
+  assert.deepEqual(plugin.teamOf({ equipo: [] }), [{ agente: 'default', rol: 'principal' }])
+  assert.deepEqual(plugin.teamOf({ equipo: TEAM }), TEAM)
+  assert.deepEqual(
+    plugin.teamOptions({ equipo: TEAM }, PROFILES).map(o => [o.nombre, o.etiqueta]),
+    [['default', 'Janitor (principal) — principal'], ['inv', 'inv — investigador']]
+  )
+})
+
+test('the team section lists every agent with whether it is in and its role', () => {
+  const rows = plugin.teamRows({ equipo: [...TEAM, { agente: 'borrado', rol: 'viejo' }] }, PROFILES, null)
+
+  assert.deepEqual(
+    rows.map(r => [r.agente, r.label, r.en, r.rol, r.missing]),
+    [
+      ['default', 'Janitor (principal)', true, 'principal', false],
+      ['inv', 'inv', true, 'investigador', false],
+      ['cons', 'cons · Creador de proyectos', false, '', false],
+      ['borrado', 'borrado', true, 'viejo', true]
+    ]
+  )
+  // An agent that no longer exists is never dropped in silence: the user takes it out.
+  assert.equal(plugin.teamPayload(rows).error, 'borrado ya no existe: quítalo del equipo para poder guardar.')
+  const without = plugin.teamRows({ equipo: [...TEAM, { agente: 'borrado', rol: 'viejo' }] }, PROFILES, { borrado: { en: false, rol: 'viejo' } })
+  assert.deepEqual(plugin.teamPayload(without), { equipo: TEAM })
+})
+
+test('a team that cannot be saved says why before asking the engine', () => {
+  const rows = (draft) => plugin.teamRows({ equipo: TEAM }, PROFILES, draft)
+
+  assert.equal(plugin.teamPayload(rows({ default: { en: false, rol: '' }, inv: { en: false, rol: '' } })).error, 'El equipo necesita al menos un agente.')
+  assert.equal(plugin.teamPayload(rows({ cons: { en: true, rol: '  ' } })).error, 'Escribe el rol de cons · Creador de proyectos.')
+  assert.match(plugin.teamPayload(rows({ inv: { en: true, rol: 'x'.repeat(61) } })).error, /demasiado largo/)
+  // Counted by characters, like the engine: 31 emoji are 31, not 62.
+  assert.equal(plugin.teamPayload(rows({ inv: { en: true, rol: '🔧'.repeat(31) } })).error, undefined)
+  assert.deepEqual(plugin.teamPayload(rows({ inv: { en: true, rol: '  constructor  ' } })).equipo[1], { agente: 'inv', rol: 'constructor' })
+})
+
+test('the page shows the team of an adopted project, saves it, and offers only team members for a new session', async () => {
+  const detail = { ...ADOPTED, equipo: [{ agente: 'default', rol: 'principal' }] }
+
+  sdk.world.rest = []
+  sdk.world.restByPath = { '/proyectos/tienda/equipo': options => ({ ...detail, equipo: options.body.equipo }) }
+  let view = page(detail)
+
+  assert.ok(view.text.includes('Equipo'))
+  assert.match(view.all, /La ficha sugiere estos roles: principal\./)
+  assert.match(view.all, /Un agente que no está en el equipo trabaja sin la ficha/)
+  assert.deepEqual(view.switches.map(sw => [sw['aria-label'], sw.checked]), [['Janitor (principal) en el equipo', true], ['inv en el equipo', false]])
+  assert.equal(view.button('Guardar el equipo').disabled, true)
+  // The role of an agent that is not in the team cannot be typed.
+  assert.deepEqual(view.roles.map(r => r.disabled), [false, true])
+
+  // Putting an agent in proposes a role, which can be typed over.
+  view.switches[1].onCheckedChange(true)
+  view = view.again()
+  assert.deepEqual(view.roles.map(r => [r.value, r.disabled]), [['principal', false], ['principal', false]])
+  view.roles[1].onChange({ target: { value: 'investigador' } })
+  view = view.again()
+
+  await view.button('Guardar el equipo').onClick()
+  await settle()
+  view = view.again()
+
+  assert.deepEqual(sdk.world.rest, [{ pathname: '/proyectos/tienda/equipo', method: 'PUT', body: { equipo: TEAM } }])
+  assert.match(view.all, /Equipo guardado/)
+  assert.ok(view.text.includes('inv — investigador') && view.text.includes('Janitor (principal) — principal'))
+  // Saved: nothing is left pending to save again.
+  assert.equal(view.button('Guardar el equipo').disabled, true)
+  sdk.world.restByPath = null
+})
+
+test('while the agents are not known the team cannot be edited, so no real member is taken for a deleted one', () => {
+  const detail = { ...ADOPTED, equipo: TEAM }
+  const draw = agents => {
+    const view = page(detail)
+
+    sdk.world.cache['plugin:janitor/agentes'] = agents
+
+    return view.again()
+  }
+
+  for (const [agents, message] of [[{ isPending: true }, /Leyendo los agentes/], [{ isError: true, error: new Error('x') }, /No se pudieron leer los agentes/]]) {
+    const view = draw(agents)
+
+    assert.match(view.all, message)
+    assert.deepEqual(view.switches, [])
+    assert.equal(view.button('Guardar el equipo').disabled, true)
+    assert.doesNotMatch(view.all, /ya no existe/)
+  }
+
+  // With the list, an agent that really is gone is marked, and saving says so instead of dropping it.
+  const gone = draw({ data: { perfiles: [{ nombre: 'default', principal: true }] } })
+  assert.match(gone.all, /inv \(este agente ya no existe\)/)
+})
+
+test('taking the main agent out of the team warns that it will work without the card', () => {
+  let view = page({ ...ADOPTED, equipo: TEAM })
+
+  assert.doesNotMatch(view.all, /principal queda fuera del equipo/)
+  view.switches[0].onCheckedChange(false)
+  view = view.again()
+  assert.match(view.all, /El Janitor principal queda fuera del equipo: en este proyecto trabajará sin la ficha/)
+})
+
+test('the team is also shown for a project waiting to be accepted again', () => {
+  const view = page({ ...DETAIL, situacion: 'por_revisar', equipo: TEAM })
+
+  assert.deepEqual(view.switches.map(sw => sw.checked), [true, true])
+  assert.ok(view.labels.includes('Guardar el equipo'))
+})
+
+test('the session list names each agent the way the rest of the app does', () => {
+  sdk.world.restByPath = null
+  const view = page({ ...ADOPTED, equipo: TEAM })
+
+  assert.ok(view.text.some(t => t.startsWith('Janitor (principal) · ')))
+  assert.ok(view.text.some(t => t.startsWith('inv · ')))
+})
+
+// Read from the same render pass: walking the tree again would run the components (and their state) twice.
+const select = view => ({ p: view.selects[0] })
+
+test('a new session goes to the team member picked, and an agent out of the team is never used', async () => {
+  const detail = { ...ADOPTED, equipo: TEAM }
+
+  sdk.world.restByPath = { '/proyectos/tienda': detail }
+  let view = page(detail)
+
+  // First of the team by default; picking the second one uses the second one.
+  assert.equal(select(view).p.value, 'default')
+  select(view).p.onChange({ target: { value: 'inv' } })
+  view = view.again()
+  assert.equal(select(view).p.value, 'inv')
+  sdk.world.calls = []
+  await view.button('Nueva sesión en este proyecto').onClick()
+  await settle()
+  assert.deepEqual(sdk.world.calls[0], ['request', 'session.create', { cwd: '/p/tienda', profile: 'inv' }])
+
+  // The picked agent leaves the team while the page is open: the pick falls back to who is left.
+  const without = { ...ADOPTED, equipo: [{ agente: 'default', rol: 'principal' }] }
+  sdk.world.cache['plugin:janitor/proyecto/tienda'] = { data: without }
+  sdk.world.restByPath = { '/proyectos/tienda': without }
+  view = view.again()
+  assert.equal(select(view).p.value, 'default')
+  assert.ok(!view.text.includes('inv — investigador'))
+  sdk.world.restByPath = null
+})
+
+test('if the team changed elsewhere, a session is not started with an agent that left it', async () => {
+  const drawn = { ...ADOPTED, equipo: TEAM }
+
+  // The page still offers inv; the engine already has a team without it.
+  sdk.world.restByPath = { '/proyectos/tienda': { ...ADOPTED, equipo: [{ agente: 'default', rol: 'principal' }] } }
+  let view = page(drawn)
+  select(view).p.onChange({ target: { value: 'inv' } })
+  view = view.again()
+
+  sdk.world.calls = []
+  await view.button('Nueva sesión en este proyecto').onClick()
+  await settle()
+
+  assert.deepEqual(sdk.world.calls, [])
+  assert.match(view.again().all, /Ese agente ya no está en el equipo de este proyecto/)
+  sdk.world.restByPath = null
+})
+
+test('a team of one that is not the main agent offers and uses only that agent', async () => {
+  const detail = { ...ADOPTED, equipo: [{ agente: 'inv', rol: 'investigador' }] }
+
+  sdk.world.restByPath = { '/proyectos/tienda': detail }
+  const view = page(detail)
+
+  assert.ok(!view.text.includes('Janitor (principal) — principal'))
+  sdk.world.calls = []
+  await view.button('Nueva sesión en este proyecto').onClick()
+  await settle()
+  assert.deepEqual(sdk.world.calls[0], ['request', 'session.create', { cwd: '/p/tienda', profile: 'inv' }])
+  sdk.world.restByPath = null
+})
+
+test('a team the engine refuses shows its reason, and a project that is not adopted has no team to edit', async () => {
+  sdk.world.restByPath = {
+    '/proyectos/tienda/equipo': () => {
+      throw new Error(`Error invoking remote method 'hermes:api': Error: 400: {"detail":"En el equipo solo pueden estar agentes que ya existen"}`)
+    }
+  }
+  let view = page({ ...ADOPTED, equipo: [{ agente: 'default', rol: 'principal' }] })
+
+  view.roles[0].onChange({ target: { value: 'jefe' } })
+  view = view.again()
+  await view.button('Guardar el equipo').onClick()
+  await settle()
+  assert.ok(view.again().text.includes('En el equipo solo pueden estar agentes que ya existen'))
+  sdk.world.restByPath = null
+
+  const unadopted = page({ ...DETAIL, equipo: [] })
+  assert.ok(!unadopted.labels.includes('Guardar el equipo'))
+  assert.deepEqual(unadopted.switches, [])
 })

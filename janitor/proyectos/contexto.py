@@ -1,8 +1,9 @@
 """La ficha de un proyecto adoptado, dentro de las instrucciones del agente.
 
 El plugin de Janitor añade esta sección al prompt de una sesión cuya carpeta cae en
-un proyecto adoptado y sin cambios por revisar (``adopcion.vigente_en``). Se compone
-una vez al empezar la sesión; un cambio en la ficha aplica desde la siguiente.
+un proyecto adoptado y sin cambios por revisar (``adopcion.vigente_en``), si el agente
+de la sesión está en el equipo del proyecto. Se compone una vez al empezar la sesión;
+un cambio en la ficha o en el equipo aplica desde la siguiente.
 
 La ficha la escribe quien mantiene el repositorio, no Janitor: va citada línea a
 línea, presentada como datos técnicos del proyecto, y con un presupuesto propio y
@@ -14,12 +15,11 @@ from __future__ import annotations
 
 from typing import Any, Mapping
 
-from janitor.proyectos import adopcion, texto
+from janitor.proyectos import adopcion, equipo, texto
 
 # Muy por debajo del tope del motor por sección (4.000) y del conjunto (8.000).
 PRESUPUESTO = 1500
 _TOPE_NOMBRE = 80
-_TOPE_ROL = 60
 _TOPE_DESCRIPCION = 300
 _RECORTADO = "\n> […recortado: lo largo va en el AGENTS.md del proyecto]"
 
@@ -49,14 +49,6 @@ def _linea(valor: str, tope: int) -> str:
     return plano if len(plano) <= tope else plano[: tope - 1].rstrip() + "…"
 
 
-def _rol(entrada: Mapping[str, Any], agente: str) -> str:
-    equipo = entrada.get("equipo") if isinstance(entrada, Mapping) else None
-    for miembro in equipo if isinstance(equipo, list) else ():
-        if isinstance(miembro, Mapping) and miembro.get("agente") == agente and isinstance(miembro.get("rol"), str):
-            return _linea(miembro["rol"], _TOPE_ROL)
-    return ""
-
-
 def _citado(instrucciones: str) -> str:
     # Cada línea citada: el texto de la ficha no puede abrir un encabezado ni cerrar la sección.
     limpio = _sin_marcas(texto.limpiar(instrucciones, conservar="\n\t"))
@@ -71,9 +63,9 @@ def componer(vigente: adopcion.Vigente, agente: str) -> str:
     lineas.append(f"- Proyecto: «{nombre or _linea(vigente.nombre, _TOPE_NOMBRE)}»")
     # La ruta, tal cual: es la que dice a qué carpeta aplica todo lo demás.
     lineas.append(f"- Carpeta: {_sin_marcas(texto.limpiar(vigente.ruta))} (esto vale mientras trabajes dentro de ella)")
-    rol = _rol(vigente.entrada, agente)
+    rol = equipo.rol_de(vigente.entrada, agente)
     if rol:
-        lineas.append(f"- Tu papel en este proyecto: {rol}")
+        lineas.append(f"- Tu papel en este proyecto: {_sin_marcas(rol)}")
     if ficha and ficha.descripcion:
         lineas.append(f"- Descripción (de la ficha): «{_linea(ficha.descripcion, _TOPE_DESCRIPCION)}»")
     cuerpo = "\n".join(lineas)
@@ -97,4 +89,8 @@ def seccion_de_proyecto(info_sesion: Mapping[str, Any]) -> str:
     vigente = adopcion.vigente_en(cwd) if isinstance(cwd, str) and cwd else None
     if vigente is None:
         return ""
-    return componer(vigente, str(info_sesion.get("profile_name") or "default"))
+    agente = str(info_sesion.get("profile_name") or equipo.PRINCIPAL)
+    # La ficha es para el equipo del proyecto: un agente que no está en él trabaja ahí sin ella.
+    if equipo.rol_de(vigente.entrada, agente) is None:
+        return ""
+    return componer(vigente, agente)

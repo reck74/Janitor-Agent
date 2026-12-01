@@ -19,7 +19,7 @@ from pathlib import Path
 
 import yaml
 
-from janitor.proyectos import adopcion, carpeta, estado, ficha, git, sesiones
+from janitor.proyectos import adopcion, carpeta, equipo, estado, ficha, git, sesiones
 
 _CAMPOS_FICHA = tuple(f.name for f in dataclasses.fields(ficha.Ficha))
 
@@ -41,6 +41,8 @@ _CODIGOS = (
     (carpeta.CarpetaNoDisponible, 409),
     (estado.CarpetaInvalida, 400),
     (adopcion.NoSePuedeAdoptar, 400),
+    (equipo.ProyectoSinAdoptar, 409),
+    (equipo.EquipoInvalido, 400),
     (ficha.FichaInvalida, 400),
 )
 
@@ -120,10 +122,13 @@ def fijar_carpeta(ruta) -> dict:
 def detalle(nombre: str) -> dict:
     """Lo que se enseña de un proyecto, adoptado o no: su ficha y lo que el motor puede cargar."""
     examen = adopcion.examinar(nombre)
+    entrada = estado.leer().proyectos.get(examen.ruta)
     return {
         "nombre": examen.nombre,
         "ruta": examen.ruta,
         "situacion": examen.situacion,
+        # Solo un proyecto adoptado tiene equipo; sin escribir, es el agente principal.
+        "equipo": [dataclasses.asdict(m) for m in equipo.leer(entrada)] if entrada is not None else [],
         "git": _git(git.leer(Path(examen.ruta))),
         "ficha": None if examen.ficha is None else dataclasses.asdict(examen.ficha),
         "error_ficha": examen.error_ficha,
@@ -149,6 +154,11 @@ def adoptar(nombre: str, huella) -> dict:
     if not isinstance(huella, str) or not huella:
         raise adopcion.FichaCambiada("Vuelve a mirar el proyecto antes de adoptarlo")
     adopcion.adoptar(nombre, huella)
+    return detalle(nombre)
+
+
+def fijar_equipo(nombre: str, pedido) -> dict:
+    equipo.fijar(nombre, pedido)
     return detalle(nombre)
 
 
