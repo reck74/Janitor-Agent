@@ -314,8 +314,25 @@ def test_una_ficha_inservible_se_puede_arreglar_pero_no_a_ciegas(cliente, proyec
     # Estaba por revisar (la ficha rota no era la aceptada): arreglarla no la acepta.
     assert arreglada.json()["proyecto"]["situacion"] == adopcion.POR_REVISAR
 
-    # Dejarla byte a byte como la que se aceptó sí la devuelve a adoptada: es lo que el usuario vio.
+    # Dejarla como la que se aceptó (byte a byte salvo «\r\n» por «\n», que la huella iguala)
+    # sí la devuelve a adoptada: es lo que el usuario vio.
     assert _guardar(cliente, "foo", {"nombre": "Foo"}).json()["proyecto"]["situacion"] == adopcion.ADOPTADO
+
+
+def test_una_ficha_aceptada_con_finales_de_windows_se_recupera_desde_la_app(cliente, proyectos):
+    # En Windows la ficha suele llegar con «\r\n» (Git con autocrlf); la app escribe «\n».
+    ruta = _proyecto(proyectos, "foo")
+    archivo = ruta / ".janitor" / "proyecto.yaml"
+    archivo.parent.mkdir()
+    archivo.write_bytes(b"nombre: Foo\r\n")
+    cliente.post(_url("foo", "/adoptar"), json={"huella": cliente.get(_url("foo")).json()["huella"]})
+    archivo.write_bytes(b"roles: principal\r\n")
+    assert cliente.get(_url("foo")).json()["situacion"] == adopcion.POR_REVISAR
+
+    guardado = _guardar(cliente, "foo", {"nombre": "Foo"})
+
+    assert archivo.read_bytes() == b"nombre: Foo\n"
+    assert guardado.json()["proyecto"]["situacion"] == adopcion.ADOPTADO
 
 
 def test_si_la_ficha_cambio_mientras_se_editaba_no_se_pisa(cliente, proyectos):

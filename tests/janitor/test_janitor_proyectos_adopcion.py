@@ -100,6 +100,52 @@ def test_cambiar_la_ficha_tras_adoptar_deja_el_proyecto_por_revisar(proyectos):
     assert adopcion.examinar("foo").situacion == adopcion.POR_REVISAR
 
 
+def test_cambiar_solo_los_finales_de_linea_no_cambia_lo_aceptado(proyectos):
+    ruta = _proyecto(proyectos, "foo")
+    archivo = ruta / ".janitor" / "proyecto.yaml"
+    archivo.parent.mkdir()
+    archivo.write_bytes(b"nombre: Foo\r\ninstrucciones: |\r\n  Usa uv.\r\n")
+    _adoptar("foo")
+
+    archivo.write_bytes(b"nombre: Foo\ninstrucciones: |\n  Usa uv.\n")
+    assert adopcion.vigente_en(str(ruta)).ficha.instrucciones == "Usa uv."
+
+    archivo.write_bytes(b"nombre: Foo\ninstrucciones: |\n  Usa uv.\n  Y pip.\n")
+    assert adopcion.examinar("foo").situacion == adopcion.POR_REVISAR
+
+
+@pytest.mark.parametrize("despues", [
+    b'instrucciones: "Usa uv.Y pip."\n',  # un «\r» suelto es contenido, no un final de línea
+    b'instrucciones: "Usa uv.\nY pip."\n',  # solo «\r\n» equivale a «\n»
+])
+def test_un_retorno_de_carro_suelto_no_es_un_final_de_linea(proyectos, despues):
+    ruta = _proyecto(proyectos, "foo")
+    archivo = ruta / ".janitor" / "proyecto.yaml"
+    archivo.parent.mkdir()
+    archivo.write_bytes(b'instrucciones: "Usa uv.\rY pip."\n')
+    _adoptar("foo")
+
+    archivo.write_bytes(despues)
+
+    assert adopcion.examinar("foo").situacion == adopcion.POR_REVISAR
+
+
+@pytest.mark.parametrize("despues", [
+    b"instrucciones: |\n    Usa uv.\n\n    Y pip.\n",  # otro sangrado
+    b"instrucciones: |\n  Usa uv.\n\n  Y pip.\n\n",  # una línea en blanco más al final
+])
+def test_cambiar_el_sangrado_o_las_lineas_en_blanco_pide_revision(proyectos, despues):
+    ruta = _proyecto(proyectos, "foo")
+    archivo = ruta / ".janitor" / "proyecto.yaml"
+    archivo.parent.mkdir()
+    archivo.write_bytes(b"instrucciones: |\n  Usa uv.\n\n  Y pip.\n")
+    _adoptar("foo")
+
+    archivo.write_bytes(despues)
+
+    assert adopcion.examinar("foo").situacion == adopcion.POR_REVISAR
+
+
 def test_que_aparezca_o_desaparezca_la_ficha_tambien_pide_revision(proyectos):
     sin = _proyecto(proyectos, "sin")
     con = _proyecto(proyectos, "con", "nombre: Con\n")

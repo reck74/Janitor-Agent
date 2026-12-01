@@ -66,8 +66,12 @@ class Vigente:
 
 def huella(ruta: str, crudo: bytes | None) -> str:
     """De la ficha **en esa ruta**: lo aceptado para un proyecto no vale para otra carpeta,
-    tampoco cuando ninguno de los dos tiene ficha."""
-    marca = b"sin-ficha" if crudo is None else b"ficha\0" + crudo
+    tampoco cuando ninguno de los dos tiene ficha.
+
+    Un fin de línea ``\\r\\n`` cuenta como ``\\n``: YAML los lee igual, así que el usuario vio lo
+    mismo. Sin esto, en Windows (Git con ``autocrlf``, editores) una ficha aceptada con ``\\r\\n``
+    quedaba «por revisar» al guardarla desde la app con idéntico contenido, que se escribe con ``\\n``."""
+    marca = b"sin-ficha" if crudo is None else b"ficha\0" + crudo.replace(b"\r\n", b"\n")
     return hashlib.sha256(os.fsencode(ruta) + b"\0" + marca).hexdigest()
 
 
