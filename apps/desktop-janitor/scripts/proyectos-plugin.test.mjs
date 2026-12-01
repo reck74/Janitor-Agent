@@ -638,6 +638,31 @@ test('an adopted project lists its sessions of every agent, opens them and start
   sdk.world.restByPath = null
 })
 
+test('the page says what opening another agent\'s session does, only when one is involved (F8-09)', () => {
+  const said = view => view.text.find(t => /agente activo de la app/.test(t))
+
+  // The list has a session of «inv»: the notice names the active agent and the other one.
+  sdk.world.profile = 'default'
+  const withOther = said(page(ADOPTED))
+  assert.match(withOther, /El agente activo de la app es Janitor \(principal\)\./)
+  assert.match(withOther, /sesión de inv no lo cambia/)
+  assert.match(withOther, /«Sesiones» .* pasará a mostrar los de todos/)
+  assert.doesNotMatch(withOther, /Hermes/)
+
+  // Only the active agent's sessions, and the active agent picked for a new one: nothing to say.
+  const own = { sesiones: [SESSIONS.sesiones[0]], sin_leer: [] }
+  assert.equal(said(page(ADOPTED, { sessions: own })), undefined)
+
+  // With «inv» active, the main agent is the other one.
+  sdk.world.profile = 'inv'
+  assert.match(said(page(ADOPTED, { sessions: own })), /activo de la app es inv\. .*sesión de Janitor \(principal\)/)
+  sdk.world.profile = 'default'
+
+  // A project that cannot open chats has nothing to warn about.
+  assert.equal(said(page({ ...DETAIL, situacion: 'sin_adoptar' })), undefined)
+  assert.equal(plugin.otherAgentNotice('default', ['default', undefined, '../x'], []), null)
+})
+
 test('a new session is born in the project folder, with the chosen agent named, titled and then opened', async () => {
   const date = new Date(2026, 10, 30, 9, 5, 7)
 

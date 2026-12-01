@@ -65,3 +65,8 @@ approvals:
 plugins:
   enabled:
     - janitor
+# The app has one «Proyectos»: Janitor's tab. Upstream's sidebar project
+# grouping is hidden at build time (apps/desktop-janitor/brand/hidden-surfaces.mjs)
+# and its scan of the disk for Git repos stays off (plan proyectos.md, decision 7.3).
+desktop:
+  repo_scan_enabled: false

@@ -1639,6 +1639,27 @@ export function sessionScope(profile) {
   return { profile: isValidProfileName(profile) ? profile : MAIN_PROFILE }
 }
 
+/** What opening a session of an agent that is not the app's active one does (F8-09), said
+ *  once on the project page; null when every agent involved is the active one. Opening it
+ *  keeps the active agent, but the app widens «Sesiones» to every agent so the session shows. */
+export function otherAgentNotice(appProfile, agents, profiles) {
+  const active = isValidProfileName(appProfile) ? appProfile : MAIN_PROFILE
+  const label = name => profileLabel(profiles.find(p => p.nombre === name) ?? { nombre: name })
+  const others = [...new Set(agents.map(name => (isValidProfileName(name) ? name : MAIN_PROFILE)))].filter(
+    name => name !== active
+  )
+
+  if (others.length === 0) {
+    return null
+  }
+
+  return (
+    `El agente activo de la app es ${label(active)}. Abrir aquí una sesión de ${others.map(label).join(', ')} ` +
+    'no lo cambia: la sesión trabaja con su propio agente, y si «Sesiones» mostraba solo un agente pasará a ' +
+    'mostrar los de todos para que la veas.'
+  )
+}
+
 /** A new session in the project's folder with the chosen agent, opened in the chat.
  *  Never reuses the current conversation: another project always starts a new one. */
 export async function startProjectSession(detail, profile, date = new Date()) {
@@ -2138,6 +2159,7 @@ function ProjectTeam({ ctx, detail, name, profiles, agentsState, onSaved }) {
 
 function ProjectSessions({ ctx, detail, name, profiles }) {
   const queryClient = useQueryClient()
+  const appProfile = useValue(host.state.profile)
   const [picked, setProfile] = useState(null)
   // Only the team is offered; a pick that left the team falls back to its first member.
   const options = teamOptions(detail, profiles)
@@ -2209,6 +2231,9 @@ function ProjectSessions({ ctx, detail, name, profiles }) {
     }, 'No se pudo crear la sesión en este proyecto.')
 
   const open = session => guard(() => host.openSession(session.id, sessionScope(session.agente)), 'No se pudo abrir esa sesión.')
+  const notice = allowed
+    ? otherAgentNotice(appProfile, [profile, ...rows.map(session => session.agente)], profiles)
+    : null
 
   return jsxs('div', {
     style: D.section,
@@ -2229,6 +2254,7 @@ function ProjectSessions({ ctx, detail, name, profiles }) {
                 ? 'Acepta la ficha de nuevo para abrir sesiones desde aquí.'
                 : 'Adopta el proyecto para abrir sesiones desde aquí.'
           }),
+      notice ? jsx('p', { style: S.note, children: notice }) : null,
       sessions.isPending ? jsx('p', { style: S.help, children: 'Leyendo las sesiones…' }) : null,
       sessions.isError
         ? jsx('p', { style: S.error, children: restDetail(sessions.error) || 'No se pudieron leer las sesiones.' })
