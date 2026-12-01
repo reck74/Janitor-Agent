@@ -34,6 +34,8 @@ fork_paths:
   - docs/janitor/**
   - scripts/*janitor*
   - scripts/verify-firecrawl-pgcron.sh
+  # Janitor's half of the desktop update hand-off, sourced by posix.sh (plan Fase 9).
+  - scripts/desktop-update/janitor-app.sh
   # Root name the banner touchpoints import janitor.version by.
   - janitor_version.py
   - janitor-tui.png
@@ -41,8 +43,6 @@ fork_paths:
   - .github/workflows/janitor-ci.yml
   - .github/workflows/janitor-desktop-release.yml
   - .github/workflows/upstream-sync.yml
-  - .claude/**
-  - .opencode/**
 
 touchpoints:
   - id: version
@@ -255,7 +255,15 @@ touchpoints:
       the gate relaunches that AppImage instead of ending in `skew`, with a
       neutral note: the app decides app/engine compatibility at boot
       (design actualizacion-diseno.md 3.3). Without `$APPIMAGE` (deb/rpm)
-      `skew` stays. Every Linux-visible text — result messages (main.ts boot
+      `skew` stays, with a notice that points to the fork's releases. Since
+      Fase 9 (docs/janitor/plans/actualizacion-automatica.md) the script also
+      sources the fork-only `janitor-app.sh` and, when the app passes a
+      delivery (`--target-commit`, `--app-kind`, `--app-installer`, ...),
+      installs the new app BEFORE the engine (AppImage: verified copy renamed
+      over the file; Arch: `pkexec` of the package's own root helper), leaves
+      the engine alone if that fails, pins `janitor update` with `--commit`,
+      and always reopens an install kind the app vouched for (`janitor_gate`).
+      Without those arguments nothing changes. Every Linux-visible text — result messages (main.ts boot
       dialog `detail`, ui.html shim, notify-send/zenity/kdialog), stage names
       and the notification title — is Spanish, plus a message of its own for
       exit 2 (another update holds the lock); macOS-only bundle-swap copy and
@@ -299,8 +307,11 @@ touchpoints:
     merge: reapply
 
   - id: fork-docs
-    files: [AGENTS.md, README.md, CHANGELOG.md, MERGE_GUIDE.md, .env.example, .gitignore]
-    why: Fork directives, docs and ignore rules.
+    files: [AGENTS.md, README.md, README.es.md, CHANGELOG.md, MERGE_GUIDE.md, .gitignore]
+    why: >-
+      Fork directives, docs and ignore rules. README.es.md only points to
+      README.md, which is already in Spanish: upstream's Spanish README tells
+      the reader to install Hermes into ~/.hermes.
     verify: ci:janitor-ci
     merge: ours
 
@@ -310,5 +321,19 @@ touchpoints:
       Two-tier CI (directive #11): the PR gate runs the Janitor suite, the
       full upstream suite runs on sync. Upstream workflows are adjusted for
       the fork's runners and secrets.
+    verify: ci:janitor-ci
+    merge: ours
+
+  - id: fork-github-meta
+    files:
+      - .github/ISSUE_TEMPLATE/*.yml
+      - .github/PULL_REQUEST_TEMPLATE.md
+      - .github/dependabot.yml
+    why: >-
+      Issue and PR templates in Spanish that point to this fork, its install
+      guides and the Janitor checks (directives #17/#18), not to upstream's
+      Discord, README or `hermes` commands. Dependabot drops labels the repo
+      does not have. upstream-sync.yml resolves a sync conflict here with the
+      fork's side.
     verify: ci:janitor-ci
     merge: ours
