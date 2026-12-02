@@ -173,6 +173,42 @@ def test_env_is_never_modified_on_a_fresh_home(home):
     assert (home / ".env").read_bytes() == b"MINIMAX_API_KEY=sk-test\n# keep me\n"
 
 
+# ── F8-09: one «Proyectos» (plan proyectos.md, decision 7.3) ───────────────
+
+
+def _repo_scan_policy(config: dict) -> dict:
+    """The repo-discovery policy the engine derives from a loaded config."""
+    from tui_gateway.methods_projects import _repo_discovery_policy
+
+    return _repo_discovery_policy(config.get("desktop") or {})
+
+
+def test_fresh_home_does_not_scan_the_disk_for_repos(home, monkeypatch):
+    from hermes_cli.config import DEFAULT_CONFIG
+
+    seed.ensure_home(home)
+    config = _load(home, monkeypatch)
+
+    assert _repo_scan_policy(config)["enabled"] is False
+    # Only the switch changes: the rest of upstream's desktop settings still merge in.
+    assert set(DEFAULT_CONFIG["desktop"]) <= set(config["desktop"])
+
+
+def test_existing_home_keeps_its_repo_scan_setting(home, monkeypatch):
+    """The seed never rewrites a user's config, so an existing home keeps upstream's behaviour."""
+    from hermes_cli.config import DEFAULT_CONFIG
+
+    home.mkdir()
+    user_config = b"model:\n  default: my-model\n"
+    (home / "config.yaml").write_bytes(user_config)
+
+    seed.ensure_home(home)
+
+    assert (home / "config.yaml").read_bytes() == user_config
+    expected = _repo_scan_policy({"desktop": DEFAULT_CONFIG["desktop"]})["enabled"]
+    assert _repo_scan_policy(_load(home, monkeypatch))["enabled"] == expected
+
+
 # ── janitor command on PATH ────────────────────────────────────────────────
 
 

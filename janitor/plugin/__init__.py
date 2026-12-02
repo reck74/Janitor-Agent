@@ -75,6 +75,9 @@ def register(ctx: Any) -> None:
     ctx.register_hook("pre_gateway_dispatch", telegram.pre_gateway_dispatch)
     ctx.register_hook("pre_gateway_dispatch", gateway_update.pre_gateway_dispatch)
     ctx.register_system_prompt_section("janitor.language", language_prompt_section)
+    from janitor.proyectos.contexto import PRESUPUESTO, seccion_de_proyecto
+
+    ctx.register_system_prompt_section("janitor.proyecto", seccion_de_proyecto, max_chars=PRESUPUESTO)
     ctx.register_cli_command(
         "services",
         "Manage Janitor self-hosted services (honcho, firecrawl, n8n, ...)",

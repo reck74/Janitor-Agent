@@ -498,4 +498,4 @@ def test_seed_delivers_a_plugin_hermes_mounts_and_loads(tmp_path, monkeypatch):
     spec.loader.exec_module(module)
     paths = {route.path for route in module.router.routes}
     assert {"/servicios", "/servicios/{name}/start", "/servicios/{name}/stop",
-            "/perfiles/{perfil}/skills", "/perfiles/{perfil}/skills/{skill}", "/agentes"} == paths
+            "/perfiles/{perfil}/skills", "/perfiles/{perfil}/skills/{skill}", "/agentes"} <= paths

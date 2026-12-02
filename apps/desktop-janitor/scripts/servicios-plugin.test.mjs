@@ -31,6 +31,7 @@ const STUBS = {
       composer: { getDraft: async () => null, setDraft: async () => true, insertText: async () => true, focus: () => {} }
     }
     export const ROUTES_AREA = 'routes'
+    export const PANES_AREA = 'panes'
     export const SIDEBAR_NAV_AREA = 'sidebar.nav'
     export const PALETTE_AREA = 'palette'
     export const Badge = () => null
@@ -95,7 +96,8 @@ test('the plugin registers each page with its sidebar entry and palette command 
   const palette = contributions.filter(c => c.area === sdk.PALETTE_AREA)
 
   assert.deepEqual(navs.map(n => n.data.label), ['Servicios', 'Skills', 'Agentes'])
-  assert.equal(new Set(routes.map(r => r.data.path)).size, 3)
+  // Every route has its own path; the ones without a sidebar entry (a project's page) are reached from elsewhere.
+  assert.equal(new Set(routes.map(r => r.data.path)).size, routes.length)
 
   for (const nav of navs) {
     const route = routes.find(r => r.data.path === nav.data.path)

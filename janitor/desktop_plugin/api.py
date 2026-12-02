@@ -269,4 +269,60 @@ def build_router(runner: Runner = subprocess.run, root: Path = services.SERVICES
     def create_agent(payload: dict = Body(...)) -> dict:
         return perfiles.create_agent(payload.get("plantilla"), payload.get("nombre"))
 
+    # --- Proyectos (F8-05) --------------------------------------------------
+
+    from janitor.desktop_plugin import proyectos
+
+    def _proyectos(fn, *args) -> dict:
+        try:
+            return fn(*args)
+        except Exception as exc:
+            error = exc if isinstance(exc, proyectos.ErrorDeProyectos) else proyectos.traducir(exc)
+            if error is None:
+                raise
+            raise HTTPException(status_code=error.codigo, detail=error.mensaje) from None
+
+    def _objeto(payload) -> dict:
+        if not isinstance(payload, dict):
+            raise HTTPException(status_code=400, detail="La petición debe llevar un objeto JSON")
+        return payload
+
+    @router.get("/proyectos")
+    def get_projects() -> dict:
+        return _proyectos(proyectos.lista)
+
+    @router.put("/proyectos/carpeta")
+    def put_projects_folder(payload=Body(None)) -> dict:
+        return _proyectos(proyectos.fijar_carpeta, _objeto(payload).get("carpeta"))
+
+    @router.post("/proyectos/olvidar")
+    def forget_project(payload=Body(None)) -> dict:
+        return _proyectos(proyectos.olvidar, _objeto(payload).get("ruta"))
+
+    @router.get("/proyectos/{nombre}")
+    def get_project(nombre: str) -> dict:
+        return _proyectos(proyectos.detalle, nombre)
+
+    @router.get("/proyectos/{nombre}/sesiones")
+    def get_project_sessions(nombre: str) -> dict:
+        return _proyectos(proyectos.sesiones_de, nombre)
+
+    @router.post("/proyectos/{nombre}/adoptar")
+    def adopt_project(nombre: str, payload=Body(None)) -> dict:
+        return _proyectos(proyectos.adoptar, nombre, _objeto(payload).get("huella"))
+
+    @router.put("/proyectos/{nombre}/equipo")
+    def put_project_team(nombre: str, payload=Body(None)) -> dict:
+        return _proyectos(proyectos.fijar_equipo, nombre, _objeto(payload).get("equipo"))
+
+    @router.delete("/proyectos/{nombre}/adopcion")
+    def unadopt_project(nombre: str) -> dict:
+        return _proyectos(proyectos.retirar, nombre)
+
+    @router.put("/proyectos/{nombre}/ficha")
+    def put_project_card(nombre: str, payload=Body(None)) -> dict:
+        cuerpo = _objeto(payload)
+        return _proyectos(proyectos.guardar_ficha, nombre, cuerpo.get("ficha"), cuerpo.get("huella_edicion"),
+                          cuerpo.get("vista"), cuerpo.get("confirmar"))
+
     return router
