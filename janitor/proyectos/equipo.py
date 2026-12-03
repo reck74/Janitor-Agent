@@ -113,6 +113,29 @@ def _validar(pedido) -> tuple[Miembro, ...]:
     return tuple(miembros)
 
 
+def con_uno_mas(entrada: Mapping[str, Any] | None, agente: str, rol) -> tuple[Miembro, ...]:
+    """El equipo guardado en ``entrada`` más ``agente`` con ``rol``, sin escribir nada.
+
+    Para un agente que todavía no existe (F8-17: se comprueba antes de crearlo y otra vez
+    después). Lanza :class:`EquipoInvalido` por las mismas razones que :func:`fijar`, salvo
+    la existencia del agente nuevo: un rol que no sirve, un equipo lleno o un miembro que
+    ya no existe (no se quita en silencio: lo quita el usuario).
+    """
+    actuales = leer(entrada)
+    if any(m.agente == agente for m in actuales):
+        raise EquipoInvalido(f"El agente «{agente}» ya está en el equipo")
+    existentes = set(agentes())
+    perdido = next((m.agente for m in actuales if m.agente not in existentes), None)
+    if perdido:
+        raise EquipoInvalido(f"«{perdido}» ya no existe: quítalo del equipo antes de añadir otro agente")
+    if len(actuales) >= TOPE_MIEMBROS:
+        raise EquipoInvalido(f"Un equipo no puede tener más de {TOPE_MIEMBROS} agentes")
+    limpio = _rol(rol)
+    if not limpio:
+        raise EquipoInvalido(f"El rol debe ser un texto corto, de hasta {TOPE_ROL} caracteres")
+    return (*actuales, Miembro(agente, limpio))
+
+
 def fijar(nombre: str, pedido, raiz: Path | None = None) -> tuple[Miembro, ...]:
     """Guarda el equipo del proyecto adoptado ``nombre``. No cambia su adopción ni su ficha."""
     with _estado.modificar(raiz) as datos:

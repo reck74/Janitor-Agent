@@ -319,6 +319,10 @@ def build_router(runner: Runner = subprocess.run, root: Path = services.SERVICES
     def reflect_project(nombre: str, payload=Body(None)) -> dict:
         return _proyectos(proyectos.reflejar, nombre, _objeto(payload).get("agente"))
 
+    @router.post("/proyectos/{nombre}/agente")
+    def create_project_agent(nombre: str, payload=Body(None)) -> dict:
+        return _proyectos(proyectos.agente_para_proyecto, nombre, _objeto(payload))
+
     @router.get("/proyectos/{nombre}/tareas")
     def get_project_tasks(nombre: str) -> dict:
         return _proyectos(proyectos.tareas_de, nombre)

@@ -31,6 +31,7 @@ templates:
   main: "Janitor"
   investigador: "Investigador"
   creador-proyectos: "Creador de proyectos"
+  constructor: "Constructor"
 
 skills:
   # --- Equipo y sistema -------------------------------------------------
@@ -154,13 +155,13 @@ skills:
     path: projects/janitor-obreros
     purpose: proyectos
     platforms: [linux, macos, windows]
-    templates: [creador-proyectos]
+    templates: [creador-proyectos, constructor]
 
   - id: github
     source: upstream-bundled
     path: software-development/github
     purpose: proyectos
-    templates: [creador-proyectos]
+    templates: [creador-proyectos, constructor]
   - id: spike
     source: upstream-bundled
     path: software-development/spike
@@ -170,12 +171,12 @@ skills:
     source: upstream-bundled
     path: software-development/systematic-debugging
     purpose: proyectos
-    templates: [creador-proyectos]
+    templates: [creador-proyectos, constructor]
   - id: test-driven-development
     source: upstream-bundled
     path: software-development/test-driven-development
     purpose: proyectos
-    templates: [creador-proyectos]
+    templates: [creador-proyectos, constructor]
 
   # --- Opcionales (el usuario las marca) -------------------------------
   - id: google-workspace

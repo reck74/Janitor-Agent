@@ -373,7 +373,7 @@ export function skillGroups(payload, selection) {
   }))
 }
 
-const TEMPLATE_NAMES = { investigador: 'Investigador', 'creador-proyectos': 'Creador de proyectos', main: 'Janitor' }
+const TEMPLATE_NAMES = { investigador: 'Investigador', 'creador-proyectos': 'Creador de proyectos', constructor: 'Constructor', main: 'Janitor' }
 
 /** How an agent (profile) reads in selectors and lists. */
 export function profileLabel(profile) {
@@ -2226,7 +2226,7 @@ function ProjectTeam({ ctx, detail, name, profiles, agentsState, onSaved }) {
         children:
           'Los agentes del equipo reciben la ficha de este proyecto con su rol, y son los que puedes elegir al ' +
           'abrir una sesión aquí. Un agente que no está en el equipo trabaja sin la ficha. Los agentes se crean ' +
-          'en la pantalla Agentes.'
+          'en la pantalla Agentes o aquí, con «Crear agente para este proyecto».'
       }),
       suggested.length > 0
         ? jsx('p', { style: S.meta, children: `La ficha sugiere estos roles: ${suggested.join(', ')}.` })
@@ -2283,6 +2283,240 @@ function ProjectTeam({ ctx, detail, name, profiles, agentsState, onSaved }) {
           children: 'Guardar el equipo'
         })
       }),
+      notice ? jsx('p', { style: S.ok, role: 'status', children: notice }) : null,
+      error ? jsx('p', { style: S.error, role: 'alert', children: error }) : null
+    ]
+  })
+}
+
+// --- «Crear agente para este proyecto» (F8-17) ----------------------------------
+
+/** What is wrong with the name and role typed for a new agent, in Spanish, or ''. Same
+ *  rules as the engine; the engine checks them again. */
+export function projectAgentInputError(name, rol, existing = []) {
+  const code = newAgentNameError(name, existing)
+
+  if (code === 'existe') {
+    return `Ya hay un agente llamado «${name}» y no se toca. Si quieres que trabaje en este proyecto, añádelo al equipo en «Equipo».`
+  }
+
+  if (code) {
+    return agentErrorText('nombre_invalido')
+  }
+
+  const clean = String(rol ?? '').trim()
+
+  if (!clean) {
+    return 'Escribe el rol del agente en este proyecto.'
+  }
+
+  return [...clean].length > ROLE_MAX ? `El rol es demasiado largo (máximo ${ROLE_MAX} caracteres).` : ''
+}
+
+/** The plan the engine returned (POST /proyectos/{nombre}/agente without confirming), as
+ *  the lines shown before anything is created. */
+export function projectAgentPlanLines(plan) {
+  const skills = (Array.isArray(plan?.skills) ? plan.skills : []).map(id => skillInfo(id).label)
+  const team = (Array.isArray(plan?.equipo) ? plan.equipo : []).map(
+    m => `${m.agente === MAIN_PROFILE ? 'Janitor (principal)' : m.agente} — ${m.rol}`
+  )
+  const model = plan?.modelo ?? {}
+  const preset = `«${model.modelo}» de «${model.proveedor}»`
+  const howTo = `antes de chatear con él, dale su clave (en la terminal: janitor -p ${plan?.agente} model).`
+  const modelLine =
+    model.origen === 'principal'
+      ? `Del principal copia solo el nombre del modelo «${model.modelo}» y el del proveedor «${model.proveedor}». ` +
+        `Ninguna clave, cabecera ni dirección: ${howTo}`
+      : model.origen === 'personalizado'
+        ? `El principal usa un proveedor personalizado («${model.proveedor_no_copiado}») y su definición no se copia: ` +
+          `este agente arranca con el modelo que Janitor trae preconfigurado, ${preset}, sin clave. Configúrale el ` +
+          `proveedor que quieras antes de chatear (en la terminal: janitor -p ${plan?.agente} model).`
+        : `El principal no tiene un modelo que se pueda copiar: este agente arranca con el que Janitor trae ` +
+          `preconfigurado, ${preset}, sin clave; ${howTo}`
+
+  return [
+    `Se crea el agente «${plan?.agente}» desde la plantilla ${plan?.nombre_plantilla}: ${plan?.descripcion_plantilla}`,
+    skills.length
+      ? `Skills del catálogo que tendrá: ${skills.join(', ')}. Crearlo no activa ni quita nada en los demás agentes.`
+      : 'No tendrá skills del catálogo.',
+    'Nace con la memoria vacía: no hereda recuerdos, datos tuyos ni sesiones del principal ni de ningún otro agente.',
+    `Entra en el equipo de este proyecto con el rol «${plan?.rol}» y recibe la ficha con ese rol. El equipo queda: ${team.join('; ')}.`,
+    modelLine,
+    'No cambia nada de los demás agentes. Si luego no lo quieres aquí, sácalo del equipo: esta pantalla no borra agentes.'
+  ]
+}
+
+export function projectAgentCreatedText(plan) {
+  return (
+    `Listo: «${plan?.agente}» existe y está en el equipo con el rol «${plan?.rol}». Ya puedes elegirlo en ` +
+    '«Nueva sesión con…», en cuanto le des su clave.'
+  )
+}
+
+function ProjectNewAgent({ ctx, detail, name, profiles, agentsState, onCreated }) {
+  const queryClient = useQueryClient()
+  const [open, setOpen] = useState(false)
+  const [agent, setAgent] = useState('')
+  const [role, setRole] = useState('')
+  const [plan, setPlan] = useState(null)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+
+  if (detail.situacion !== 'adoptado') {
+    return null
+  }
+
+  const existing = profiles.map(p => p.nombre)
+  const path = projectPath(name, '/agente')
+
+  const edit = change => {
+    change()
+    setPlan(null)
+    setError('')
+  }
+
+  const failed = failure => {
+    setPlan(null)
+    setError(restDetail(failure) || 'No se pudo completar: el motor de Janitor no respondió.')
+    // A creation that stopped half-way may have left the agent: both lists are read again.
+    void queryClient.invalidateQueries({ queryKey: AGENTS_QUERY })
+    void queryClient.invalidateQueries({ queryKey: projectQuery(name) })
+  }
+
+  const preview = async () => {
+    const problem = projectAgentInputError(agent, role, existing)
+
+    if (problem) {
+      setError(problem)
+
+      return
+    }
+
+    setBusy(true)
+    setError('')
+    setNotice('')
+
+    try {
+      setPlan(await ctx.rest(path, { method: 'POST', body: { nombre: agent, rol: role } }))
+    } catch (failure) {
+      failed(failure)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const create = async () => {
+    setBusy(true)
+    setError('')
+
+    try {
+      const result = await ctx.rest(path, {
+        method: 'POST',
+        body: { nombre: agent, rol: role, vista: plan.vista, confirmar: true },
+        timeoutMs: 150_000
+      })
+
+      setNotice(projectAgentCreatedText(result))
+      setPlan(null)
+      setOpen(false)
+      setAgent('')
+      setRole('')
+      void queryClient.invalidateQueries({ queryKey: AGENTS_QUERY })
+      void queryClient.invalidateQueries({ queryKey: SKILLS_QUERY })
+      onCreated(result?.detalle)
+    } catch (failure) {
+      failed(failure)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const form = open
+    ? [
+        jsx('p', {
+          style: S.help,
+          children:
+            'Créalo por oficio, no uno por carpeta: un «constructor-web» o un «infra» sirve a varios proyectos y lo que ' +
+            'aprende le vale en todos. Nace desde la plantilla Constructor, con la personalidad de Janitor y la memoria vacía.'
+        }),
+        jsxs('div', {
+          style: S.actions,
+          children: [
+            jsx('span', { style: S.label, children: 'Nombre' }),
+            jsx(Input, {
+              'aria-label': 'Nombre del agente nuevo',
+              disabled: busy,
+              onChange: event => edit(() => setAgent(event.target.value)),
+              placeholder: 'constructor-web',
+              style: S.input,
+              value: agent
+            }),
+            jsx('span', { style: S.label, children: 'Rol en este proyecto' }),
+            jsx(Input, {
+              'aria-label': 'Papel del agente nuevo en este proyecto',
+              disabled: busy,
+              onChange: event => edit(() => setRole(event.target.value)),
+              placeholder: 'constructor',
+              style: S.input,
+              value: role
+            })
+          ]
+        }),
+        plan
+          ? jsxs('div', {
+              style: S.list,
+              children: [
+                jsx('h3', { style: S.label, children: 'Esto es lo que se va a hacer:' }),
+                ...projectAgentPlanLines(plan).map((line, index) => jsx('p', { style: S.note, children: line }, `plan:${index}`))
+              ]
+            })
+          : null,
+        jsxs('div', {
+          style: S.actions,
+          children: [
+            plan
+              ? jsx(Button, { disabled: busy, loading: busy, onClick: () => void create(), size: 'sm', children: 'Crear el agente' }, 'crear')
+              : jsx(Button, { disabled: busy, loading: busy, onClick: () => void preview(), size: 'sm', children: 'Ver qué se va a crear' }, 'ver'),
+            jsx(
+              Button,
+              {
+                disabled: busy,
+                onClick: () => {
+                  setOpen(false)
+                  setPlan(null)
+                  setError('')
+                },
+                size: 'sm',
+                variant: 'secondary',
+                children: 'Cancelar'
+              },
+              'cancelar'
+            )
+          ]
+        }),
+        busy && plan ? jsx('p', { role: 'status', style: S.meta, children: 'Creando el agente…' }) : null
+      ]
+    : [
+        jsx('div', {
+          style: S.actions,
+          children: jsx(Button, {
+            disabled: busy || agentsState !== 'listo',
+            onClick: () => {
+              setOpen(true)
+              setNotice('')
+            },
+            size: 'sm',
+            variant: 'secondary',
+            children: 'Crear agente para este proyecto'
+          })
+        })
+      ]
+
+  return jsxs('div', {
+    style: D.section,
+    children: [
+      ...form,
       notice ? jsx('p', { style: S.ok, role: 'status', children: notice }) : null,
       error ? jsx('p', { style: S.error, role: 'alert', children: error }) : null
     ]
@@ -3163,6 +3397,7 @@ function ProjectDetail({ ctx, name }) {
         ]
       }),
       detail.situacion !== 'sin_adoptar' ? jsx(ProjectTeam, { agentsState, ctx, detail, name, onSaved: applied, profiles }) : null,
+      jsx(ProjectNewAgent, { agentsState, ctx, detail, name, onCreated: applied, profiles }),
       jsx(ProjectSessions, { ctx, detail, name, profiles }),
       jsx(ProjectTasks, { ctx, detail, name }),
       jsx(CardEditor, { ctx, detail, name, onSaved: applied, onStale: () => applied(null) }),
