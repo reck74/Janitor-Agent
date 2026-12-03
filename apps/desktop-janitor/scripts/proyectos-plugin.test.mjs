@@ -22,7 +22,7 @@ const STUBS = {
     export const host = {
       state: { profile: { get: () => world.profile }, connectionId: { get: () => world.connectionId } },
       paneVisibility: id => ((world.visibilityId = id), { get: () => world.visible }),
-      navigate: p => { world.navigated = p }, newChat: () => {}, notify: () => {},
+      navigate: p => { world.navigated = p }, newChat: () => { world.calls.push(['newChat']) }, notify: n => { world.calls.push(['notify', n]) },
       request: async (method, params) => {
         world.calls.push(['request', method, params])
         if (method === 'session.title' && world.titleFailures > 0) {
@@ -32,7 +32,12 @@ const STUBS = {
         return method === 'session.create' ? { session_id: 'run-1', stored_session_id: 'stored-1' } : {}
       },
       openSession: async (id, options) => { world.calls.push(['openSession', id, options]) },
-      composer: { getDraft: async () => null, setDraft: async () => true, insertText: async () => true, focus: () => {} }
+      composer: {
+        getDraft: async () => null,
+        setDraft: async (id, text) => (world.calls.push(['setDraft', id, text]), true),
+        insertText: async () => true,
+        focus: id => { world.calls.push(['focus', id]) }
+      }
     }
     export const ROUTES_AREA = 'routes'
     export const PANES_AREA = 'panes'
@@ -143,7 +148,8 @@ function registered() {
   const ctx = {
     register: c => contributions.push(c),
     registerMany: cs => contributions.push(...cs),
-    setTimeout: () => () => {},
+    // Only the hand-off to a new chat waits; here it waits for nothing.
+    setTimeout: fn => (setImmediate(fn), () => {}),
     os: { pickOpenPath: async options => ((sdk.world.pickOptions = options), sdk.world.picked) },
     rest: async (pathname, options = {}) => {
       sdk.world.rest.push({ pathname, ...options })
@@ -268,7 +274,7 @@ test('the list shows each project with its title, folder, branch, sessions and s
   }
 
   assert.ok(view.text.some(t => t.startsWith('main · 3 sesiones')))
-  assert.deepEqual(view.buttons.map(b => b.children), ['Cambiar carpeta…'])
+  assert.deepEqual(view.buttons.map(b => b.children), ['Cambiar carpeta…', 'Nuevo proyecto'])
 })
 
 test('a project line reads branch, sessions and last activity; a card title never hides the folder name', () => {
@@ -325,12 +331,13 @@ test('a folder that disappeared and an empty folder are states, with a way out',
   const lost = pane({ projects: { data: { carpeta: '/p', proyectos: [], error: 'La carpeta de proyectos /p ya no existe' } } })
 
   assert.ok(lost.text.includes('La carpeta de proyectos /p ya no existe'))
+  // A folder that is gone gets no «Nuevo proyecto»: the skill would refuse it.
   assert.deepEqual(lost.buttons.map(b => b.children), ['Cambiar carpeta…'])
 
   const empty = pane({ projects: { data: { carpeta: '/p', proyectos: [] } } })
 
   assert.match(empty.all, /no tiene ninguna subcarpeta/)
-  assert.deepEqual(empty.buttons.map(b => b.children), ['Cambiar carpeta…'])
+  assert.deepEqual(empty.buttons.map(b => b.children), ['Cambiar carpeta…', 'Nuevo proyecto'])
 })
 
 test('against a backend on another machine the tab says why it does not work and asks nothing of it', () => {
@@ -445,6 +452,150 @@ test('nothing the tab can show says Hermes or is left in English', () => {
     assert.ok(screen.text.length > 0)
     assert.doesNotMatch(screen.all, /hermes/i)
     assert.doesNotMatch(screen.all, /\b(loading|retry|choose|folder|projects?|sessions?|error|not found|failed)\b/i)
+  }
+})
+
+
+// --- F8-14: «Nuevo proyecto» -----------------------------------------------------
+
+const skillsPayload = row => ({
+  perfil: 'default',
+  propositos: [{ id: 'proyectos', nombre: 'Proyectos', skills: row ? [{ id: 'janitor-project-create', activa: false, ...row }] : [] }]
+})
+
+/** The same pane drawn again with the state it kept (useState slots), as React would. */
+function rerenderPane() {
+  globalThis.__hooks.cursor = 0
+
+  return render(registered().find(c => c.area === sdk.PANES_AREA).render())
+}
+
+async function clickNewProject(view) {
+  const button = view.buttons.find(b => b.children === 'Nuevo proyecto')
+  assert.ok(button, 'there is a «Nuevo proyecto» button')
+  await button.onClick()
+  // The hand-off retries on timers that fire on the next turns of the loop.
+  for (let i = 0; i < 5; i += 1) {
+    await new Promise(resolve => setImmediate(resolve))
+  }
+}
+
+test('«Nuevo proyecto» activates the create skill in the active agent and leaves the request in a new chat, like Servicios', async () => {
+  for (const profile of ['inv', 'default', 'inv']) {
+    sdk.world.profile = profile
+    sdk.world.rest = []
+    sdk.world.calls = []
+    sdk.world.restByPath = {
+      [`/perfiles/${profile}/skills`]: skillsPayload({ disponible: true, otra_plataforma: false }),
+      [`/perfiles/${profile}/skills/janitor-project-create`]: { ok: true, perfil: profile, skill: 'janitor-project-create' }
+    }
+    const view = pane({ projects: { data: { carpeta: '/p', proyectos: [PROJECT] } } })
+
+    await clickNewProject(view)
+
+    assert.deepEqual(sdk.world.rest.map(r => [r.pathname, r.method ?? 'GET']), [
+      [`/perfiles/${profile}/skills`, 'GET'],
+      [`/perfiles/${profile}/skills/janitor-project-create`, 'POST']
+    ])
+    assert.deepEqual(sdk.world.calls, [['newChat'], ['setDraft', 'new', plugin.newProjectRequest()], ['focus', 'new']])
+  }
+  sdk.world.profile = 'default'
+  sdk.world.restByPath = undefined
+
+  // The request names the skill, asks for the plan before anything is created, and keeps adoption with the user.
+  const request = plugin.newProjectRequest()
+  assert.match(request, /janitor-project-create/)
+  assert.match(request, /plan completo, ficha incluida/)
+  assert.match(request, /pídeme confirmación antes de crear nada/)
+  assert.match(request, /No lo adoptes/)
+  assert.doesNotMatch(request, /\/p\b|hermes/i)
+})
+
+test('where the create skill cannot run, «Nuevo proyecto» says why and opens no chat', async () => {
+  const cases = [
+    [skillsPayload({ disponible: false, otra_plataforma: true }), /solo funciona en Linux/],
+    [skillsPayload({ disponible: false, otra_plataforma: false }), /no está en esta instalación/],
+    [skillsPayload(null), /no está en esta instalación/]
+  ]
+
+  for (const [payload, message] of cases) {
+    sdk.world.rest = []
+    sdk.world.calls = []
+    sdk.world.restByPath = { '/perfiles/default/skills': payload }
+    const view = pane({ projects: { data: { carpeta: '/p', proyectos: [] } } })
+
+    await clickNewProject(view)
+
+    assert.deepEqual(sdk.world.rest.map(r => r.method ?? 'GET'), ['GET'], 'nothing is activated')
+    assert.deepEqual(sdk.world.calls, [])
+    const again = rerenderPane()
+    assert.ok(again.text.some(t => message.test(t)), String(message))
+  }
+  sdk.world.restByPath = undefined
+})
+
+test('a skill that cannot be activated, or a mute engine, opens no chat and says so in Spanish', async () => {
+  for (const [setup, message] of [
+    [() => { sdk.world.restByPath = { '/perfiles/default/skills': skillsPayload({ disponible: true }), '/perfiles/default/skills/janitor-project-create': { ok: false } } }, /No se pudo activar/],
+    [() => { sdk.world.restError = 'timeout' }, /No se pudo contactar con el motor de Janitor/]
+  ]) {
+    sdk.world.rest = []
+    sdk.world.calls = []
+    setup()
+    const view = pane({ projects: { data: { carpeta: '/p', proyectos: [PROJECT] } } })
+
+    await clickNewProject(view)
+    sdk.world.restError = undefined
+    sdk.world.restByPath = undefined
+
+    assert.deepEqual(sdk.world.calls, [])
+    const again = rerenderPane()
+    assert.ok(again.text.some(t => message.test(t)), String(message))
+  }
+})
+
+test('while «Nuevo proyecto» is on its way its buttons wait, so a double click opens one chat', async () => {
+  let answer
+  const pending = new Promise(resolve => { answer = resolve })
+  sdk.world.rest = []
+  sdk.world.calls = []
+  sdk.world.restByPath = {
+    '/perfiles/default/skills': () => pending,
+    '/perfiles/default/skills/janitor-project-create': { ok: true }
+  }
+  // Like the DOM: a click reaches onClick only when the button on screen is not disabled.
+  const clickOnScreen = async () => {
+    const button = rerenderPane().buttons.find(b => b.children === 'Nuevo proyecto')
+    return button.disabled ? undefined : button.onClick()
+  }
+  pane({ projects: { data: { carpeta: '/p', proyectos: [PROJECT] } } })
+  const first = clickOnScreen()
+  const second = clickOnScreen()
+
+  const during = rerenderPane()
+  assert.deepEqual(during.buttons.map(b => [b.children, b.disabled]), [['Cambiar carpeta…', true], ['Nuevo proyecto', true]])
+
+  answer(skillsPayload({ disponible: true }))
+  await first
+  await second
+  for (let i = 0; i < 5; i += 1) {
+    await new Promise(resolve => setImmediate(resolve))
+  }
+  const after = rerenderPane()
+  assert.deepEqual(after.buttons.map(b => b.disabled), [false, false])
+  assert.equal(sdk.world.calls.filter(c => c[0] === 'newChat').length, 1)
+  assert.deepEqual(sdk.world.rest.map(r => r.method ?? 'GET'), ['GET', 'POST'], 'one check and one activation')
+  sdk.world.restByPath = undefined
+})
+
+test('availability of the create skill is read from the agent\'s skills screen', () => {
+  assert.equal(plugin.projectCreateAvailability(skillsPayload({ disponible: true, otra_plataforma: false })), 'disponible')
+  assert.equal(plugin.projectCreateAvailability(skillsPayload({ disponible: false, otra_plataforma: true })), 'otra_plataforma')
+  assert.equal(plugin.projectCreateAvailability(skillsPayload({ disponible: false })), 'no_disponible')
+  assert.equal(plugin.projectCreateAvailability(skillsPayload(null)), 'no_disponible')
+  assert.equal(plugin.projectCreateAvailability(undefined), 'no_disponible')
+  for (const code of ['otra_plataforma', 'no_disponible', 'activation_failed', 'unreachable', 'otro']) {
+    assert.doesNotMatch(plugin.newProjectErrorText(code), /hermes|\b(skill not|failed|error|not found|projects?)\b/i)
   }
 })
 

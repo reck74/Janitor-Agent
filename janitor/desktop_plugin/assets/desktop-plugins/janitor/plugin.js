@@ -1310,6 +1310,80 @@ export function projectsNotices(payload) {
   return notices
 }
 
+// --- Nuevo proyecto (F8-14) --------------------------------------------------
+
+/** The skill that creates a project inside the projects folder, with its card. */
+export const PROJECT_CREATE_SKILL = 'janitor-project-create'
+
+/** The request «Nuevo proyecto» leaves in a new chat, like «Instalar con Janitor» of
+ *  Servicios: it names the skill and carries no path or name; the skill asks the engine
+ *  for the projects folder and the user for everything else, and shows its plan first. */
+export function newProjectRequest() {
+  return (
+    `Quiero crear un proyecto nuevo en mi carpeta de proyectos. Usa la skill ${PROJECT_CREATE_SKILL}: ` +
+    'pregúntame lo que falte, enséñame el plan completo, ficha incluida, y pídeme confirmación antes de ' +
+    'crear nada. No lo adoptes: eso lo decido yo después de leer la ficha.'
+  )
+}
+
+/** Whether an agent can use the create skill, from its skills screen payload
+ *  (GET /perfiles/{perfil}/skills): 'disponible', 'otra_plataforma' or 'no_disponible'. */
+export function projectCreateAvailability(payload) {
+  const groups = Array.isArray(payload?.propositos) ? payload.propositos : []
+  const row = groups
+    .flatMap(group => (Array.isArray(group?.skills) ? group.skills : []))
+    .find(skill => skill?.id === PROJECT_CREATE_SKILL)
+
+  if (!row) {
+    return 'no_disponible'
+  }
+
+  if (row.otra_plataforma) {
+    return 'otra_plataforma'
+  }
+
+  return row.disponible ? 'disponible' : 'no_disponible'
+}
+
+const NEW_PROJECT_ERRORS = {
+  otra_plataforma: 'Crear proyectos con Janitor solo funciona en Linux por ahora. Crea la carpeta a mano dentro de la carpeta de proyectos.',
+  no_disponible: 'La skill para crear proyectos no está en esta instalación de Janitor. Reinstala la app o actualízala.',
+  activation_failed: 'No se pudo activar la skill para crear proyectos en este agente. Revisa la pantalla Skills.',
+  unreachable: 'No se pudo contactar con el motor de Janitor.'
+}
+
+export function newProjectErrorText(code) {
+  return NEW_PROJECT_ERRORS[code] ?? NEW_PROJECT_ERRORS.unreachable
+}
+
+/** «Nuevo proyecto»: the same hand-off as «Instalar con Janitor» of Servicios. The skill
+ *  is activated in the app's active agent first (only the Creador de proyectos template
+ *  carries it), so the new chat — a new conversation — sees it; then the request waits
+ *  in that chat's composer for the user to send. Returns an error code, or null. */
+export async function startNewProject(ctx, profile) {
+  const path = skillsPath(isValidProfileName(profile) ? profile : MAIN_PROFILE)
+
+  try {
+    const availability = projectCreateAvailability(await ctx.rest(path))
+
+    if (availability !== 'disponible') {
+      return availability
+    }
+
+    const result = await ctx.rest(`${path}/${PROJECT_CREATE_SKILL}`, { method: 'POST' })
+
+    if (!result?.ok) {
+      return 'activation_failed'
+    }
+  } catch (failure) {
+    return restStatus(failure) === null ? 'unreachable' : 'activation_failed'
+  }
+
+  await handOffToAgent(ctx, newProjectRequest())
+
+  return null
+}
+
 const P = {
   pane: { boxSizing: 'border-box', display: 'flex', flexDirection: 'column', gap: '10px', padding: '10px 12px 16px' },
   folder: { color: 'var(--ui-text-tertiary)', fontSize: '0.6875rem', lineHeight: 1.4, margin: 0, wordBreak: 'break-all' },
@@ -1430,6 +1504,26 @@ function makeProyectosPane(ctx) {
     const chooser = label =>
       jsx(Button, { disabled: busy, onClick: () => void chooseFolder(), size: 'sm', variant: 'secondary', children: label })
 
+    // Only with a folder that is there: without one the tab asks for it first, and the
+    // skill would refuse a folder that is gone.
+    const newProject = async () => {
+      setError('')
+      setBusy(true)
+
+      try {
+        const code = await startNewProject(ctx, activeProfile())
+
+        if (code) {
+          setError(newProjectErrorText(code))
+        }
+      } finally {
+        setBusy(false)
+      }
+    }
+
+    const creator = () =>
+      jsx(Button, { disabled: busy, onClick: () => void newProject(), size: 'sm', variant: 'default', children: 'Nuevo proyecto' })
+
     const state = projectsPaneState({
       connection: connection.isError ? 'fallida' : connection.isSuccess ? 'lista' : 'pendiente',
       remote,
@@ -1485,7 +1579,10 @@ function makeProyectosPane(ctx) {
         style: S.list,
         children: [
           jsx('p', { style: P.folder, title: payload.carpeta, children: payload.carpeta }),
-          jsx('div', { style: S.actions, children: chooser('Cambiar carpeta…') }),
+          jsxs('div', {
+            style: S.actions,
+            children: [chooser('Cambiar carpeta…'), state === 'carpeta_perdida' ? null : creator()]
+          }),
           state === 'carpeta_perdida' ? jsx('p', { style: S.error, children: payload.error }) : null,
           state === 'vacia'
             ? jsx('p', { style: S.help, children: 'Esta carpeta no tiene ninguna subcarpeta que mostrar.' })
