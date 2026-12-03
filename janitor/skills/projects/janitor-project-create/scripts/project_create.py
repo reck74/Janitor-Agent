@@ -4,12 +4,19 @@
 Four subcommands, each a separate step the agent runs and reports:
 
     plan     read-only: validates the intake, detects tools, prints the tree, every
-             file's purpose and every command, and writes the plan JSON (never into
-             the target directory).
+             file's purpose (the project card in full) and every command, and writes
+             the plan JSON (never into the target directory).
     apply    creates the project from a plan, ONLY inside the new target directory,
              then runs the selected dependency install (network) and git init/commit.
     verify   runs the project's own lint and tests offline and reports per step.
     publish  creates the remote repository and pushes (network, outward-facing).
+
+The target is always ``<projects folder>/<name>``: a direct subfolder of the one
+projects folder of the install, read from the engine with ``janitor proyectos carpeta
+--json`` (never guessed, never chosen here). Every project gets its card,
+``.janitor/proyecto.yaml``, in the format the engine reads (``janitor.proyectos.ficha``).
+Creating is not adopting: the project shows up in the Proyectos tab "sin adoptar" and the
+user adopts it explicitly after reading the card.
 
 Safety rules enforced here, not left to the prompt: the target must not exist or be
 an empty, non-symlink directory; files are created with O_EXCL|O_NOFOLLOW through
@@ -31,6 +38,7 @@ import re
 import stat
 import subprocess
 import sys
+import unicodedata
 from pathlib import Path
 
 SCHEMA_VERSION = 1
@@ -38,10 +46,13 @@ SKILL_DIR = Path(__file__).resolve().parent.parent
 TEMPLATES = SKILL_DIR / "templates"
 TYPE_DIRS = {"python": "python-uv", "node": "node-ts", "ops": "ops"}
 PLACEHOLDER = re.compile(r"\{\{([A-Z][A-Z0-9_]*)\}\}")
-NAME_RE = re.compile(r"^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$")
-REMOTE_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/[A-Za-z0-9._-]{1,100}$")
+# Always used with fullmatch: "$" alone would accept a trailing newline.
+NAME_RE = re.compile(r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*")
+REMOTE_RE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/[A-Za-z0-9._-]{1,100}")
 CMD_TIMEOUT = 900
 VERSION_TIMEOUT = 15
+ENGINE_TIMEOUT = 120
+FICHA_PATH = ".janitor/proyecto.yaml"
 TAIL_LINES = 40
 TAIL_CHARS = 4000
 
@@ -123,6 +134,45 @@ NO_IDENTITY = ("Git no tiene identidad configurada (user.name y user.email). Jan
                "inventa una: configúrala tú con `git config --global user.name \"Nombre\"` y "
                "`git config --global user.email correo@dominio` y vuelve a lanzar el plan.")
 
+NO_FOLDER = ("Todavía no hay carpeta de proyectos. Janitor no elige una por ti: elígela en la pestaña "
+             "Proyectos de la app («Elegir carpeta…») o con `janitor proyectos carpeta RUTA`, y vuelve a "
+             "lanzar el plan.")
+
+
+def projects_folder() -> Path:
+    """The install's projects folder, as the engine reports it (``janitor proyectos carpeta --json``).
+
+    Never guessed: no folder chosen, an engine that does not answer or a folder that is
+    gone stops the skill with the way to fix it.
+    """
+    exe = find_tool("janitor")
+    if exe is None:
+        raise Refused("No encuentro la orden `janitor` en el PATH; sin ella no sé cuál es tu carpeta de "
+                      "proyectos. Abre la app de Janitor una vez o revisa la instalación.")
+    try:
+        proc = subprocess.run([exe, "proyectos", "carpeta", "--json"], capture_output=True, text=True,
+                              timeout=ENGINE_TIMEOUT, stdin=subprocess.DEVNULL, errors="replace")
+    except subprocess.TimeoutExpired as exc:
+        raise Refused(f"`janitor proyectos carpeta` no respondió en {ENGINE_TIMEOUT}s.") from exc
+    except OSError as exc:
+        raise Refused(f"No se pudo ejecutar `janitor proyectos carpeta`: {exc}") from exc
+    try:
+        data = json.loads(proc.stdout)
+    except json.JSONDecodeError:
+        data = None
+    if proc.returncode != 0 or not isinstance(data, dict):
+        raise Refused("`janitor proyectos carpeta --json` falló; no se crea nada sin saber dónde. "
+                      f"Salida: {tail(proc.stdout + chr(10) + proc.stderr) or '(vacía)'}")
+    folder = data.get("carpeta")
+    if not folder:
+        raise Refused(NO_FOLDER)
+    if not isinstance(folder, str) or not os.path.isabs(folder):
+        raise Refused(f"El motor devolvió una carpeta de proyectos que no es una ruta absoluta: {folder!r}.")
+    if not os.path.isdir(folder):
+        raise Refused(f"La carpeta de proyectos {folder} ya no existe o no es una carpeta. Elige otra en la "
+                      "pestaña Proyectos o con `janitor proyectos carpeta RUTA`.")
+    return Path(folder)
+
 
 # ---------------------------------------------------------------------------
 # Templates
@@ -166,14 +216,27 @@ def template_sources(type_dir: Path, kind: str) -> dict[str, Path]:
 # Intake validation
 # ---------------------------------------------------------------------------
 
+# What the engine strips from a card (janitor.proyectos.texto: controls, format characters,
+# line/paragraph separators, surrogates) plus unassigned code points (YAML refuses U+FFFE/
+# U+FFFF). Refusing them here keeps the card byte-for-byte what the plan showed, and lone
+# surrogates (bytes that are not UTF-8 in argv) never reach the encoder.
+_REFUSED_CATEGORIES = ("Cc", "Cf", "Cs", "Zl", "Zp", "Cn")
+_ALLOWED_FORMAT = frozenset("\u200c\u200d\u00ad")
+
+
+def _refused_char(c: str) -> bool:
+    return c not in _ALLOWED_FORMAT and unicodedata.category(c) in _REFUSED_CATEGORIES
+
+
 def clean_text(label: str, value: str | None, limit: int = 300) -> str:
     value = (value or "").strip()
+    if any(_refused_char(c) for c in value):
+        raise Refused(f"{label}: una sola línea de texto UTF-8, sin caracteres de control, invisibles "
+                      "ni separadores de línea.")
     if len(value) < 10:
         raise Refused(f"{label}: falta o es demasiado vago (mínimo 10 caracteres).")
     if len(value) > limit:
         raise Refused(f"{label}: más de {limit} caracteres; resúmelo en una frase.")
-    if any(ord(c) < 32 for c in value):
-        raise Refused(f"{label}: una sola línea, sin caracteres de control.")
     if "{{" in value or "}}" in value:
         raise Refused(f"{label}: no puede contener '{{{{' ni '}}}}'.")
     return value
@@ -216,14 +279,14 @@ def resolve_inputs(args: argparse.Namespace, cwd: Path) -> dict:
     if kind not in type_info["kinds"]:
         raise Refused(f"Variante {kind!r} no existe para {args.type}: {', '.join(type_info['kinds'])}.")
     name = (args.name or "").strip()
-    if not NAME_RE.match(name) or len(name) > 64:
+    if not NAME_RE.fullmatch(name) or len(name) > 64:
         raise Refused("Nombre inválido: minúsculas, dígitos y guiones (ej. 'inventario-red').")
     common = load_json(TEMPLATES / "common" / "common.json")
     if args.license not in common["licenses"]:
         raise Refused(f"Licencia no soportada: {args.license}. Opciones: {', '.join(common['licenses'])}.")
-    if not args.target:
-        raise Refused("Falta el directorio destino (--target).")
-    target = Path(os.path.abspath(os.path.expanduser(args.target)))
+    folder = projects_folder()
+    # The name is one lower-case path segment (NAME_RE): no separators, no "..", never hidden.
+    target = folder / name
     check_target(target)
     pm = None
     if args.type == "node":
@@ -236,7 +299,7 @@ def resolve_inputs(args: argparse.Namespace, cwd: Path) -> dict:
         raise Refused("--package-manager solo aplica a proyectos node.")
     remote = None
     if args.remote:
-        if not REMOTE_RE.match(args.remote):
+        if not REMOTE_RE.fullmatch(args.remote):
             raise Refused("--remote debe ser PROPIETARIO/NOMBRE de GitHub.")
         remote = args.remote
     if find_tool("git") is None:
@@ -248,6 +311,7 @@ def resolve_inputs(args: argparse.Namespace, cwd: Path) -> dict:
         "type": args.type,
         "kind": kind,
         "name": name,
+        "carpeta": str(folder),
         "target": str(target),
         "problem": clean_text("Problema (--problem)", args.problem),
         "users": clean_text("Usuarios (--users)", args.users),
@@ -306,6 +370,27 @@ def build_variables(inputs: dict, pins: dict, common: dict) -> dict[str, str]:
     return v
 
 
+def _yaml_str(value: str) -> str:
+    # A JSON string is a valid YAML double-quoted scalar: quotes, backslashes, ":" and "#"
+    # stay data, and the script needs no YAML library (stdlib only).
+    return json.dumps(value, ensure_ascii=False)
+
+
+def ficha_text(inputs: dict, type_info: dict, variables: dict) -> str:
+    """The project card, in the format ``janitor.proyectos.ficha`` reads.
+
+    Only description and technical instructions: no roles, skills or worker. Choosing
+    those is the user's call when they adopt the project, never the generator's.
+    """
+    checks = "; ".join(" ".join(render(a, variables, "verify") for a in s["argv"]) for s in type_info["verify"])
+    instructions = (f"{type_info['title']} (variante {inputs['kind']}). Lo usan: {inputs['users']}. "
+                    f"Antes de dar algo por terminado, pasa: {checks}. Lo largo está en AGENTS.md.")
+    return ("# Ficha del proyecto para Janitor. Solo sugiere: no elige agentes ni autoriza nada.\n"
+            f"nombre: {_yaml_str(inputs['name'])}\n"
+            f"descripcion: {_yaml_str(inputs['problem'])}\n"
+            f"instrucciones: {_yaml_str(instructions)}\n")
+
+
 def render_files(inputs: dict, variables: dict, type_dir: Path, type_info: dict,
                  common: dict) -> list[dict]:
     purposes = {**common["purposes"], **type_info["purposes"]}
@@ -325,6 +410,10 @@ def render_files(inputs: dict, variables: dict, type_dir: Path, type_info: dict,
         files.append({"path": "LICENSE", "template": src.relative_to(TEMPLATES).as_posix(),
                       "purpose": common["purposes"]["LICENSE"], "mode": 0o644,
                       "content": render(src.read_text(encoding="utf-8"), variables, "LICENSE")})
+    files.append({"path": FICHA_PATH, "template": None, "mode": 0o644,
+                  "purpose": ("Ficha del proyecto para Janitor (nombre, descripción, instrucciones). Solo "
+                              "sugiere; se aplica cuando adoptas el proyecto."),
+                  "content": ficha_text(inputs, type_info, variables)})
     for f in files:
         f["sha256"] = hashlib.sha256(f["content"].encode("utf-8")).hexdigest()
         f["bytes"] = len(f["content"].encode("utf-8"))
@@ -429,10 +518,11 @@ def plan_warnings(plan: dict) -> list[str]:
     return warnings
 
 
-def format_plan(plan: dict, plan_path: Path | None) -> str:
+def format_plan(plan: dict, plan_path: Path | None, ficha: str) -> str:
     i = plan["inputs"]
     state = "existe y está vacío" if Path(i["target"]).exists() else "se crea"
     lines = [f"PLAN: {i['name']} — {plan['type_title']} (variante {i['kind']})",
+             f"Carpeta de proyectos: {i['carpeta']}",
              f"Destino: {i['target']} ({state})",
              f"Problema: {i['problem']}",
              f"Usuarios: {i['users']}",
@@ -447,6 +537,8 @@ def format_plan(plan: dict, plan_path: Path | None) -> str:
     lines.append(f"Archivos ({len(plan['files'])}):")
     lines += [f"  {f['path']}{' (ejecutable)' if f['mode'] & 0o111 else ''} — {f['purpose']}"
               for f in plan["files"]]
+    lines.append(f"Ficha ({FICHA_PATH}), contenido íntegro:")
+    lines += [f"  | {ln}" for ln in ficha.splitlines()]
     lines.append("Comandos (en el destino, en este orden):")
     for c in plan["commands"]:
         if c["phase"] == "publish":
@@ -460,6 +552,9 @@ def format_plan(plan: dict, plan_path: Path | None) -> str:
     if plan["warnings"]:
         lines.append("Avisos:")
         lines += [f"  - {w}" for w in plan["warnings"]]
+    lines.append("Adopción: crear NO es adoptar. El proyecto aparecerá en la pestaña Proyectos «sin adoptar»; "
+                 "la ficha solo se aplica cuando lo adoptes tú (pestaña Proyectos o "
+                 f"`janitor proyectos adoptar {i['name']}`).")
     if plan_path:
         lines.append(f"Plan JSON: {plan_path}")
     return "\n".join(lines)
@@ -476,14 +571,14 @@ def default_plan_path(name: str) -> Path:
 def cmd_plan(args: argparse.Namespace) -> int:
     inputs = resolve_inputs(args, Path.cwd())
     plan = build_plan(inputs)
-    plan.pop("_contents")
+    contents = plan.pop("_contents")
     out = Path(os.path.abspath(args.output)) if args.output else default_plan_path(inputs["name"])
     target = Path(inputs["target"])
     if out == target or target in out.parents:
         raise Refused("El plan no puede guardarse dentro del directorio destino.")
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(plan, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    print(format_plan(plan, out))
+    print(format_plan(plan, out, contents[FICHA_PATH]))
     return EXIT_OK
 
 
@@ -508,10 +603,16 @@ def rederive(plan: dict) -> dict:
     inputs = plan["inputs"]
     if inputs.get("type") not in TYPE_DIRS:
         raise Refused("Tipo de proyecto desconocido en el plan.")
-    if not NAME_RE.match(str(inputs.get("name", ""))):
+    if not NAME_RE.fullmatch(str(inputs.get("name", ""))):
         raise Refused("Nombre inválido en el plan.")
-    if not os.path.isabs(str(inputs.get("target", ""))):
-        raise Refused("El destino del plan no es una ruta absoluta.")
+    # The texts that end up in the card get the same check as at intake (a hand-edited plan).
+    for key, label in (("problem", "Problema"), ("users", "Usuarios")):
+        if clean_text(f"{label} del plan", str(inputs.get(key, ""))) != inputs.get(key):
+            raise Refused(f"{label} del plan no es el texto que se validó.")
+    if not os.path.isabs(str(inputs.get("carpeta", ""))):
+        raise Refused("La carpeta de proyectos del plan no es una ruta absoluta.")
+    if str(inputs.get("target", "")) != str(Path(str(inputs["carpeta"])) / str(inputs["name"])):
+        raise Refused("El destino del plan no es una subcarpeta directa de la carpeta de proyectos.")
     try:
         fresh = build_plan(inputs, detect=False)
     except (KeyError, TypeError, ValueError, OSError) as exc:
@@ -579,6 +680,9 @@ def cmd_apply(args: argparse.Namespace) -> int:
     plan = load_plan(args.plan)
     fresh = rederive(plan)
     target = Path(plan["inputs"]["target"])
+    if str(projects_folder()) != plan["inputs"]["carpeta"]:
+        raise Refused("La carpeta de proyectos cambió desde que se generó el plan. Vuelve a ejecutar "
+                      "`plan` y confirma el plan nuevo.")
     check_target(target)
     if find_tool("git") is None:
         raise Refused("git no está en PATH.")
@@ -586,7 +690,10 @@ def cmd_apply(args: argparse.Namespace) -> int:
         raise Refused(NO_IDENTITY)
     print(f"Creando {len(fresh['files'])} archivos en {target}", file=sys.stderr)
     created = write_tree(target, fresh["files"], fresh["_contents"])
-    result = {"target": str(target), "files_created": created, "commands": [], "status": "ok"}
+    result = {"target": str(target), "files_created": created, "commands": [], "status": "ok",
+              "adoptado": False,
+              "siguiente": ("Sin adoptar: revisa la ficha y adóptalo en la pestaña Proyectos o con "
+                            f"`janitor proyectos adoptar {plan['inputs']['name']}`.")}
     for cmd in fresh["commands"]:
         if cmd["phase"] == "publish":
             continue
@@ -700,8 +807,8 @@ def build_parser() -> argparse.ArgumentParser:
     pl = sub.add_parser("plan", help="plan de solo lectura")
     pl.add_argument("--type", required=True, choices=sorted(TYPE_DIRS))
     pl.add_argument("--kind", help="python: cli; node: cli|service; ops: ops")
-    pl.add_argument("--name", required=True)
-    pl.add_argument("--target", required=True)
+    pl.add_argument("--name", required=True,
+                    help="nombre del proyecto: su carpeta dentro de la carpeta de proyectos")
     pl.add_argument("--problem", required=True, help="qué resuelve, una frase")
     pl.add_argument("--users", required=True, help="quién lo usa, una frase")
     pl.add_argument("--license", required=True)

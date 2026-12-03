@@ -19,7 +19,7 @@ from pathlib import Path
 
 import yaml
 
-from janitor.proyectos import adopcion, carpeta, equipo, estado, ficha, git, sesiones
+from janitor.proyectos import adopcion, carpeta, equipo, estado, ficha, git, reflejo, sesiones, tareas
 
 _CAMPOS_FICHA = tuple(f.name for f in dataclasses.fields(ficha.Ficha))
 
@@ -44,6 +44,11 @@ _CODIGOS = (
     (equipo.ProyectoSinAdoptar, 409),
     (equipo.EquipoInvalido, 400),
     (ficha.FichaInvalida, 400),
+    (reflejo.NoSeRefleja, 409),
+    (reflejo.AlmacenNoDisponible, 503),
+    (tareas.SinTareas, 409),
+    (tareas.TareaDesconocida, 404),
+    (tareas.TareaInvalida, 400),
 )
 
 
@@ -160,6 +165,32 @@ def adoptar(nombre: str, huella) -> dict:
 def fijar_equipo(nombre: str, pedido) -> dict:
     equipo.fijar(nombre, pedido)
     return detalle(nombre)
+
+
+def reflejar(nombre: str, agente) -> dict:
+    """Anota el proyecto en la lista de proyectos de upstream del agente que abre la sesión."""
+    return dataclasses.asdict(reflejo.reflejar(nombre, agente))
+
+
+def _tareas(lista: tareas.Lista) -> dict:
+    return {
+        "proyecto": lista.proyecto,
+        "columnas": [{"id": c, "titulo": t} for c, t in tareas.COLUMNAS],
+        "tarjetas": [dataclasses.asdict(t) for t in lista.tarjetas],
+    }
+
+
+def tareas_de(nombre: str) -> dict:
+    """La lista de tareas del proyecto: nadie la ejecuta ni se asigna a ningún agente."""
+    return _tareas(tareas.leer(nombre))
+
+
+def crear_tarea(nombre: str, titulo) -> dict:
+    return _tareas(tareas.crear(nombre, titulo))
+
+
+def cambiar_tarea(nombre: str, tarea: str, cambios) -> dict:
+    return _tareas(tareas.cambiar(nombre, tarea, cambios))
 
 
 def retirar(nombre: str) -> dict:

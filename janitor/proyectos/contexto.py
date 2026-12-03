@@ -49,6 +49,11 @@ def _linea(valor: str, tope: int) -> str:
     return plano if len(plano) <= tope else plano[: tope - 1].rstrip() + "…"
 
 
+def nombre_de_proyecto(valor: str) -> str:
+    """El nombre de un proyecto tal como Janitor lo da a otros (el prompt, la lista de upstream)."""
+    return _linea(valor, _TOPE_NOMBRE)
+
+
 def _citado(instrucciones: str) -> str:
     # Cada línea citada: el texto de la ficha no puede abrir un encabezado ni cerrar la sección.
     limpio = _sin_marcas(texto.limpiar(instrucciones, conservar="\n\t"))
@@ -59,8 +64,8 @@ def componer(vigente: adopcion.Vigente, agente: str) -> str:
     """El texto de la sección, siempre dentro de ``PRESUPUESTO`` caracteres y nunca cortado a medias."""
     ficha = vigente.ficha
     lineas = [_CABECERA, ""]
-    nombre = _linea(ficha.nombre, _TOPE_NOMBRE) if ficha and ficha.nombre else ""
-    lineas.append(f"- Proyecto: «{nombre or _linea(vigente.nombre, _TOPE_NOMBRE)}»")
+    nombre = nombre_de_proyecto(ficha.nombre) if ficha and ficha.nombre else ""
+    lineas.append(f"- Proyecto: «{nombre or nombre_de_proyecto(vigente.nombre)}»")
     # La ruta, tal cual: es la que dice a qué carpeta aplica todo lo demás.
     lineas.append(f"- Carpeta: {_sin_marcas(texto.limpiar(vigente.ruta))} (esto vale mientras trabajes dentro de ella)")
     rol = equipo.rol_de(vigente.entrada, agente)

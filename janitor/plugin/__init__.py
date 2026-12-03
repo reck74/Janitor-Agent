@@ -104,6 +104,16 @@ def register(ctx: Any) -> None:
         description="Activa la función, envía encargos en segundo plano, síguelos, "
         "reanúdalos o cancélalos. Desactivada hasta que la actives.",
     )
+    from janitor.proyectos import orden as proyectos_orden
+
+    ctx.register_cli_command(
+        "proyectos",
+        "Tus proyectos: la carpeta, la lista, la ficha y la adopción",
+        proyectos_orden.setup_parser,
+        handler_fn=proyectos_orden.handle,
+        description="Elige la carpeta de proyectos, lista sus proyectos, revisa uno y "
+        "adóptalo o retíralo. Retirar no borra nada del disco.",
+    )
     from janitor.plugin import obreros as obreros_plugin
 
     obreros_plugin.registrar(ctx)

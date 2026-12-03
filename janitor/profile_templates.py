@@ -189,7 +189,6 @@ def create_from_template(template: str, name: Optional[str] = None, home_root: O
     from hermes_constants import get_default_hermes_root
 
     from janitor import catalog as cat
-    from janitor.seed import CONFIG_FILE, _CONFIG_HEADER, base_config, with_template
 
     tmpl = get_template(template)
     root = Path(home_root or get_default_hermes_root()).expanduser()
@@ -206,22 +205,70 @@ def create_from_template(template: str, name: Optional[str] = None, home_root: O
             raise TemplateError(str(exc)) from exc
         seed_profile_skills(profile, quiet=True)
 
+    config = provision_profile(profile, root, tmpl.name, compose_soul(tmpl), tmpl.config)
+    env_keys = _copy_provider_env(root / ".env", profile / ".env", provider_env_keys(config))
+    return Created(profile_name, profile, tmpl.name, list(config["janitor"][cat.SKILLS_KEY]), env_keys)
+
+
+def provision_profile(profile: Path, root: Path, template: str, soul: str, overrides: Optional[dict] = None) -> dict:
+    """Make the profile ``create_profile(no_skills=True)`` just published a Janitor agent.
+
+    Config = Janitor's base config < what ``create_profile`` wrote (the model
+    block of the main agent) < ``overrides``, provisioned from catalog
+    ``template``; ``SOUL.md`` = ``soul``; the ``sentry-janitor`` skin of the
+    root (or the shipped one). Returns the config written. Only for a profile
+    that was just created: it replaces those files.
+    """
+    from janitor import catalog as cat
+    from janitor.seed import CONFIG_FILE, _CONFIG_HEADER, base_config, with_template
+
     config_path = profile / CONFIG_FILE
     seeded = yaml.safe_load(config_path.read_text(encoding="utf-8")) if config_path.is_file() else {}
-    config = _merge(_merge(base_config(), seeded or {}), tmpl.config)
-    config = with_template(config, tmpl.name, profile)
+    config = _merge(_merge(base_config(), seeded or {}), overrides or {})
+    config = with_template(config, template, profile)
     config_path.write_text(_CONFIG_HEADER + cat.dump_config(config), encoding="utf-8")
     cat.apply(profile)
 
-    (profile / "SOUL.md").write_text(compose_soul(tmpl), encoding="utf-8")
+    (profile / "SOUL.md").write_text(soul, encoding="utf-8")
 
     skin_src = root / "skins" / SKIN_FILE
     skin_dst = profile / "skins" / SKIN_FILE
     skin_dst.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(skin_src if skin_src.is_file() else ASSETS_ROOT / SKIN_FILE, skin_dst)
+    return config
 
-    env_keys = _copy_provider_env(root / ".env", profile / ".env", provider_env_keys(config))
-    return Created(profile_name, profile, tmpl.name, list(config["janitor"][cat.SKILLS_KEY]), env_keys)
+
+def carry_skill_opt_out(profile: Path, source: Path) -> bool:
+    """Copy ``source``'s ``.no-bundled-skills`` into its clone ``profile``; True when written.
+
+    ``profile create --clone`` copies the skills a Janitor agent has but not
+    the marker, so the next skill sync would add upstream's whole pack to the
+    clone (directive #19). Nothing is written when the source has no marker or
+    the clone already has one.
+    """
+    from janitor.seed import NO_BUNDLED_SKILLS_MARKER
+
+    marker = source / NO_BUNDLED_SKILLS_MARKER
+    target = profile / NO_BUNDLED_SKILLS_MARKER
+    if not marker.is_file() or target.exists() or target.is_symlink():
+        return False
+    shutil.copyfile(marker, target)
+    return True
+
+
+def complete_created_profile(profile: Path, root: Path) -> None:
+    """Give a profile ``janitor profile create`` just made the main agent's setup (F8-22).
+
+    The same provisioning as a template, from the catalog's ``main`` template
+    with the main persona, so it is the agent the seed makes for a new home.
+    Only for the profile upstream has just published (the launcher calls it
+    right after a successful create, which refuses an existing name): it
+    replaces ``config.yaml`` and ``SOUL.md``. ``.env`` is never touched: the
+    provider credentials stay where ``profile create`` left them.
+    """
+    from janitor.seed import MAIN_TEMPLATE
+
+    provision_profile(profile, root, MAIN_TEMPLATE, (ASSETS_ROOT / "SOUL.md").read_text(encoding="utf-8"))
 
 
 # --- CLI (registered by the Janitor plugin as `janitor plantillas`) ----------

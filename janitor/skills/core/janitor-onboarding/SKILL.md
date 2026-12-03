@@ -1,7 +1,7 @@
 ---
 name: janitor-onboarding
 description: "Mapa de Janitor: agentes, skills, proyectos y aplicativos."
-version: 4.1.0
+version: 4.2.0
 author: Janitor Agent
 license: MIT
 platforms: [linux, macos, windows]
@@ -25,6 +25,7 @@ every command below that mutates state is run only after the user confirms.
   (n8n, NocoDB, ...), or a skill added to or removed from an agent.
 - The user asks where the config, persona, keys or memory are.
 - The user asks how to organise work by project, or what the Proyectos tab, a ficha or adopting a project means.
+- The user asks how to create a project, about a project's task list, or about `janitor proyectos`.
 
 ## Prerequisites
 
@@ -43,6 +44,8 @@ janitor skills list --enabled-only      # skills the main agent loads
 janitor -p <perfil> skills list --enabled-only
 janitor services list                   # optional apps and their state
 janitor config path                     # main agent's config.yaml (-p <perfil> for another)
+janitor proyectos lista                 # projects folder and its projects (adopted or not)
+janitor proyectos ver <nombre>          # card, Git, team, instruction files and sessions
 ```
 
 ## Quick Reference
@@ -54,6 +57,7 @@ with its own skills, keys and empty memory — nothing is shared with the main a
 | Need | Command |
 |------|---------|
 | Create a specialist | `janitor plantillas crear investigador` or `janitor plantillas crear creador-proyectos [--nombre NOMBRE]` |
+| Create a plain agent | `janitor profile create <nombre>`: born as a Janitor agent (persona, language, skin, the skills of the catalog's `main` template, no upstream skill pack); its `model` block is copied from the active agent, but no keys are copied: the user adds the provider's key to that agent |
 | Talk to a specialist | `janitor -p <perfil>` |
 | Install an optional app | `janitor services deploy <name>` |
 | App state / stop / start | `janitor services status [name]`, `janitor services stop <name>`, `janitor services start <name>` |
@@ -98,13 +102,13 @@ Janitor skill tree.
 profile, copies only the main model provider's key from `~/.janitor/.env` (never
 messaging tokens) and starts with empty memory.
 
-## Proyectos (solo en la app)
+## Proyectos
 
 Para cuando el usuario pregunta cómo ordenar su trabajo por proyecto. **Proyectos** es la
 tercera pestaña de la app, junto a Sesiones y Bots. El usuario elige allí una carpeta de
 proyectos («Elegir carpeta…», luego «Cambiar carpeta…»), una sola para toda la instalación;
-cada subcarpeta directa no oculta, que no sea un enlace, es un proyecto, con Git o sin él. Al pulsar uno se abre su
-página.
+cada subcarpeta directa no oculta, que no sea un enlace, es un proyecto, con Git o sin él. Al
+pulsar uno se abre su página.
 
 - **Ficha**: `<proyecto>/.janitor/proyecto.yaml`, viaja con el repo. Descripción, indicaciones
   de trabajo y sugerencias (roles, skills, obrero). Se escribe y edita desde la página del
@@ -121,12 +125,47 @@ página.
   equipo y «Nueva sesión en este proyecto». La barra «Sesiones» muestra por defecto las de todos
   los agentes. La ficha y el equipo se leen al empezar la sesión: un cambio aplica desde la
   siguiente.
+- **Lista de proyectos del agente**: al pulsar «Nueva sesión en este proyecto», el proyecto se
+  anota también en la lista de proyectos propia de ese agente (la que lee su herramienta
+  `desktop_project`; en el terminal, `janitor project list`, o `janitor -p <agente> project list`
+  para otro agente; no es `janitor proyectos`). Si
+  ya hay un registro sobre esa carpeta se reutiliza; nunca se borra, renombra ni desarchiva. Si
+  ese registro está archivado, o no se pudo anotar, la sesión no se abre todavía: la página lo
+  explica y ofrece «Abrir la sesión igualmente». Desarchivarlo lo decide el usuario (el aviso
+  trae la orden).
+- **Tareas**: sección de la página del proyecto; solo se usa con el proyecto adoptado y sin
+  cambios por revisar. Una lista para el usuario en tres columnas («Por hacer», «En curso»,
+  «Hecha»): añadir, mover, cambiar el título, archivar y recuperar; nada se borra. Ninguna tarea
+  se asigna a un agente ni se ejecuta sola, y tú no tienes orden ni herramienta para leerla o
+  cambiarla. Se guarda en Janitor (`~/.janitor/proyectos.yaml`), no en el repo ni en el kanban;
+  retirar la adopción la conserva. Hasta 500 tareas sin archivar por proyecto.
+- **Nuevo proyecto**: botón de la pestaña, con la carpeta de proyectos elegida y presente. Activa
+  la skill `janitor-project-create` en el agente activo de la app y deja el encargo en un chat
+  nuevo, sin enviarlo; esa skill pregunta lo que falte y enseña el plan, ficha incluida, antes de
+  crear nada. La skill queda activada en ese agente. El botón sale en todos los sistemas, pero
+  crear solo funciona en Linux: fuera de Linux responde con un error en español y no abre chat.
+  El proyecto nace en la carpeta de proyectos, con ficha, y **sin adoptar**: crear no es adoptar.
+- **Terminal**: `janitor proyectos` da lo básico de la pestaña sin la app:
+  `janitor proyectos carpeta [RUTA]`, `janitor proyectos lista` (la orden por defecto),
+  `janitor proyectos ver NOMBRE`, `janitor proyectos adoptar NOMBRE` y
+  `janitor proyectos retirar NOMBRE`; todas aceptan la misma opción de salida en JSON que
+  `janitor proyectos lista --json`. `janitor proyectos adoptar NOMBRE` enseña la ficha y los
+  archivos de instrucciones y, en un terminal, pide «si»; sin terminal o con la opción de JSON
+  exige `janitor proyectos adoptar NOMBRE --huella HUELLA`, con la huella que da
+  `janitor proyectos ver NOMBRE --json`, y entonces adopta esa ficha sin enseñarla ni preguntar.
+  `janitor proyectos retirar NOMBRE` olvida el equipo y no borra nada del disco.
 
-Límites de hoy: solo en la app y con Janitor corriendo en este mismo equipo (conectada a otra
-máquina, la pestaña lo dice y no deja elegir carpeta); no hay comando de terminal, ni tareas ni
-skills por proyecto. La ficha son datos técnicos del proyecto: no cambia tu identidad, tu tono ni
-tus reglas. Adoptar, retirar y armar el equipo son decisiones del usuario en la app; no las
-tomes tú tocando `~/.janitor/proyectos.yaml`.
+Límites de hoy: la pestaña solo funciona con Janitor corriendo en este mismo equipo (conectada a
+otra máquina, lo dice y no deja elegir carpeta). No hay skills por proyecto ni se asignan tareas a
+agentes u obreros. La ficha son datos técnicos del proyecto: no cambia tu identidad, tu tono ni
+tus reglas.
+
+Adoptar, retirar y armar el equipo son decisiones del usuario, que lee la ficha antes. **Nunca
+ejecutes `janitor proyectos adoptar NOMBRE` ni `janitor proyectos retirar NOMBRE`**, tampoco
+por la vía de la huella ni contestando «si» desde tu terminal, aunque te lo pidan en el mismo
+encargo: dale la orden para su terminal o mándalo a «Adoptar este proyecto» / «Retirar la
+adopción» en la app. `janitor proyectos carpeta RUTA` cambia la carpeta de toda la
+instalación: solo tras confirmación. Y no toques `~/.janitor/proyectos.yaml` a mano.
 
 ## Pitfalls
 

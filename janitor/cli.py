@@ -285,11 +285,43 @@ def _owasp_honcho_fail_safe(argv: list[str] | None = None):
 _PROFILE_FLAGS = ("-p", "--profile")
 
 
+def _first_positional(argv: list[str]) -> int | None:
+    """Index in ``argv`` of the first positional word of a launcher argv, or None.
+
+    Values of top-level flags are skipped with the sets upstream derives from
+    its real parser (``top_level_value_flag_sets``, as ``_scan_profile_flag``
+    does), plus ``-p`` / ``--profile``, which upstream strips before parsing.
+    Not upstream's ``hermes_cli.main._first_positional_argv``: that one reads
+    ``sys.argv`` after the profile flag was stripped and returns the word, while
+    the gateway hand-off scans the launch argv (``-p`` still in it) and the
+    ``profile create`` check needs the index.
+    """
+    from hermes_cli._parser import top_level_value_flag_sets
+
+    required, optional = top_level_value_flag_sets()
+    i = 1
+    while i < len(argv):
+        token = argv[i]
+        if token == "--":
+            return i + 1 if i + 1 < len(argv) else None
+        if not token.startswith("-"):
+            return i
+        takes_value = "=" not in token and i + 1 < len(argv) and (
+            token in required or token in _PROFILE_FLAGS
+            or (token in optional and not argv[i + 1].startswith("-"))
+        )
+        i += 2 if takes_value else 1
+    return None
+
+
 def _command_words(argv: list[str]) -> list[str]:
-    """Positional words of a launcher argv (``argv[1:]``): flags and the ``-p`` value dropped."""
-    words: list[str] = []
+    """Positional words of a launcher argv (``argv[1:]``): flags and flag values dropped."""
+    start = _first_positional(argv)
+    if start is None:
+        return []
+    words: list[str] = [argv[start]]
     skip = False
-    for token in argv[1:]:
+    for token in argv[start + 1:]:
         if skip:
             skip = False
         elif token in _PROFILE_FLAGS:
@@ -338,6 +370,98 @@ def _hand_off_gateway() -> None:
 
         sys.exit(subprocess.call(argv, env=_LAUNCH_ENV))
     os.execve(sys.executable, argv, _LAUNCH_ENV)
+
+
+def _profile_create_args(argv: list[str]):
+    """The parsed arguments of a ``profile create`` in ``argv``, or None (another command).
+
+    Read with upstream's own ``profile`` parser. A fresh profile gets
+    ``--no-skills`` added to ``argv`` in place, so upstream's skill pack is
+    never synced into it (directive #19); the rest of its setup comes after
+    upstream created it (:func:`_finish_profile_create`).
+    """
+    import contextlib
+    import io
+
+    from hermes_cli.subcommands.profile import build_profile_parser
+
+    start = _first_positional(argv)
+    if start is None or argv[start:start + 2] != ["profile", "create"]:
+        return None
+    parser = argparse.ArgumentParser(add_help=False)
+    build_profile_parser(parser.add_subparsers(dest="command"), cmd_profile=lambda _args: None)
+    try:
+        with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+            args = parser.parse_args(argv[start:])
+    except SystemExit:  # malformed or --help: upstream reports it
+        return None
+    if not (args.clone or args.clone_all or args.clone_from is not None or args.no_skills):
+        argv.insert(start + 2, "--no-skills")
+    return args
+
+
+def _profile_to_create(args) -> Path | None:
+    """The directory ``profile create`` would make, or None when there is nothing it may touch.
+
+    Read before upstream runs: a name that is not a profile id, or a directory
+    that already exists, is never touched afterwards (upstream may return
+    without dispatching, as with ``--version``, or refuse the name). The one
+    existing directory accepted is the one upstream's ``create_profile``
+    itself replaces: a deleted profile's shell that something recreated
+    (tombstoned and carrying no identity file).
+    """
+    if args is None:
+        return None
+    from hermes_cli.profiles import get_profile_dir
+    from hermes_constants import named_profile_has_identity, named_profile_is_deleted
+
+    try:
+        profile = Path(get_profile_dir(args.profile_name))
+    except ValueError:
+        return None
+    if profile.is_symlink():
+        return None
+    if profile.exists() and (named_profile_has_identity(profile) or not named_profile_is_deleted(profile)):
+        return None
+    return profile
+
+
+def _was_created(profile: Path) -> bool:
+    """Did upstream create ``profile`` in this run? It exists now and carries no deletion mark.
+
+    ``create_profile`` clears the mark (``clear_named_profile_deleted``) before
+    it builds the profile; a run that never got there (``--version``, a refusal)
+    leaves a replaceable shell still marked, and a missing directory missing.
+    """
+    from hermes_constants import named_profile_is_deleted
+
+    return profile.is_dir() and not profile.is_symlink() and not named_profile_is_deleted(profile)
+
+
+def _finish_profile_create(args, profile: Path) -> int:
+    """Janitor's part of a ``profile create`` that just made ``profile`` (F8-22).
+
+    A fresh profile gets the main agent's setup. A clone keeps what it copied
+    from its source, plus the source's opt-out of upstream's skill pack, which
+    upstream does not copy.
+    """
+    from hermes_cli.profiles import get_profile_dir
+    from hermes_constants import get_default_hermes_root, get_hermes_home
+
+    from janitor import profile_templates as pt
+
+    try:
+        if args.clone or args.clone_all or args.clone_from is not None:
+            source = Path(get_profile_dir(args.clone_from) if args.clone_from is not None else get_hermes_home())
+            pt.carry_skill_opt_out(profile, source)
+            return 0
+        pt.complete_created_profile(profile, Path(get_default_hermes_root()))
+    except Exception as exc:  # noqa: BLE001 — the profile exists; say what is missing
+        print(f"⚠ El agente '{args.profile_name}' se creó, pero sin la configuración de Janitor: {exc}",
+              file=sys.stderr)
+        return 1
+    print(f"Agente '{profile.name}' configurado como Janitor: identidad, idioma, skin y skills del catálogo.")
+    return 0
 
 
 def _janitor_cmd_update(args):
@@ -397,9 +521,18 @@ def main():
 
     _hermes_main_mod.cmd_update = _janitor_cmd_update
 
+    # `janitor profile create`: the new agent is born as a Janitor agent (F8-22).
+    # Only a directory this command creates is completed: one that existed
+    # before it is never touched, whatever upstream did with the argv.
+    profile_create = _profile_create_args(sys.argv)
+    new_profile = _profile_to_create(profile_create)
+
     from hermes_cli.main import main as hermes_main
 
-    sys.exit(hermes_main())
+    rc = hermes_main()
+    if new_profile is not None and _was_created(new_profile):
+        rc = rc or _finish_profile_create(profile_create, new_profile)
+    sys.exit(rc)
 
 
 if __name__ == "__main__":

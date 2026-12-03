@@ -43,7 +43,7 @@ class Miembro:
 POR_DEFECTO = (Miembro(PRINCIPAL, ROL_POR_DEFECTO),)
 
 
-def _agentes() -> list[str]:
+def agentes() -> list[str]:
     """Los agentes que se pueden poner en un equipo: los mismos que enseña la pantalla Agentes.
 
     Una carpeta de perfil sin ``config.yaml`` (el resto de una creación que falló) no es
@@ -98,7 +98,7 @@ def _validar(pedido) -> tuple[Miembro, ...]:
         raise EquipoInvalido("El equipo necesita al menos un agente")
     if len(pedido) > TOPE_MIEMBROS:
         raise EquipoInvalido(f"Un equipo no puede tener más de {TOPE_MIEMBROS} agentes")
-    existentes = set(_agentes())
+    existentes = set(agentes())
     miembros: list[Miembro] = []
     for miembro in pedido:
         agente = miembro.get("agente") if isinstance(miembro, Mapping) else None

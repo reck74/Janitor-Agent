@@ -1310,6 +1310,80 @@ export function projectsNotices(payload) {
   return notices
 }
 
+// --- Nuevo proyecto (F8-14) --------------------------------------------------
+
+/** The skill that creates a project inside the projects folder, with its card. */
+export const PROJECT_CREATE_SKILL = 'janitor-project-create'
+
+/** The request «Nuevo proyecto» leaves in a new chat, like «Instalar con Janitor» of
+ *  Servicios: it names the skill and carries no path or name; the skill asks the engine
+ *  for the projects folder and the user for everything else, and shows its plan first. */
+export function newProjectRequest() {
+  return (
+    `Quiero crear un proyecto nuevo en mi carpeta de proyectos. Usa la skill ${PROJECT_CREATE_SKILL}: ` +
+    'pregúntame lo que falte, enséñame el plan completo, ficha incluida, y pídeme confirmación antes de ' +
+    'crear nada. No lo adoptes: eso lo decido yo después de leer la ficha.'
+  )
+}
+
+/** Whether an agent can use the create skill, from its skills screen payload
+ *  (GET /perfiles/{perfil}/skills): 'disponible', 'otra_plataforma' or 'no_disponible'. */
+export function projectCreateAvailability(payload) {
+  const groups = Array.isArray(payload?.propositos) ? payload.propositos : []
+  const row = groups
+    .flatMap(group => (Array.isArray(group?.skills) ? group.skills : []))
+    .find(skill => skill?.id === PROJECT_CREATE_SKILL)
+
+  if (!row) {
+    return 'no_disponible'
+  }
+
+  if (row.otra_plataforma) {
+    return 'otra_plataforma'
+  }
+
+  return row.disponible ? 'disponible' : 'no_disponible'
+}
+
+const NEW_PROJECT_ERRORS = {
+  otra_plataforma: 'Crear proyectos con Janitor solo funciona en Linux por ahora. Crea la carpeta a mano dentro de la carpeta de proyectos.',
+  no_disponible: 'La skill para crear proyectos no está en esta instalación de Janitor. Reinstala la app o actualízala.',
+  activation_failed: 'No se pudo activar la skill para crear proyectos en este agente. Revisa la pantalla Skills.',
+  unreachable: 'No se pudo contactar con el motor de Janitor.'
+}
+
+export function newProjectErrorText(code) {
+  return NEW_PROJECT_ERRORS[code] ?? NEW_PROJECT_ERRORS.unreachable
+}
+
+/** «Nuevo proyecto»: the same hand-off as «Instalar con Janitor» of Servicios. The skill
+ *  is activated in the app's active agent first (only the Creador de proyectos template
+ *  carries it), so the new chat — a new conversation — sees it; then the request waits
+ *  in that chat's composer for the user to send. Returns an error code, or null. */
+export async function startNewProject(ctx, profile) {
+  const path = skillsPath(isValidProfileName(profile) ? profile : MAIN_PROFILE)
+
+  try {
+    const availability = projectCreateAvailability(await ctx.rest(path))
+
+    if (availability !== 'disponible') {
+      return availability
+    }
+
+    const result = await ctx.rest(`${path}/${PROJECT_CREATE_SKILL}`, { method: 'POST' })
+
+    if (!result?.ok) {
+      return 'activation_failed'
+    }
+  } catch (failure) {
+    return restStatus(failure) === null ? 'unreachable' : 'activation_failed'
+  }
+
+  await handOffToAgent(ctx, newProjectRequest())
+
+  return null
+}
+
 const P = {
   pane: { boxSizing: 'border-box', display: 'flex', flexDirection: 'column', gap: '10px', padding: '10px 12px 16px' },
   folder: { color: 'var(--ui-text-tertiary)', fontSize: '0.6875rem', lineHeight: 1.4, margin: 0, wordBreak: 'break-all' },
@@ -1430,6 +1504,26 @@ function makeProyectosPane(ctx) {
     const chooser = label =>
       jsx(Button, { disabled: busy, onClick: () => void chooseFolder(), size: 'sm', variant: 'secondary', children: label })
 
+    // Only with a folder that is there: without one the tab asks for it first, and the
+    // skill would refuse a folder that is gone.
+    const newProject = async () => {
+      setError('')
+      setBusy(true)
+
+      try {
+        const code = await startNewProject(ctx, activeProfile())
+
+        if (code) {
+          setError(newProjectErrorText(code))
+        }
+      } finally {
+        setBusy(false)
+      }
+    }
+
+    const creator = () =>
+      jsx(Button, { disabled: busy, onClick: () => void newProject(), size: 'sm', variant: 'default', children: 'Nuevo proyecto' })
+
     const state = projectsPaneState({
       connection: connection.isError ? 'fallida' : connection.isSuccess ? 'lista' : 'pendiente',
       remote,
@@ -1485,7 +1579,10 @@ function makeProyectosPane(ctx) {
         style: S.list,
         children: [
           jsx('p', { style: P.folder, title: payload.carpeta, children: payload.carpeta }),
-          jsx('div', { style: S.actions, children: chooser('Cambiar carpeta…') }),
+          jsxs('div', {
+            style: S.actions,
+            children: [chooser('Cambiar carpeta…'), state === 'carpeta_perdida' ? null : creator()]
+          }),
           state === 'carpeta_perdida' ? jsx('p', { style: S.error, children: payload.error }) : null,
           state === 'vacia'
             ? jsx('p', { style: S.help, children: 'Esta carpeta no tiene ninguna subcarpeta que mostrar.' })
@@ -1655,6 +1752,44 @@ export function otherAgentNotice(appProfile, agents, profiles) {
     'no lo cambia: la sesión trabaja con su propio agente, y si «Sesiones» mostraba solo un agente pasará a ' +
     'mostrar los de todos para que la veas.'
   )
+}
+
+/** Notes the adopted project in the chosen agent's own list of projects (upstream's, the one
+ *  its project tool and the status bar read), before a session of that agent opens in it.
+ *  The backend reuses what is already there and never deletes or unarchives. '' when noted;
+ *  else what the user should know, in Spanish, BEFORE the session opens: once the app moves
+ *  to the chat neither this page nor a notification (cleared on opening) would be seen. */
+export async function reflectProject(ctx, name, profile) {
+  const agent = sessionScope(profile).profile
+
+  try {
+    const noted = await ctx.rest(projectPath(name, '/reflejo'), { method: 'POST', body: { agente: agent } })
+
+    return noted?.archivado === true ? archivedNote(agent, noted.id) : ''
+  } catch (failure) {
+    return (
+      `El proyecto no se pudo anotar en la lista de proyectos del agente ` +
+      `(${restDetail(failure) || 'el motor no respondió'}): su herramienta de proyectos no lo nombrará.`
+    )
+  }
+}
+
+/** The project was already in the agent's list, archived by the user: it is left archived
+ *  (it is the user's), and the agent will not see it by its name until it is restored. */
+export function archivedNote(agent, id) {
+  const command = `janitor${agent === MAIN_PROFILE ? '' : ` -p ${agent}`} project restore ${isValidProjectId(id) ? id : '<id>'}`
+
+  return (
+    'Este proyecto está archivado en la lista de proyectos del agente: mientras siga archivado, el agente no ' +
+    `lo verá por su nombre. Desarchívalo si quieres que lo vea (en un terminal: ${command}) y vuelve a pulsar ` +
+    '«Nueva sesión en este proyecto».'
+  )
+}
+
+const PROJECT_ID_RE = /^p_[0-9a-f]{1,32}$/
+
+function isValidProjectId(id) {
+  return typeof id === 'string' && PROJECT_ID_RE.test(id)
 }
 
 /** A new session in the project's folder with the chosen agent, opened in the chat.
@@ -2163,6 +2298,8 @@ function ProjectSessions({ ctx, detail, name, profiles }) {
   const profile = options.some(o => o.nombre === picked) ? picked : options[0].nombre
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  // What noting the project said for an agent, shown before its session opens: { profile, note }.
+  const [held, setHeld] = useState(null)
   const allowed = canOpenChat(detail.situacion)
 
   const sessions = useQuery({
@@ -2205,7 +2342,8 @@ function ProjectSessions({ ctx, detail, name, profiles }) {
     }
   }
 
-  const create = () =>
+  // `anyway`: the user already read what noting the project said and opens the session regardless.
+  const create = anyway =>
     guard(async fresh => {
       // The team may have changed since the page was drawn (another window).
       if (!teamOptions(fresh, profiles).some(option => option.nombre === profile)) {
@@ -2214,6 +2352,17 @@ function ProjectSessions({ ctx, detail, name, profiles }) {
         return
       }
 
+      if (!anyway) {
+        const note = await reflectProject(ctx, name, profile)
+
+        if (note) {
+          setHeld({ profile, note })
+
+          return
+        }
+      }
+
+      setHeld(null)
       const session = await startProjectSession(fresh, profile)
 
       if (!session.titled) {
@@ -2241,7 +2390,7 @@ function ProjectSessions({ ctx, detail, name, profiles }) {
             style: S.actions,
             children: [
               jsx(ProfileSelect, { locked: busy, lockedText: '', onChange: setProfile, profiles: options, value: profile }),
-              jsx(Button, { disabled: busy, onClick: () => void create(), size: 'sm', children: 'Nueva sesión en este proyecto' })
+              jsx(Button, { disabled: busy, onClick: () => void create(false), size: 'sm', children: 'Nueva sesión en este proyecto' })
             ]
           })
         : jsx('p', {
@@ -2251,6 +2400,25 @@ function ProjectSessions({ ctx, detail, name, profiles }) {
                 ? 'Acepta la ficha de nuevo para abrir sesiones desde aquí.'
                 : 'Adopta el proyecto para abrir sesiones desde aquí.'
           }),
+      allowed && held?.profile === profile
+        ? jsxs('div', {
+            role: 'alert',
+            style: { display: 'flex', flexDirection: 'column', gap: '6px' },
+            children: [
+              jsx('p', { style: S.note, children: held.note }),
+              jsx('div', {
+                style: S.actions,
+                children: jsx(Button, {
+                  disabled: busy,
+                  onClick: () => void create(true),
+                  size: 'sm',
+                  variant: 'secondary',
+                  children: 'Abrir la sesión igualmente'
+                })
+              })
+            ]
+          })
+        : null,
       notice ? jsx('p', { style: S.note, children: notice }) : null,
       sessions.isPending ? jsx('p', { style: S.help, children: 'Leyendo las sesiones…' }) : null,
       sessions.isError
@@ -2295,6 +2463,281 @@ function ProjectSessions({ ctx, detail, name, profiles }) {
           `${session.agente}:${session.id}`
         )
       ),
+      error ? jsx('p', { style: S.error, role: 'alert', children: error }) : null
+    ]
+  })
+}
+
+// --- Tareas (F8-13) -----------------------------------------------------------
+// A plain list per project kept by Janitor (janitor/proyectos/tareas.py), outside the
+// engine's kanban: nothing here is assigned to an agent or run by anyone.
+
+const projectTasksQuery = name => ['plugin:janitor', 'proyecto-tareas', name]
+export const TASK_COLUMNS = [
+  { id: 'por_hacer', titulo: 'Por hacer' },
+  { id: 'en_curso', titulo: 'En curso' },
+  { id: 'hecha', titulo: 'Hecha' }
+]
+export const TASK_TITLE_MAX = 200
+
+/** The same cleaning the backend does: one line, spaces collapsed. */
+export function taskTitle(text) {
+  return String(text ?? '').split(/\s+/).filter(Boolean).join(' ')
+}
+
+export function taskTitleError(text) {
+  const title = taskTitle(text)
+
+  if (!title) {
+    return 'Escribe el título de la tarea.'
+  }
+
+  // Counted in code points, as the engine counts them (an emoji is one character, not two).
+  return Array.from(title).length > TASK_TITLE_MAX ? `El título no puede pasar de ${TASK_TITLE_MAX} caracteres.` : ''
+}
+
+/** Columns in order with their live cards, and the archived ones apart. */
+export function taskBoard(payload) {
+  const known = Array.isArray(payload?.columnas) && payload.columnas.length > 0 ? payload.columnas : TASK_COLUMNS
+  const cards = Array.isArray(payload?.tarjetas) ? payload.tarjetas : []
+
+  return {
+    columns: known.map(column => ({ ...column, cards: cards.filter(card => !card.archivada && card.columna === column.id) })),
+    archived: cards.filter(card => card.archivada)
+  }
+}
+
+export function tasksNote(situacion) {
+  return situacion === 'por_revisar'
+    ? 'Acepta la ficha de nuevo para ver y cambiar las tareas de este proyecto.'
+    : 'Adopta el proyecto para llevar aquí sus tareas.'
+}
+
+function ProjectTasks({ ctx, detail, name }) {
+  const queryClient = useQueryClient()
+  const [draft, setDraft] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  // The card whose title is being changed: { id, titulo }.
+  const [editing, setEditing] = useState(null)
+  const [showArchived, setShowArchived] = useState(false)
+  const allowed = canOpenChat(detail.situacion)
+
+  const tasks = useQuery({
+    queryKey: projectTasksQuery(name),
+    queryFn: () => ctx.rest(projectPath(name, '/tareas'), { timeoutMs: LIST_TIMEOUT_MS }),
+    enabled: allowed,
+    retry: false
+  })
+  const board = taskBoard(tasks.data)
+
+  const send = async (run, failed) => {
+    setBusy(true)
+    setError('')
+
+    try {
+      queryClient.setQueryData(projectTasksQuery(name), await run())
+
+      return true
+    } catch (failure) {
+      setError(restDetail(failure) || failed)
+      // A card that is gone or a project that is no longer adopted: show what there is now.
+      void queryClient.invalidateQueries({ queryKey: projectTasksQuery(name) })
+      void queryClient.invalidateQueries({ queryKey: projectQuery(name) })
+
+      return false
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const add = async () => {
+    const problem = taskTitleError(draft)
+
+    if (problem) {
+      setError(problem)
+
+      return
+    }
+
+    const done = await send(
+      () => ctx.rest(projectPath(name, '/tareas'), { method: 'POST', body: { titulo: taskTitle(draft) } }),
+      'No se pudo añadir la tarea: el motor de Janitor no respondió.'
+    )
+
+    if (done) {
+      setDraft('')
+    }
+  }
+
+  const change = (card, body) =>
+    send(
+      () => ctx.rest(projectPath(name, `/tareas/${encodeURIComponent(card.id)}`), { method: 'PUT', body }),
+      'No se pudo cambiar la tarea: el motor de Janitor no respondió.'
+    )
+
+  const rename = async () => {
+    const problem = taskTitleError(editing?.titulo)
+
+    if (problem) {
+      setError(problem)
+
+      return
+    }
+
+    if (await change(editing, { titulo: taskTitle(editing.titulo) })) {
+      setEditing(null)
+    }
+  }
+
+  const cardRow = card =>
+    jsxs(
+      'div',
+      {
+        style: D.session,
+        children: [
+          editing?.id === card.id
+            ? jsxs('div', {
+                style: S.field,
+                children: [
+                  jsx(Input, {
+                    'aria-label': 'Título de la tarea',
+                    disabled: busy,
+                    onChange: event => setEditing({ ...editing, titulo: event.target.value }),
+                    style: D.wide,
+                    value: editing.titulo
+                  }),
+                  jsx(Button, { disabled: busy, onClick: () => void rename(), size: 'sm', children: 'Guardar el título' }),
+                  jsx(Button, { disabled: busy, onClick: () => setEditing(null), size: 'sm', variant: 'secondary', children: 'Cancelar' })
+                ]
+              })
+            : jsx('span', { style: { ...S.text, wordBreak: 'break-word' }, children: card.titulo }),
+          jsxs('div', {
+            style: S.actions,
+            children: [
+              ...board.columns
+                .filter(column => column.id !== card.columna)
+                .map(column =>
+                  jsx(
+                    Button,
+                    {
+                      disabled: busy,
+                      onClick: () => void change(card, { columna: column.id }),
+                      size: 'sm',
+                      variant: 'secondary',
+                      children: `Mover a «${column.titulo}»`
+                    },
+                    `mover:${column.id}`
+                  )
+                ),
+              editing?.id === card.id
+                ? null
+                : jsx(
+                    Button,
+                    {
+                      disabled: busy,
+                      onClick: () => setEditing({ id: card.id, titulo: card.titulo }),
+                      size: 'sm',
+                      variant: 'secondary',
+                      children: 'Cambiar el título'
+                    },
+                    'titulo'
+                  ),
+              jsx(
+                Button,
+                { disabled: busy, onClick: () => void change(card, { archivada: true }), size: 'sm', variant: 'secondary', children: 'Archivar' },
+                'archivar'
+              )
+            ]
+          })
+        ]
+      },
+      `tarea:${card.id}`
+    )
+
+  return jsxs('div', {
+    style: D.section,
+    children: [
+      jsx('h2', { style: S.group, children: 'Tareas' }),
+      jsx('p', {
+        style: S.help,
+        children:
+          'Una lista para ti: ninguna tarea se asigna a un agente ni se ejecuta sola. Se guarda en Janitor, no dentro ' +
+          'del proyecto, y si retiras la adopción se conserva hasta que lo adoptes de nuevo.'
+      }),
+      allowed ? null : jsx('p', { style: S.note, children: tasksNote(detail.situacion) }),
+      allowed
+        ? jsxs('div', {
+            style: S.field,
+            children: [
+              jsx(Input, {
+                'aria-label': 'Nueva tarea',
+                disabled: busy,
+                onChange: event => setDraft(event.target.value),
+                placeholder: 'Qué hay que hacer',
+                style: { maxWidth: '420px' },
+                value: draft
+              }),
+              jsx(Button, { disabled: busy, onClick: () => void add(), size: 'sm', children: 'Añadir tarea' })
+            ]
+          })
+        : null,
+      allowed && tasks.isPending ? jsx('p', { style: S.help, children: 'Leyendo las tareas…' }) : null,
+      allowed && tasks.isError
+        ? jsx('p', { style: S.error, children: restDetail(tasks.error) || 'No se pudieron leer las tareas.' })
+        : null,
+      ...(allowed && tasks.data
+        ? board.columns.map(column =>
+            jsxs(
+              'div',
+              {
+                style: { display: 'flex', flexDirection: 'column', gap: '2px' },
+                children: [
+                  jsx('h3', { style: S.name, children: `${column.titulo} (${column.cards.length})` }),
+                  column.cards.length === 0 ? jsx('p', { style: S.help, children: 'Ninguna.' }) : null,
+                  ...column.cards.map(cardRow)
+                ]
+              },
+              `columna:${column.id}`
+            )
+          )
+        : []),
+      allowed && board.archived.length > 0
+        ? jsx('div', {
+            style: S.actions,
+            children: jsx(Button, {
+              disabled: busy,
+              onClick: () => setShowArchived(!showArchived),
+              size: 'sm',
+              variant: 'secondary',
+              children: showArchived ? 'Ocultar las archivadas' : `Ver las archivadas (${board.archived.length})`
+            })
+          })
+        : null,
+      ...(allowed && showArchived
+        ? board.archived.map(card =>
+            jsxs(
+              'div',
+              {
+                style: D.session,
+                children: [
+                  jsx('span', { style: { ...S.meta, wordBreak: 'break-word' }, children: card.titulo }),
+                  jsx('div', {
+                    style: S.actions,
+                    children: jsx(Button, {
+                      disabled: busy,
+                      onClick: () => void change(card, { archivada: false }),
+                      size: 'sm',
+                      variant: 'secondary',
+                      children: 'Recuperar'
+                    })
+                  })
+                ]
+              },
+              `archivada:${card.id}`
+            )
+          )
+        : []),
       error ? jsx('p', { style: S.error, role: 'alert', children: error }) : null
     ]
   })
@@ -2436,6 +2879,7 @@ function ProjectDetail({ ctx, name }) {
       }),
       detail.situacion !== 'sin_adoptar' ? jsx(ProjectTeam, { agentsState, ctx, detail, name, onSaved: applied, profiles }) : null,
       jsx(ProjectSessions, { ctx, detail, name, profiles }),
+      jsx(ProjectTasks, { ctx, detail, name }),
       jsx(CardEditor, { ctx, detail, name, onSaved: applied, onStale: () => applied(null) })
     ]
   })
