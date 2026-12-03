@@ -106,6 +106,11 @@ def leer(raiz: Path | None = None) -> Estado:
     return _estado(_cargar(ruta_estado(raiz)))
 
 
+def contenido(raiz: Path | None = None) -> dict:
+    """El archivo entero, sin bloqueo, también lo que ``Estado`` no interpreta (las tareas)."""
+    return _cargar(ruta_estado(raiz))
+
+
 def _escribir(ruta: Path, datos: dict) -> None:
     from utils import atomic_yaml_write
 

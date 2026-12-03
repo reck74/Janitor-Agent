@@ -502,12 +502,14 @@ function page(detail, { sessions = SESSIONS, selected = 'tienda' } = {}) {
     const rendered = render(route.render())
 
     const isRole = input => String(input['aria-label'] ?? '').startsWith('Rol de')
+    const isTask = input => ['Nueva tarea', 'Título de la tarea'].includes(input['aria-label'])
 
     return {
       ...rendered,
-      // The card editor's fields; the team's role fields go apart.
-      inputs: rendered.inputs.filter(input => !isRole(input)),
+      // The card editor's fields; the team's role fields and the task fields go apart.
+      inputs: rendered.inputs.filter(input => !isRole(input) && !isTask(input)),
       roles: rendered.inputs.filter(isRole),
+      taskInputs: rendered.inputs.filter(isTask),
       all: rendered.text.join(' | '),
       labels: rendered.buttons.map(b => b.children),
       button: label => rendered.buttons.find(b => b.children === label),
@@ -1367,5 +1369,229 @@ test('with a team of two, the held notice and its button belong to the agent hel
   await settle()
   assert.deepEqual(sdk.world.calls[0], ['request', 'session.create', { cwd: '/p/tienda', profile: 'inv' }])
   assert.deepEqual(sdk.world.calls.at(-1), ['openSession', 'stored-1', { profile: 'inv' }])
+  sdk.world.restByPath = null
+})
+
+// --- F8-13: the tasks of a project, a plain list nobody runs ---------------------------
+
+const TASKS_KEY = 'plugin:janitor/proyecto-tareas/tienda'
+const COLUMNS = [{ id: 'por_hacer', titulo: 'Por hacer' }, { id: 'en_curso', titulo: 'En curso' }, { id: 'hecha', titulo: 'Hecha' }]
+const card = (id, titulo, columna = 'por_hacer', archivada = false) => ({ id, titulo, columna, archivada, creada: 1, actualizada: 1 })
+const TASKS = {
+  proyecto: 'tienda',
+  columnas: COLUMNS,
+  tarjetas: [card('t_000000000001', 'Arreglar el carrito'), card('t_000000000002', 'Revisar pagos', 'en_curso'), card('t_000000000003', 'Viejo', 'hecha', true)]
+}
+
+/** The page of an adopted project with its task list already read. */
+function tasksPage(tasks = TASKS, detail = ADOPTED) {
+  const view = page(detail)
+
+  sdk.world.cache[TASKS_KEY] = { data: tasks }
+
+  return view.again()
+}
+
+test('an adopted project shows its tasks by column, and the archived ones only when asked', () => {
+  const view = tasksPage()
+
+  for (const expected of ['Tareas', 'Por hacer (1)', 'En curso (1)', 'Hecha (0)', 'Arreglar el carrito', 'Revisar pagos', 'Ninguna.']) {
+    assert.ok(view.text.includes(expected), expected)
+  }
+
+  assert.match(view.all, /ninguna tarea se asigna a un agente ni se ejecuta sola/)
+  assert.ok(!view.text.includes('Viejo'))
+  assert.ok(view.labels.includes('Ver las archivadas (1)'))
+  // The list is read from this project's own route.
+  assert.equal(sdk.world.queries[TASKS_KEY].enabled, true)
+  // Each card moves to the OTHER columns only, and nothing offers an agent.
+  assert.deepEqual(
+    view.labels.filter(l => String(l).startsWith('Mover a')),
+    ['Mover a «En curso»', 'Mover a «Hecha»', 'Mover a «Por hacer»', 'Mover a «Hecha»']
+  )
+  assert.doesNotMatch(view.labels.join(' | '), /asignar|agente|ejecutar|lanzar/i)
+})
+
+test('a task is added with its title cleaned, and an empty one is refused before asking the engine', async () => {
+  sdk.world.rest = []
+  const after = { ...TASKS, tarjetas: [...TASKS.tarjetas, card('t_000000000004', 'Probar en móvil')] }
+  sdk.world.restByPath = { '/proyectos/tienda/tareas': () => after }
+  let view = tasksPage()
+
+  view.taskInputs[0].onChange({ target: { value: '   ' } })
+  view = view.again()
+  await view.button('Añadir tarea').onClick()
+  await settle()
+  assert.deepEqual(sdk.world.rest, [])
+  assert.ok(view.again().text.includes('Escribe el título de la tarea.'))
+
+  view.taskInputs[0].onChange({ target: { value: '  Probar\n en   móvil ' } })
+  view = view.again()
+  await view.button('Añadir tarea').onClick()
+  await settle()
+  assert.deepEqual(sdk.world.rest, [{ pathname: '/proyectos/tienda/tareas', method: 'POST', body: { titulo: 'Probar en móvil' } }])
+  view = view.again()
+  assert.ok(view.text.includes('Probar en móvil'))
+  assert.equal(view.taskInputs[0].value, '')
+  sdk.world.restByPath = null
+})
+
+test('moving a task sends only its new column, and the page shows what the engine answered', async () => {
+  sdk.world.rest = []
+  const moved = { ...TASKS, tarjetas: [TASKS.tarjetas[1], { ...TASKS.tarjetas[0], columna: 'hecha' }, TASKS.tarjetas[2]] }
+  sdk.world.restByPath = { '/proyectos/tienda/tareas/t_000000000001': () => moved }
+  let view = tasksPage()
+
+  await view.button('Mover a «Hecha»').onClick()
+  await settle()
+  assert.deepEqual(sdk.world.rest, [{ pathname: '/proyectos/tienda/tareas/t_000000000001', method: 'PUT', body: { columna: 'hecha' } }])
+  view = view.again()
+  assert.ok(view.text.includes('Hecha (1)') && view.text.includes('Por hacer (0)'))
+  sdk.world.restByPath = null
+})
+
+test('a title can be changed and a task archived and recovered, never deleted', async () => {
+  sdk.world.rest = []
+  sdk.world.restByPath = { '/proyectos/tienda/tareas/t_000000000001': () => TASKS, '/proyectos/tienda/tareas/t_000000000003': () => TASKS }
+  let view = tasksPage()
+
+  await view.buttons.find(b => b.children === 'Cambiar el título').onClick()
+  view = view.again()
+  view.taskInputs.find(i => i['aria-label'] === 'Título de la tarea').onChange({ target: { value: 'Arreglar  el carro' } })
+  view = view.again()
+  await view.button('Guardar el título').onClick()
+  await settle()
+  await view.again().buttons.find(b => b.children === 'Archivar').onClick()
+  await settle()
+  view = view.again()
+  await view.button('Ver las archivadas (1)').onClick()
+  view = view.again()
+  assert.ok(view.text.includes('Viejo'))
+  await view.button('Recuperar').onClick()
+  await settle()
+
+  assert.deepEqual(sdk.world.rest.map(r => [r.pathname, r.method, r.body]), [
+    ['/proyectos/tienda/tareas/t_000000000001', 'PUT', { titulo: 'Arreglar el carro' }],
+    ['/proyectos/tienda/tareas/t_000000000001', 'PUT', { archivada: true }],
+    ['/proyectos/tienda/tareas/t_000000000003', 'PUT', { archivada: false }]
+  ])
+  assert.ok(!sdk.world.rest.some(r => r.method === 'DELETE'))
+  assert.ok(!view.labels.some(l => /borrar|eliminar/i.test(String(l))))
+  sdk.world.restByPath = null
+})
+
+test('a task the engine no longer has shows its reason and reads the list again', async () => {
+  sdk.world.invalidatedAll = []
+  sdk.world.restByPath = {
+    '/proyectos/tienda/tareas/t_000000000001': () => {
+      throw new Error(`Error invoking remote method 'hermes:api': Error: 404: {"detail":"Esa tarea ya no existe en este proyecto"}`)
+    }
+  }
+  const view = tasksPage()
+
+  await view.button('Mover a «Hecha»').onClick()
+  await settle()
+  assert.ok(view.again().text.includes('Esa tarea ya no existe en este proyecto'))
+  assert.ok(sdk.world.invalidatedAll.includes(TASKS_KEY))
+  sdk.world.restByPath = null
+})
+
+test('a project that is not adopted, or waits to be accepted again, has no task list to read or change', () => {
+  for (const situacion of ['sin_adoptar', 'por_revisar']) {
+    sdk.world.rest = []
+    const view = tasksPage(TASKS, { ...DETAIL, situacion })
+
+    assert.equal(sdk.world.queries[TASKS_KEY].enabled, false, situacion)
+    assert.ok(!view.labels.includes('Añadir tarea'), situacion)
+    assert.ok(!view.labels.some(l => String(l).startsWith('Mover a')), situacion)
+    assert.ok(!view.text.includes('Arreglar el carrito'), situacion)
+    assert.ok(view.text.includes(plugin.tasksNote(situacion)), situacion)
+    assert.deepEqual(sdk.world.rest, [])
+  }
+})
+
+test('task titles are checked like the engine does, and a project with accents gets its own route', () => {
+  assert.equal(plugin.taskTitle('  a\n b\t c '), 'a b c')
+  assert.equal(plugin.taskTitleError(''), 'Escribe el título de la tarea.')
+  assert.equal(plugin.taskTitleError('x'.repeat(plugin.TASK_TITLE_MAX)), '')
+  assert.match(plugin.taskTitleError('x'.repeat(plugin.TASK_TITLE_MAX + 1)), /no puede pasar de 200 caracteres/)
+  assert.equal(plugin.projectPath('Diseño Web', '/tareas'), '/proyectos/Dise%C3%B1o%20Web/tareas')
+  // Without columns from the engine the three usual ones are used; unknown columns hide nothing archived.
+  assert.deepEqual(plugin.taskBoard({}).columns.map(c => c.titulo), ['Por hacer', 'En curso', 'Hecha'])
+})
+
+test('nothing the task list can show says Hermes or is left in English', async () => {
+  const view = tasksPage()
+
+  await view.button('Ver las archivadas (1)').onClick()
+  await view.again().buttons.find(b => b.children === 'Cambiar el título').onClick()
+  const screens = [view.again(), tasksPage({ ...TASKS, tarjetas: [] }), tasksPage(TASKS, { ...DETAIL, situacion: 'por_revisar' })]
+
+  for (const screen of screens) {
+    assert.doesNotMatch(screen.all, /hermes/i)
+    assert.doesNotMatch(screen.all, /\b(loading|retry|save|open|new|task|tasks|card|move|archive|done|todo|failed|not found)\b/i)
+    assert.doesNotMatch(screen.labels.join(' | '), /\b(save|move|archive|cancel|add|new)\b/i)
+  }
+})
+
+test('the title limit counts characters the way the engine does, so an emoji is one', () => {
+  // 200 emoji are 400 UTF-16 units but 200 characters: the engine accepts them.
+  assert.equal(plugin.taskTitleError('🙂'.repeat(plugin.TASK_TITLE_MAX)), '')
+  assert.match(plugin.taskTitleError('🙂'.repeat(plugin.TASK_TITLE_MAX + 1)), /no puede pasar de 200/)
+})
+
+test('while a change is on its way every task button waits, so a double click sends one request', async () => {
+  sdk.world.rest = []
+  let answer
+  sdk.world.restByPath = { '/proyectos/tienda/tareas/t_000000000001': () => new Promise(resolve => { answer = resolve }) }
+  let view = tasksPage()
+
+  const pending = view.button('Mover a «Hecha»').onClick()
+  view = view.again()
+  const taskButtons = view.buttons.filter(b => /^(Mover a|Cambiar el título|Archivar|Añadir tarea|Ver las archivadas)/.test(String(b.children)))
+  assert.ok(taskButtons.length > 0 && taskButtons.every(b => b.disabled === true))
+  answer(TASKS)
+  await pending
+  await settle()
+  assert.ok(view.again().buttons.filter(b => String(b.children).startsWith('Mover a')).every(b => !b.disabled))
+  assert.equal(sdk.world.rest.length, 1)
+  sdk.world.restByPath = null
+})
+
+test('a failed change reads the project again too, in case it is no longer adopted', async () => {
+  sdk.world.invalidatedAll = []
+  sdk.world.restByPath = {
+    '/proyectos/tienda/tareas/t_000000000001': () => {
+      throw new Error(`Error invoking remote method 'hermes:api': Error: 409: {"detail":"Solo un proyecto adoptado y sin cambios por revisar tiene tareas"}`)
+    }
+  }
+  const view = tasksPage()
+
+  await view.button('Archivar').onClick()
+  await settle()
+  assert.ok(view.again().text.includes('Solo un proyecto adoptado y sin cambios por revisar tiene tareas'))
+  assert.ok(sdk.world.invalidatedAll.includes('plugin:janitor/proyecto/tienda'))
+  sdk.world.restByPath = null
+})
+
+test('with every task archived the archived ones can still be shown and recovered', () => {
+  const view = tasksPage({ ...TASKS, tarjetas: [card('t_000000000003', 'Viejo', 'hecha', true)] })
+
+  assert.ok(view.text.includes('Por hacer (0)') && view.text.includes('Hecha (0)'))
+  assert.ok(view.labels.includes('Ver las archivadas (1)'))
+})
+
+test('saving a new title closes the title editor', async () => {
+  sdk.world.restByPath = { '/proyectos/tienda/tareas/t_000000000001': () => TASKS }
+  let view = tasksPage()
+
+  await view.buttons.find(b => b.children === 'Cambiar el título').onClick()
+  view = view.again()
+  view.taskInputs.find(i => i['aria-label'] === 'Título de la tarea').onChange({ target: { value: 'Otro' } })
+  await view.again().button('Guardar el título').onClick()
+  await settle()
+  view = view.again()
+  assert.ok(!view.labels.includes('Guardar el título'))
+  assert.ok(!view.taskInputs.some(i => i['aria-label'] === 'Título de la tarea'))
   sdk.world.restByPath = null
 })

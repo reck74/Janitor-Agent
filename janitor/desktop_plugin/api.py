@@ -319,6 +319,18 @@ def build_router(runner: Runner = subprocess.run, root: Path = services.SERVICES
     def reflect_project(nombre: str, payload=Body(None)) -> dict:
         return _proyectos(proyectos.reflejar, nombre, _objeto(payload).get("agente"))
 
+    @router.get("/proyectos/{nombre}/tareas")
+    def get_project_tasks(nombre: str) -> dict:
+        return _proyectos(proyectos.tareas_de, nombre)
+
+    @router.post("/proyectos/{nombre}/tareas")
+    def create_project_task(nombre: str, payload=Body(None)) -> dict:
+        return _proyectos(proyectos.crear_tarea, nombre, _objeto(payload).get("titulo"))
+
+    @router.put("/proyectos/{nombre}/tareas/{tarea}")
+    def change_project_task(nombre: str, tarea: str, payload=Body(None)) -> dict:
+        return _proyectos(proyectos.cambiar_tarea, nombre, tarea, _objeto(payload))
+
     @router.delete("/proyectos/{nombre}/adopcion")
     def unadopt_project(nombre: str) -> dict:
         return _proyectos(proyectos.retirar, nombre)

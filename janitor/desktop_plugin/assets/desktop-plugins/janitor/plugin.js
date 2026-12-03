@@ -2371,6 +2371,281 @@ function ProjectSessions({ ctx, detail, name, profiles }) {
   })
 }
 
+// --- Tareas (F8-13) -----------------------------------------------------------
+// A plain list per project kept by Janitor (janitor/proyectos/tareas.py), outside the
+// engine's kanban: nothing here is assigned to an agent or run by anyone.
+
+const projectTasksQuery = name => ['plugin:janitor', 'proyecto-tareas', name]
+export const TASK_COLUMNS = [
+  { id: 'por_hacer', titulo: 'Por hacer' },
+  { id: 'en_curso', titulo: 'En curso' },
+  { id: 'hecha', titulo: 'Hecha' }
+]
+export const TASK_TITLE_MAX = 200
+
+/** The same cleaning the backend does: one line, spaces collapsed. */
+export function taskTitle(text) {
+  return String(text ?? '').split(/\s+/).filter(Boolean).join(' ')
+}
+
+export function taskTitleError(text) {
+  const title = taskTitle(text)
+
+  if (!title) {
+    return 'Escribe el título de la tarea.'
+  }
+
+  // Counted in code points, as the engine counts them (an emoji is one character, not two).
+  return Array.from(title).length > TASK_TITLE_MAX ? `El título no puede pasar de ${TASK_TITLE_MAX} caracteres.` : ''
+}
+
+/** Columns in order with their live cards, and the archived ones apart. */
+export function taskBoard(payload) {
+  const known = Array.isArray(payload?.columnas) && payload.columnas.length > 0 ? payload.columnas : TASK_COLUMNS
+  const cards = Array.isArray(payload?.tarjetas) ? payload.tarjetas : []
+
+  return {
+    columns: known.map(column => ({ ...column, cards: cards.filter(card => !card.archivada && card.columna === column.id) })),
+    archived: cards.filter(card => card.archivada)
+  }
+}
+
+export function tasksNote(situacion) {
+  return situacion === 'por_revisar'
+    ? 'Acepta la ficha de nuevo para ver y cambiar las tareas de este proyecto.'
+    : 'Adopta el proyecto para llevar aquí sus tareas.'
+}
+
+function ProjectTasks({ ctx, detail, name }) {
+  const queryClient = useQueryClient()
+  const [draft, setDraft] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  // The card whose title is being changed: { id, titulo }.
+  const [editing, setEditing] = useState(null)
+  const [showArchived, setShowArchived] = useState(false)
+  const allowed = canOpenChat(detail.situacion)
+
+  const tasks = useQuery({
+    queryKey: projectTasksQuery(name),
+    queryFn: () => ctx.rest(projectPath(name, '/tareas'), { timeoutMs: LIST_TIMEOUT_MS }),
+    enabled: allowed,
+    retry: false
+  })
+  const board = taskBoard(tasks.data)
+
+  const send = async (run, failed) => {
+    setBusy(true)
+    setError('')
+
+    try {
+      queryClient.setQueryData(projectTasksQuery(name), await run())
+
+      return true
+    } catch (failure) {
+      setError(restDetail(failure) || failed)
+      // A card that is gone or a project that is no longer adopted: show what there is now.
+      void queryClient.invalidateQueries({ queryKey: projectTasksQuery(name) })
+      void queryClient.invalidateQueries({ queryKey: projectQuery(name) })
+
+      return false
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const add = async () => {
+    const problem = taskTitleError(draft)
+
+    if (problem) {
+      setError(problem)
+
+      return
+    }
+
+    const done = await send(
+      () => ctx.rest(projectPath(name, '/tareas'), { method: 'POST', body: { titulo: taskTitle(draft) } }),
+      'No se pudo añadir la tarea: el motor de Janitor no respondió.'
+    )
+
+    if (done) {
+      setDraft('')
+    }
+  }
+
+  const change = (card, body) =>
+    send(
+      () => ctx.rest(projectPath(name, `/tareas/${encodeURIComponent(card.id)}`), { method: 'PUT', body }),
+      'No se pudo cambiar la tarea: el motor de Janitor no respondió.'
+    )
+
+  const rename = async () => {
+    const problem = taskTitleError(editing?.titulo)
+
+    if (problem) {
+      setError(problem)
+
+      return
+    }
+
+    if (await change(editing, { titulo: taskTitle(editing.titulo) })) {
+      setEditing(null)
+    }
+  }
+
+  const cardRow = card =>
+    jsxs(
+      'div',
+      {
+        style: D.session,
+        children: [
+          editing?.id === card.id
+            ? jsxs('div', {
+                style: S.field,
+                children: [
+                  jsx(Input, {
+                    'aria-label': 'Título de la tarea',
+                    disabled: busy,
+                    onChange: event => setEditing({ ...editing, titulo: event.target.value }),
+                    style: D.wide,
+                    value: editing.titulo
+                  }),
+                  jsx(Button, { disabled: busy, onClick: () => void rename(), size: 'sm', children: 'Guardar el título' }),
+                  jsx(Button, { disabled: busy, onClick: () => setEditing(null), size: 'sm', variant: 'secondary', children: 'Cancelar' })
+                ]
+              })
+            : jsx('span', { style: { ...S.text, wordBreak: 'break-word' }, children: card.titulo }),
+          jsxs('div', {
+            style: S.actions,
+            children: [
+              ...board.columns
+                .filter(column => column.id !== card.columna)
+                .map(column =>
+                  jsx(
+                    Button,
+                    {
+                      disabled: busy,
+                      onClick: () => void change(card, { columna: column.id }),
+                      size: 'sm',
+                      variant: 'secondary',
+                      children: `Mover a «${column.titulo}»`
+                    },
+                    `mover:${column.id}`
+                  )
+                ),
+              editing?.id === card.id
+                ? null
+                : jsx(
+                    Button,
+                    {
+                      disabled: busy,
+                      onClick: () => setEditing({ id: card.id, titulo: card.titulo }),
+                      size: 'sm',
+                      variant: 'secondary',
+                      children: 'Cambiar el título'
+                    },
+                    'titulo'
+                  ),
+              jsx(
+                Button,
+                { disabled: busy, onClick: () => void change(card, { archivada: true }), size: 'sm', variant: 'secondary', children: 'Archivar' },
+                'archivar'
+              )
+            ]
+          })
+        ]
+      },
+      `tarea:${card.id}`
+    )
+
+  return jsxs('div', {
+    style: D.section,
+    children: [
+      jsx('h2', { style: S.group, children: 'Tareas' }),
+      jsx('p', {
+        style: S.help,
+        children:
+          'Una lista para ti: ninguna tarea se asigna a un agente ni se ejecuta sola. Se guarda en Janitor, no dentro ' +
+          'del proyecto, y si retiras la adopción se conserva hasta que lo adoptes de nuevo.'
+      }),
+      allowed ? null : jsx('p', { style: S.note, children: tasksNote(detail.situacion) }),
+      allowed
+        ? jsxs('div', {
+            style: S.field,
+            children: [
+              jsx(Input, {
+                'aria-label': 'Nueva tarea',
+                disabled: busy,
+                onChange: event => setDraft(event.target.value),
+                placeholder: 'Qué hay que hacer',
+                style: { maxWidth: '420px' },
+                value: draft
+              }),
+              jsx(Button, { disabled: busy, onClick: () => void add(), size: 'sm', children: 'Añadir tarea' })
+            ]
+          })
+        : null,
+      allowed && tasks.isPending ? jsx('p', { style: S.help, children: 'Leyendo las tareas…' }) : null,
+      allowed && tasks.isError
+        ? jsx('p', { style: S.error, children: restDetail(tasks.error) || 'No se pudieron leer las tareas.' })
+        : null,
+      ...(allowed && tasks.data
+        ? board.columns.map(column =>
+            jsxs(
+              'div',
+              {
+                style: { display: 'flex', flexDirection: 'column', gap: '2px' },
+                children: [
+                  jsx('h3', { style: S.name, children: `${column.titulo} (${column.cards.length})` }),
+                  column.cards.length === 0 ? jsx('p', { style: S.help, children: 'Ninguna.' }) : null,
+                  ...column.cards.map(cardRow)
+                ]
+              },
+              `columna:${column.id}`
+            )
+          )
+        : []),
+      allowed && board.archived.length > 0
+        ? jsx('div', {
+            style: S.actions,
+            children: jsx(Button, {
+              disabled: busy,
+              onClick: () => setShowArchived(!showArchived),
+              size: 'sm',
+              variant: 'secondary',
+              children: showArchived ? 'Ocultar las archivadas' : `Ver las archivadas (${board.archived.length})`
+            })
+          })
+        : null,
+      ...(allowed && showArchived
+        ? board.archived.map(card =>
+            jsxs(
+              'div',
+              {
+                style: D.session,
+                children: [
+                  jsx('span', { style: { ...S.meta, wordBreak: 'break-word' }, children: card.titulo }),
+                  jsx('div', {
+                    style: S.actions,
+                    children: jsx(Button, {
+                      disabled: busy,
+                      onClick: () => void change(card, { archivada: false }),
+                      size: 'sm',
+                      variant: 'secondary',
+                      children: 'Recuperar'
+                    })
+                  })
+                ]
+              },
+              `archivada:${card.id}`
+            )
+          )
+        : []),
+      error ? jsx('p', { style: S.error, role: 'alert', children: error }) : null
+    ]
+  })
+}
+
 function ProjectDetail({ ctx, name }) {
   const queryClient = useQueryClient()
   const [busy, setBusy] = useState(false)
@@ -2507,6 +2782,7 @@ function ProjectDetail({ ctx, name }) {
       }),
       detail.situacion !== 'sin_adoptar' ? jsx(ProjectTeam, { agentsState, ctx, detail, name, onSaved: applied, profiles }) : null,
       jsx(ProjectSessions, { ctx, detail, name, profiles }),
+      jsx(ProjectTasks, { ctx, detail, name }),
       jsx(CardEditor, { ctx, detail, name, onSaved: applied, onStale: () => applied(null) })
     ]
   })
