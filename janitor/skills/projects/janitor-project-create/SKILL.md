@@ -1,7 +1,7 @@
 ---
 name: janitor-project-create
 description: "Monta un proyecto nuevo que compila y pasa sus pruebas."
-version: 1.0.0
+version: 1.1.0
 author: Janitor Agent
 license: MIT
 platforms: [linux]
