@@ -19,7 +19,7 @@ from pathlib import Path
 
 import yaml
 
-from janitor.proyectos import adopcion, carpeta, equipo, estado, ficha, git, sesiones
+from janitor.proyectos import adopcion, carpeta, equipo, estado, ficha, git, reflejo, sesiones
 
 _CAMPOS_FICHA = tuple(f.name for f in dataclasses.fields(ficha.Ficha))
 
@@ -44,6 +44,8 @@ _CODIGOS = (
     (equipo.ProyectoSinAdoptar, 409),
     (equipo.EquipoInvalido, 400),
     (ficha.FichaInvalida, 400),
+    (reflejo.NoSeRefleja, 409),
+    (reflejo.AlmacenNoDisponible, 503),
 )
 
 
@@ -160,6 +162,11 @@ def adoptar(nombre: str, huella) -> dict:
 def fijar_equipo(nombre: str, pedido) -> dict:
     equipo.fijar(nombre, pedido)
     return detalle(nombre)
+
+
+def reflejar(nombre: str, agente) -> dict:
+    """Anota el proyecto en la lista de proyectos de upstream del agente que abre la sesión."""
+    return dataclasses.asdict(reflejo.reflejar(nombre, agente))
 
 
 def retirar(nombre: str) -> dict:

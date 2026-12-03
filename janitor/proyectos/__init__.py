@@ -14,6 +14,7 @@ Módulos:
 - ``equipo``: los agentes que trabajan en un proyecto, cada uno con su rol.
 - ``contexto``: la ficha de un proyecto adoptado como sección del prompt del agente.
 - ``sesiones``: las sesiones abiertas en un proyecto, de todos los agentes.
+- ``reflejo``: un proyecto adoptado anotado también en la lista de proyectos de upstream del agente.
 - ``texto``: qué caracteres de un proyecto ajeno se pueden enseñar.
 - ``archivos``: lectura acotada de lo que hay dentro de un proyecto (ni enlaces ni FIFO).
 """

@@ -1233,3 +1233,139 @@ test('a team the engine refuses shows its reason, and a project that is not adop
   assert.ok(!unadopted.labels.includes('Guardar el equipo'))
   assert.deepEqual(unadopted.switches, [])
 })
+
+// --- F8-12: the project noted in the agent's own list of projects -------------------
+
+test('a new session notes the project in the chosen agent\'s list of projects first, then opens', async () => {
+  const detail = { ...ADOPTED, equipo: [{ agente: 'inv', rol: 'investigador' }] }
+
+  sdk.world.rest = []
+  sdk.world.calls = []
+  sdk.world.restByPath = {
+    '/proyectos/tienda': detail,
+    '/proyectos/tienda/reflejo': options => {
+      sdk.world.calls.push(['reflejo', options.method, options.body])
+
+      return { id: 'p_1', nombre: 'Tienda en línea', creado: true, archivado: false }
+    }
+  }
+  const view = page(detail)
+
+  await view.button('Nueva sesión en este proyecto').onClick()
+  await settle()
+  assert.deepEqual(sdk.world.calls.slice(0, 2), [
+    ['reflejo', 'POST', { agente: 'inv' }],
+    ['request', 'session.create', { cwd: '/p/tienda', profile: 'inv' }]
+  ])
+  const after = view.again()
+  assert.doesNotMatch(after.all, /no se pudo anotar/)
+  assert.ok(!after.labels.includes('Abrir la sesión igualmente'))
+  sdk.world.restByPath = null
+})
+
+test('a project that cannot be noted waits on the page, and opens only when the user says so', async () => {
+  sdk.world.calls = []
+  sdk.world.restByPath = {
+    '/proyectos/tienda': ADOPTED,
+    '/proyectos/tienda/reflejo': () => {
+      throw new Error(`Error invoking remote method 'hermes:api': Error: 503: {"detail":"No se pudo leer ni escribir la lista de proyectos del agente «default»"}`)
+    }
+  }
+  let view = page(ADOPTED)
+
+  await view.button('Nueva sesión en este proyecto').onClick()
+  await settle()
+  view = view.again()
+  assert.deepEqual(sdk.world.calls, [])
+  assert.match(view.all, /El proyecto no se pudo anotar en la lista de proyectos del agente \(No se pudo leer ni escribir la lista de proyectos del agente «default»\)/)
+
+  await view.button('Abrir la sesión igualmente').onClick()
+  await settle()
+  assert.deepEqual(sdk.world.calls.map(c => c[1]), ['session.create', 'session.title', 'stored-1'])
+  assert.ok(!view.again().labels.includes('Abrir la sesión igualmente'))
+  sdk.world.restByPath = null
+})
+
+test('noting a project names the agent the way a session does, and a mute backend still gives a reason', async () => {
+  const ctx = { rest: async (pathname, options) => ((sdk.world.noted = [pathname, options]), {}) }
+
+  for (const [profile, expected] of [['inv', 'inv'], [undefined, 'default'], ['../x', 'default']]) {
+    assert.equal(await plugin.reflectProject(ctx, 'mi blog', profile), '')
+    assert.deepEqual(sdk.world.noted, ['/proyectos/mi%20blog/reflejo', { method: 'POST', body: { agente: expected } }])
+  }
+
+  const mute = { rest: async () => { throw new Error('500: Internal Server Error') } }
+  assert.match(await plugin.reflectProject(mute, 'tienda', 'inv'), /no se pudo anotar en la lista de proyectos del agente \(el motor no respondió\)/)
+})
+
+test('a project the user archived in the agent\'s list is left archived, and the session waits until the user has read why', async () => {
+  let noted = 0
+  sdk.world.rest = []
+  sdk.world.restByPath = {
+    '/proyectos/tienda': ADOPTED,
+    '/proyectos/tienda/reflejo': () => ((noted += 1), { id: 'p_1a2b', nombre: 'Viejo', creado: false, creado_por_janitor: false, archivado: true })
+  }
+  let view = page(ADOPTED)
+
+  sdk.world.calls = []
+  await view.button('Nueva sesión en este proyecto').onClick()
+  await settle()
+  view = view.again()
+  // Nothing opened: the app would move to the chat and the notice would never be seen.
+  assert.deepEqual(sdk.world.calls, [])
+  const said = view.all
+  assert.match(said, /Este proyecto está archivado en la lista de proyectos del agente/)
+  assert.match(said, /el agente no lo verá por su nombre/)
+  assert.match(said, /janitor project restore p_1a2b/)
+  assert.doesNotMatch(said, /Hermes/)
+
+  // Opening anyway does not ask again and opens with the same agent.
+  await view.button('Abrir la sesión igualmente').onClick()
+  await settle()
+  assert.equal(noted, 1)
+  assert.deepEqual(sdk.world.calls.map(c => c[1]), ['session.create', 'session.title', 'stored-1'])
+  assert.deepEqual(sdk.world.calls.at(-1), ['openSession', 'stored-1', { profile: 'default' }])
+  sdk.world.restByPath = null
+
+  // For another agent the command names it; an id that is not one is not pasted into a command.
+  assert.match(plugin.archivedNote('inv', 'p_1a2b'), /janitor -p inv project restore p_1a2b/)
+  assert.match(plugin.archivedNote('inv', '$(rm -rf ~)'), /janitor -p inv project restore <id>/)
+})
+
+test('with a team of two, the held notice and its button belong to the agent held, and open with that agent', async () => {
+  const detail = { ...ADOPTED, equipo: TEAM }
+
+  sdk.world.restByPath = {
+    '/proyectos/tienda': detail,
+    '/proyectos/tienda/reflejo': options =>
+      options.body.agente === 'inv'
+        ? { id: 'p_1a2b', nombre: 'Viejo', creado: false, creado_por_janitor: false, archivado: true }
+        : { id: 'p_9', nombre: 'Tienda', creado: true, creado_por_janitor: true, archivado: false }
+  }
+  let view = page(detail)
+
+  select(view).p.onChange({ target: { value: 'inv' } })
+  view = view.again()
+  sdk.world.calls = []
+  await view.button('Nueva sesión en este proyecto').onClick()
+  await settle()
+  view = view.again()
+  assert.deepEqual(sdk.world.calls, [])
+  assert.match(view.all, /janitor -p inv project restore p_1a2b/)
+  assert.ok(view.labels.includes('Abrir la sesión igualmente'))
+
+  // Picking the other agent hides what was said for «inv»; picking «inv» again shows it.
+  select(view).p.onChange({ target: { value: 'default' } })
+  view = view.again()
+  assert.doesNotMatch(view.all, /está archivado en la lista de proyectos del agente/)
+  assert.ok(!view.labels.includes('Abrir la sesión igualmente'))
+  select(view).p.onChange({ target: { value: 'inv' } })
+  view = view.again()
+  assert.match(view.all, /está archivado en la lista de proyectos del agente/)
+
+  await view.button('Abrir la sesión igualmente').onClick()
+  await settle()
+  assert.deepEqual(sdk.world.calls[0], ['request', 'session.create', { cwd: '/p/tienda', profile: 'inv' }])
+  assert.deepEqual(sdk.world.calls.at(-1), ['openSession', 'stored-1', { profile: 'inv' }])
+  sdk.world.restByPath = null
+})

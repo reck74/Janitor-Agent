@@ -315,6 +315,10 @@ def build_router(runner: Runner = subprocess.run, root: Path = services.SERVICES
     def put_project_team(nombre: str, payload=Body(None)) -> dict:
         return _proyectos(proyectos.fijar_equipo, nombre, _objeto(payload).get("equipo"))
 
+    @router.post("/proyectos/{nombre}/reflejo")
+    def reflect_project(nombre: str, payload=Body(None)) -> dict:
+        return _proyectos(proyectos.reflejar, nombre, _objeto(payload).get("agente"))
+
     @router.delete("/proyectos/{nombre}/adopcion")
     def unadopt_project(nombre: str) -> dict:
         return _proyectos(proyectos.retirar, nombre)

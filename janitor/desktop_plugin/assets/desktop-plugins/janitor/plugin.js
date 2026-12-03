@@ -1657,6 +1657,44 @@ export function otherAgentNotice(appProfile, agents, profiles) {
   )
 }
 
+/** Notes the adopted project in the chosen agent's own list of projects (upstream's, the one
+ *  its project tool and the status bar read), before a session of that agent opens in it.
+ *  The backend reuses what is already there and never deletes or unarchives. '' when noted;
+ *  else what the user should know, in Spanish, BEFORE the session opens: once the app moves
+ *  to the chat neither this page nor a notification (cleared on opening) would be seen. */
+export async function reflectProject(ctx, name, profile) {
+  const agent = sessionScope(profile).profile
+
+  try {
+    const noted = await ctx.rest(projectPath(name, '/reflejo'), { method: 'POST', body: { agente: agent } })
+
+    return noted?.archivado === true ? archivedNote(agent, noted.id) : ''
+  } catch (failure) {
+    return (
+      `El proyecto no se pudo anotar en la lista de proyectos del agente ` +
+      `(${restDetail(failure) || 'el motor no respondió'}): su herramienta de proyectos no lo nombrará.`
+    )
+  }
+}
+
+/** The project was already in the agent's list, archived by the user: it is left archived
+ *  (it is the user's), and the agent will not see it by its name until it is restored. */
+export function archivedNote(agent, id) {
+  const command = `janitor${agent === MAIN_PROFILE ? '' : ` -p ${agent}`} project restore ${isValidProjectId(id) ? id : '<id>'}`
+
+  return (
+    'Este proyecto está archivado en la lista de proyectos del agente: mientras siga archivado, el agente no ' +
+    `lo verá por su nombre. Desarchívalo si quieres que lo vea (en un terminal: ${command}) y vuelve a pulsar ` +
+    '«Nueva sesión en este proyecto».'
+  )
+}
+
+const PROJECT_ID_RE = /^p_[0-9a-f]{1,32}$/
+
+function isValidProjectId(id) {
+  return typeof id === 'string' && PROJECT_ID_RE.test(id)
+}
+
 /** A new session in the project's folder with the chosen agent, opened in the chat.
  *  Never reuses the current conversation: another project always starts a new one. */
 export async function startProjectSession(detail, profile, date = new Date()) {
@@ -2163,6 +2201,8 @@ function ProjectSessions({ ctx, detail, name, profiles }) {
   const profile = options.some(o => o.nombre === picked) ? picked : options[0].nombre
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  // What noting the project said for an agent, shown before its session opens: { profile, note }.
+  const [held, setHeld] = useState(null)
   const allowed = canOpenChat(detail.situacion)
 
   const sessions = useQuery({
@@ -2205,7 +2245,8 @@ function ProjectSessions({ ctx, detail, name, profiles }) {
     }
   }
 
-  const create = () =>
+  // `anyway`: the user already read what noting the project said and opens the session regardless.
+  const create = anyway =>
     guard(async fresh => {
       // The team may have changed since the page was drawn (another window).
       if (!teamOptions(fresh, profiles).some(option => option.nombre === profile)) {
@@ -2214,6 +2255,17 @@ function ProjectSessions({ ctx, detail, name, profiles }) {
         return
       }
 
+      if (!anyway) {
+        const note = await reflectProject(ctx, name, profile)
+
+        if (note) {
+          setHeld({ profile, note })
+
+          return
+        }
+      }
+
+      setHeld(null)
       const session = await startProjectSession(fresh, profile)
 
       if (!session.titled) {
@@ -2241,7 +2293,7 @@ function ProjectSessions({ ctx, detail, name, profiles }) {
             style: S.actions,
             children: [
               jsx(ProfileSelect, { locked: busy, lockedText: '', onChange: setProfile, profiles: options, value: profile }),
-              jsx(Button, { disabled: busy, onClick: () => void create(), size: 'sm', children: 'Nueva sesión en este proyecto' })
+              jsx(Button, { disabled: busy, onClick: () => void create(false), size: 'sm', children: 'Nueva sesión en este proyecto' })
             ]
           })
         : jsx('p', {
@@ -2251,6 +2303,25 @@ function ProjectSessions({ ctx, detail, name, profiles }) {
                 ? 'Acepta la ficha de nuevo para abrir sesiones desde aquí.'
                 : 'Adopta el proyecto para abrir sesiones desde aquí.'
           }),
+      allowed && held?.profile === profile
+        ? jsxs('div', {
+            role: 'alert',
+            style: { display: 'flex', flexDirection: 'column', gap: '6px' },
+            children: [
+              jsx('p', { style: S.note, children: held.note }),
+              jsx('div', {
+                style: S.actions,
+                children: jsx(Button, {
+                  disabled: busy,
+                  onClick: () => void create(true),
+                  size: 'sm',
+                  variant: 'secondary',
+                  children: 'Abrir la sesión igualmente'
+                })
+              })
+            ]
+          })
+        : null,
       notice ? jsx('p', { style: S.note, children: notice }) : null,
       sessions.isPending ? jsx('p', { style: S.help, children: 'Leyendo las sesiones…' }) : null,
       sessions.isError
