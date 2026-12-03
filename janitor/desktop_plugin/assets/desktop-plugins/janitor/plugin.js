@@ -2743,6 +2743,291 @@ function ProjectTasks({ ctx, detail, name }) {
   })
 }
 
+// --- Skills del proyecto (F8-16) ------------------------------------------------
+// The repo's skills never reach an agent straight from the repo: Janitor serves a copy
+// the user approved here (janitor/proyectos/skills.py). Only the user approves; the
+// agent has no command or tool for it.
+
+const projectSkillsQuery = name => ['plugin:janitor', 'proyecto-skills', name]
+
+export const SKILLS_WARNINGS = [
+  'En el chat, el agente solo carga estas skills en sesiones abiertas en esta carpeta. Fuera de ella, un agente del ' +
+    'equipo puede cargarlas desde un trabajo programado, las skills precargadas de una sesión o la skill automática ' +
+    'de un canal, y el trabajo programado lo puede crear el propio agente sin que tú escribas nada. Siempre la copia ' +
+    'aprobada, nunca el repositorio. Si eso te parece demasiado, no las apruebes.',
+  'Un script de una skill puede llamar a otros archivos del repositorio. Janitor congela la copia de la skill, ' +
+    'no el resto del repo: lo que esos archivos hagan después de un git pull no lo revisa nadie más que tú.',
+  'El contenido de estas skills, como todo lo que el agente lee, viaja al proveedor de IA que tengas elegido. ' +
+    'Si hay algo que no quieres mandar fuera, no lo apruebes.'
+]
+
+const SKILLS_STATES = {
+  sin_skills: { label: 'Sin skills', variant: 'outline', text: 'El repositorio de este proyecto no trae skills.' },
+  sin_aprobar: {
+    label: 'Sin aprobar',
+    variant: 'outline',
+    text: 'El repositorio trae skills, pero ningún agente las usa hasta que las revises y las apruebes.'
+  },
+  aprobadas: {
+    label: 'Aprobadas',
+    variant: 'default',
+    text: 'Los agentes del equipo usan la copia que aprobaste.'
+  },
+  por_revisar: {
+    label: 'Por revisar',
+    variant: 'destructive',
+    text:
+      'Las skills del repositorio cambiaron desde que las aprobaste. Se sigue usando la copia aprobada, intacta: ' +
+      'lo nuevo no llega a ningún agente hasta que lo revises y lo apruebes.'
+  }
+}
+
+export function skillsStateView(estado) {
+  return SKILLS_STATES[estado] ?? SKILLS_STATES.sin_aprobar
+}
+
+export function skillsNote(situacion) {
+  return situacion === 'por_revisar'
+    ? 'Acepta la ficha de nuevo para revisar y aprobar las skills de este proyecto. Mientras tanto no se sirve ninguna.'
+    : 'Adopta el proyecto para poder revisar y aprobar sus skills.'
+}
+
+/** One line per file of a skill: path, size and whether it can be run. */
+export function skillFileLine(file) {
+  return [file.ruta, sizeText(file.tamano) || '0 B', file.ejecutable ? 'ejecutable' : ''].filter(Boolean).join(' · ')
+}
+
+/** What an approval would copy, what it leaves out and why, and whether anything stops it. */
+export function skillsReview(payload) {
+  const all = Array.isArray(payload?.skills) ? payload.skills : []
+  const blockers = [
+    ...(Array.isArray(payload?.via_nativa) ? payload.via_nativa : []),
+    ...(payload?.bloqueo ? [payload.bloqueo] : [])
+  ]
+  const approvable = all.filter(skill => skill.aprobable)
+
+  return {
+    approvable,
+    rejected: all.filter(skill => !skill.aprobable),
+    loose: Array.isArray(payload?.rechazos) ? payload.rechazos : [],
+    blockers,
+    canApprove: blockers.length === 0 && approvable.length > 0
+  }
+}
+
+export function skillRejection(skill) {
+  return skill.oculta_por
+    ? `Oculta: ${skill.oculta_por} tiene el mismo nombre y gana, como en el motor.`
+    : (skill.rechazos ?? []).join('; ')
+}
+
+function ProjectSkills({ ctx, detail, name }) {
+  const queryClient = useQueryClient()
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  // The answer being reviewed, frozen when the review opens: what is approved is exactly what was
+  // shown (every file and both warnings), even if the list is read again underneath.
+  const [reviewing, setReviewing] = useState(null)
+  const [withdrawing, setWithdrawing] = useState(false)
+  const allowed = detail.situacion === 'adoptado'
+
+  const query = useQuery({
+    queryKey: projectSkillsQuery(name),
+    queryFn: () => ctx.rest(projectPath(name, '/skills'), { timeoutMs: LIST_TIMEOUT_MS }),
+    enabled: allowed,
+    retry: false
+  })
+  const data = query.data
+  const review = skillsReview(data)
+  const state = skillsStateView(data?.estado)
+
+  const send = async (run, failed) => {
+    setBusy(true)
+    setError('')
+
+    try {
+      queryClient.setQueryData(projectSkillsQuery(name), await run())
+      setReviewing(null)
+      setWithdrawing(false)
+    } catch (failure) {
+      setError(restDetail(failure) || failed)
+      // Usually the repo changed meanwhile: show what is there now, and ask for a new review.
+      setReviewing(null)
+      void queryClient.invalidateQueries({ queryKey: projectSkillsQuery(name) })
+      void queryClient.invalidateQueries({ queryKey: projectQuery(name) })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const approve = () =>
+    send(
+      () => ctx.rest(projectPath(name, '/skills/aprobar'), { method: 'POST', body: { huella: reviewing.huella } }),
+      'No se pudieron aprobar las skills: el motor de Janitor no respondió.'
+    )
+
+  const withdraw = () =>
+    send(
+      () => ctx.rest(projectPath(name, '/skills/aprobacion'), { method: 'DELETE' }),
+      'No se pudo retirar la aprobación: el motor de Janitor no respondió.'
+    )
+
+  const skillBlock = (skill, withFiles) =>
+    jsxs(
+      'div',
+      {
+        style: D.session,
+        children: [
+          jsx('span', { style: S.name, children: skill.nombre }),
+          jsx('span', { style: S.meta, children: skill.ruta }),
+          skill.descripcion ? jsx('span', { style: S.text, children: skill.descripcion }) : null,
+          skill.aprobable
+            ? jsx('span', { style: S.meta, children: `Se serviría como ${skill.servido}` })
+            : jsx('span', { style: S.error, children: `No se aprueba: ${skillRejection(skill)}` }),
+          ...(withFiles ? (skill.archivos ?? []).map(file => jsx('span', { style: S.meta, children: skillFileLine(file) }, `archivo:${file.ruta}`)) : [])
+        ]
+      },
+      `skill:${skill.ruta}`
+    )
+
+  const approved = Array.isArray(data?.aprobadas) ? data.aprobadas : []
+  const shown = skillsReview(reviewing)
+
+  return jsxs('div', {
+    style: D.section,
+    children: [
+      jsxs('div', {
+        style: S.head,
+        children: [
+          jsx('h2', { style: S.group, children: 'Skills del proyecto' }),
+          allowed && data ? jsx(Badge, { variant: state.variant, children: state.label }) : null
+        ]
+      }),
+      jsx('p', {
+        style: S.help,
+        children:
+          'Janitor no carga las skills directamente del repositorio: sirve una copia que tú apruebas aquí. Un git pull ' +
+          'no cambia lo que usan los agentes hasta que vuelvas a aprobar, y los cambios valen desde la siguiente sesión. ' +
+          'Solo las tienen los agentes del equipo; ningún otro agente las recibe por ninguna vía.'
+      }),
+      allowed ? null : jsx('p', { style: S.note, children: skillsNote(detail.situacion) }),
+      allowed && query.isPending ? jsx('p', { style: S.help, children: 'Leyendo las skills del repositorio…' }) : null,
+      allowed && query.isError
+        ? jsx('p', { style: S.error, children: restDetail(query.error) || 'No se pudieron leer las skills del repositorio.' })
+        : null,
+      allowed && data ? jsx('p', { style: S.note, children: state.text }) : null,
+      allowed && data?.copia_alterada
+        ? jsx('p', {
+            style: S.error,
+            children:
+              'La copia aprobada ya no coincide con lo que aprobaste: Janitor deja de anunciar y de servir en el chat ' +
+              'las skills de este proyecto. Revísalas y apruébalas otra vez. Ojo: esto detecta descuidos, no protege ' +
+              'de quien escribe a propósito en la carpeta de Janitor.'
+          })
+        : null,
+      allowed && data?.copia_perdida
+        ? jsx('p', {
+            style: S.error,
+            children: 'La copia aprobada ya no está en el disco: no se sirve ninguna skill de este proyecto. Revísalas y apruébalas otra vez.'
+          })
+        : null,
+      ...(allowed && data && review.blockers.length > 0
+        ? [
+            jsx('p', { style: S.error, children: 'No se puede aprobar ni servir ninguna skill de este proyecto mientras:' }),
+            ...review.blockers.map((text, index) => jsx('p', { style: S.error, children: `· ${text}` }, `bloqueo:${index}`))
+          ]
+        : []),
+      ...(allowed && approved.length > 0
+        ? [
+            jsx('h3', { style: S.name, children: `Aprobadas ahora (${approved.length})` }),
+            ...approved.map(skill => jsx('span', { style: S.meta, children: skill.servido }, `aprobada:${skill.servido}`))
+          ]
+        : []),
+      ...(allowed && data && !reviewing
+        ? [
+            jsx('h3', { style: S.name, children: `En el repositorio (${review.approvable.length + review.rejected.length})` }),
+            ...[...review.approvable, ...review.rejected].map(skill => skillBlock(skill, false)),
+            ...review.loose.map(item => jsx('span', { style: S.error, children: `${item.ruta}: ${item.motivo}` }, `suelto:${item.ruta}`))
+          ]
+        : []),
+      ...(allowed && data && reviewing
+        ? [
+            jsx('h3', { style: S.name, children: 'Revisa lo que se va a copiar' }),
+            ...shown.approvable.map(skill => skillBlock(skill, true)),
+            shown.rejected.length > 0 || shown.loose.length > 0
+              ? jsx('h3', { style: S.name, children: 'Lo que no se copia' })
+              : null,
+            ...shown.rejected.map(skill => skillBlock(skill, false)),
+            ...shown.loose.map(item => jsx('span', { style: S.error, children: `${item.ruta}: ${item.motivo}` }, `suelto:${item.ruta}`)),
+            ...SKILLS_WARNINGS.map((text, index) => jsx('p', { style: S.note, children: text }, `aviso:${index}`))
+          ]
+        : []),
+      allowed && data
+        ? jsxs('div', {
+            style: S.actions,
+            children: [
+              !reviewing && review.canApprove && data.estado !== 'aprobadas'
+                ? jsx(Button, { disabled: busy, onClick: () => setReviewing(data), size: 'sm', children: 'Revisar para aprobar' }, 'revisar')
+                : null,
+              reviewing
+                ? jsx(Button, { disabled: busy, onClick: () => void approve(), size: 'sm', children: 'Sí, aprobar esta versión' }, 'aprobar')
+                : null,
+              reviewing
+                ? jsx(
+                    Button,
+                    { disabled: busy, onClick: () => setReviewing(null), size: 'sm', variant: 'secondary', children: 'Cancelar' },
+                    'cancelar-aprobar'
+                  )
+                : null,
+              approved.length > 0 && !withdrawing && !reviewing
+                ? jsx(
+                    Button,
+                    { disabled: busy, onClick: () => setWithdrawing(true), size: 'sm', variant: 'secondary', children: 'Retirar la aprobación' },
+                    'retirar-skills'
+                  )
+                : null,
+              withdrawing
+                ? jsx(
+                    Button,
+                    {
+                      disabled: busy,
+                      onClick: () => void withdraw(),
+                      size: 'sm',
+                      variant: 'destructive',
+                      children: 'Sí, retirar (la copia va a la papelera de Janitor)'
+                    },
+                    'confirmar-retirar-skills'
+                  )
+                : null,
+              withdrawing
+                ? jsx(
+                    Button,
+                    { disabled: busy, onClick: () => setWithdrawing(false), size: 'sm', variant: 'secondary', children: 'Cancelar' },
+                    'cancelar-retirar-skills'
+                  )
+                : null,
+              jsx(
+                Button,
+                {
+                  disabled: busy,
+                  onClick: () => {
+                    setReviewing(null)
+                    void queryClient.invalidateQueries({ queryKey: projectSkillsQuery(name) })
+                  },
+                  size: 'sm',
+                  variant: 'secondary',
+                  children: 'Volver a leer el repositorio'
+                },
+                'releer-skills'
+              )
+            ]
+          })
+        : null,
+      error ? jsx('p', { style: S.error, role: 'alert', children: error }) : null
+    ]
+  })
+}
+
 function ProjectDetail({ ctx, name }) {
   const queryClient = useQueryClient()
   const [busy, setBusy] = useState(false)
@@ -2880,7 +3165,8 @@ function ProjectDetail({ ctx, name }) {
       detail.situacion !== 'sin_adoptar' ? jsx(ProjectTeam, { agentsState, ctx, detail, name, onSaved: applied, profiles }) : null,
       jsx(ProjectSessions, { ctx, detail, name, profiles }),
       jsx(ProjectTasks, { ctx, detail, name }),
-      jsx(CardEditor, { ctx, detail, name, onSaved: applied, onStale: () => applied(null) })
+      jsx(CardEditor, { ctx, detail, name, onSaved: applied, onStale: () => applied(null) }),
+      jsx(ProjectSkills, { ctx, detail, name })
     ]
   })
 }

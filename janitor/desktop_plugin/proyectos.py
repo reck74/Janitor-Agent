@@ -19,7 +19,7 @@ from pathlib import Path
 
 import yaml
 
-from janitor.proyectos import adopcion, carpeta, equipo, estado, ficha, git, reflejo, sesiones, tareas
+from janitor.proyectos import adopcion, carpeta, equipo, estado, ficha, git, reflejo, sesiones, skills, tareas
 
 _CAMPOS_FICHA = tuple(f.name for f in dataclasses.fields(ficha.Ficha))
 
@@ -49,6 +49,10 @@ _CODIGOS = (
     (tareas.SinTareas, 409),
     (tareas.TareaDesconocida, 404),
     (tareas.TareaInvalida, 400),
+    (skills.SkillsCambiadas, 409),
+    (skills.SinAdoptar, 409),
+    (skills.ViaNativaAbierta, 409),
+    (skills.NoSePuedenAprobar, 400),
 )
 
 
@@ -191,6 +195,59 @@ def crear_tarea(nombre: str, titulo) -> dict:
 
 def cambiar_tarea(nombre: str, tarea: str, cambios) -> dict:
     return _tareas(tareas.cambiar(nombre, tarea, cambios))
+
+
+def _skills(examen: skills.Examen) -> dict:
+    """Lo que la app enseña de las skills del repositorio y de la copia aprobada. Sin huellas de archivo."""
+    return {
+        "proyecto": examen.proyecto,
+        "estado": examen.situacion,
+        "huella": examen.huella,
+        "skills": [
+            {
+                "nombre": s.nombre,
+                "origen": s.origen,
+                "ruta": s.ruta,
+                "descripcion": s.descripcion,
+                "servido": f"{skills.ESPACIO}:{skills.servido(examen.id, s.nombre)}" if s.aprobable else "",
+                "aprobable": s.aprobable,
+                "oculta_por": s.oculta_por,
+                "rechazos": list(s.rechazos),
+                "archivos": [{"ruta": a.ruta, "tamano": a.tamano, "ejecutable": a.ejecutable} for a in s.archivos],
+            }
+            for s in examen.skills
+        ],
+        "rechazos": [dataclasses.asdict(r) for r in examen.rechazos],
+        "bloqueo": examen.bloqueo,
+        "via_nativa": list(examen.via_nativa),
+        "aprobadas": [
+            {"nombre": s.nombre, "servido": f"{skills.ESPACIO}:{s.servido}", "descripcion": s.descripcion}
+            for s in examen.aprobadas
+        ],
+        "aprobadas_el": examen.aprobadas_el,
+        "copia_perdida": examen.copia_perdida,
+        "copia_alterada": examen.copia_alterada,
+    }
+
+
+_CLAVES_APROBAR = ("huella",)
+
+
+def skills_de(nombre: str) -> dict:
+    """Las skills del repositorio del proyecto y lo aprobado. Leer no copia ni registra nada."""
+    return _skills(skills.examinar(nombre))
+
+
+def aprobar_skills(nombre: str, cuerpo: dict) -> dict:
+    """Solo la persona, desde la app: el agente no tiene orden ni herramienta para esto."""
+    if set(cuerpo) - set(_CLAVES_APROBAR):
+        raise ErrorDeProyectos(400, "Aprobar las skills solo admite: " + ", ".join(_CLAVES_APROBAR))
+    return _skills(skills.aprobar(nombre, cuerpo.get("huella")))
+
+
+def retirar_skills(nombre: str) -> dict:
+    retiradas = skills.retirar_aprobacion(nombre)
+    return {**_skills(skills.examinar(nombre)), "retiradas": retiradas}
 
 
 def retirar(nombre: str) -> dict:

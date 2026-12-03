@@ -1746,3 +1746,207 @@ test('saving a new title closes the title editor', async () => {
   assert.ok(!view.taskInputs.some(i => i['aria-label'] === 'Título de la tarea'))
   sdk.world.restByPath = null
 })
+
+// --- F8-16: the repo's skills, served from a copy the user approved ---------------------
+
+const SKILLS_KEY = 'plugin:janitor/proyecto-skills/tienda'
+const skillRow = (nombre, extra = {}) => ({
+  nombre,
+  origen: '.agents/skills',
+  ruta: `.agents/skills/${nombre}`,
+  descripcion: `Hace ${nombre}`,
+  servido: `janitor:tienda-1a2b3c4d--${nombre}`,
+  aprobable: true,
+  oculta_por: '',
+  rechazos: [],
+  archivos: [
+    { ruta: 'SKILL.md', tamano: 120, ejecutable: false },
+    { ruta: 'scripts/run.sh', tamano: 2048, ejecutable: true }
+  ],
+  ...extra
+})
+const SKILLS = {
+  proyecto: 'tienda',
+  estado: 'sin_aprobar',
+  huella: 'h-skills-1',
+  skills: [
+    skillRow('despliegue'),
+    skillRow('enlazada', { servido: '', aprobable: false, rechazos: ['notas.md es un enlace: Janitor no copia enlaces'] })
+  ],
+  rechazos: [{ ruta: '.agents/skills/atajo', motivo: 'es un enlace: Janitor no lo sigue' }],
+  bloqueo: '',
+  via_nativa: [],
+  aprobadas: [],
+  aprobadas_el: null,
+  copia_perdida: false
+}
+
+/** The page of an adopted project with its skills already read. */
+function skillsPage(skills = SKILLS, detail = ADOPTED) {
+  const view = page(detail)
+
+  sdk.world.cache[SKILLS_KEY] = { data: skills }
+
+  return view.again()
+}
+
+test('an adopted project shows what its repo brings, what would be served and why the rest is not', () => {
+  const view = skillsPage()
+
+  for (const expected of ['Skills del proyecto', 'Sin aprobar', 'despliegue', 'En el repositorio (2)']) {
+    assert.ok(view.text.includes(expected), expected)
+  }
+
+  assert.match(view.all, /Se serviría como janitor:tienda-1a2b3c4d--despliegue/)
+  assert.match(view.all, /No se aprueba: notas\.md es un enlace/)
+  assert.match(view.all, /\.agents\/skills\/atajo: es un enlace: Janitor no lo sigue/)
+  assert.match(view.all, /Un git pull no cambia lo que usan los agentes hasta que vuelvas a aprobar/)
+  assert.match(view.all, /ningún otro agente las recibe por ninguna vía/)
+  assert.equal(sdk.world.queries[SKILLS_KEY].enabled, true)
+  // Before the review nothing can be approved in one click, and no file list is shown yet.
+  assert.ok(view.labels.includes('Revisar para aprobar'))
+  assert.ok(!view.labels.includes('Sí, aprobar esta versión'))
+  assert.ok(!view.text.some(t => t.startsWith('scripts/run.sh')))
+})
+
+test('approving shows every file and both warnings first, and sends the fingerprint of exactly that view', async () => {
+  sdk.world.rest = []
+  const approved = { ...SKILLS, estado: 'aprobadas', aprobadas: [{ nombre: 'despliegue', servido: 'janitor:tienda-1a2b3c4d--despliegue', descripcion: '' }] }
+  sdk.world.restByPath = { '/proyectos/tienda/skills/aprobar': () => approved }
+  let view = skillsPage()
+
+  await view.button('Revisar para aprobar').onClick()
+  view = view.again()
+  assert.ok(view.text.includes('Revisa lo que se va a copiar'))
+  assert.ok(view.text.includes('scripts/run.sh · 2,0 KB · ejecutable'))
+  assert.ok(view.text.includes('SKILL.md · 120 B'))
+  assert.ok(view.text.includes('Lo que no se copia'))
+  for (const warning of plugin.SKILLS_WARNINGS) {
+    assert.ok(view.text.includes(warning), warning)
+  }
+  // What the guard does not cover is said before approving: other ways a team agent can load the copy.
+  assert.match(plugin.SKILLS_WARNINGS[0], /trabajo programado.*precargadas.*canal.*el propio agente.*nunca el repositorio/)
+  assert.match(plugin.SKILLS_WARNINGS[1], /otros archivos del repositorio/)
+  assert.match(plugin.SKILLS_WARNINGS[2], /proveedor de IA/)
+  // What is left out is shown during the review too, with its reason.
+  assert.ok(view.text.includes('No se aprueba: notas.md es un enlace: Janitor no copia enlaces'))
+  assert.ok(view.text.includes('.agents/skills/atajo: es un enlace: Janitor no lo sigue'))
+
+  // The list is read again underneath (a git pull): what is approved is still what was reviewed.
+  sdk.world.cache[SKILLS_KEY] = { data: { ...SKILLS, huella: 'h-skills-2' } }
+  view = view.again()
+  await view.button('Sí, aprobar esta versión').onClick()
+  await settle()
+  assert.deepEqual(sdk.world.rest, [{ pathname: '/proyectos/tienda/skills/aprobar', method: 'POST', body: { huella: 'h-skills-1' } }])
+  view = view.again()
+  assert.ok(view.text.includes('Aprobadas'))
+  assert.ok(view.text.includes('Aprobadas ahora (1)'))
+  assert.ok(!view.labels.includes('Sí, aprobar esta versión'))
+  sdk.world.restByPath = null
+})
+
+test('skills that changed in the repo say the approved copy is still the one used, and can be reviewed again', () => {
+  const view = skillsPage({
+    ...SKILLS,
+    estado: 'por_revisar',
+    aprobadas: [{ nombre: 'despliegue', servido: 'janitor:tienda-1a2b3c4d--despliegue', descripcion: '' }]
+  })
+
+  assert.ok(view.text.includes('Por revisar'))
+  assert.match(view.all, /Se sigue usando la copia aprobada, intacta/)
+  assert.ok(view.text.includes('janitor:tienda-1a2b3c4d--despliegue'))
+  assert.ok(view.labels.includes('Revisar para aprobar'))
+  assert.ok(view.labels.includes('Retirar la aprobación'))
+})
+
+test('while an agent of the team would load the live repo, nothing can be approved and the page says why', () => {
+  const reason = '«inv» tiene encendida la carga de skills de los repositorios: pon «skills.project_discovery: false» en su config.yaml'
+  const view = skillsPage({ ...SKILLS, via_nativa: [reason] })
+
+  assert.match(view.all, /No se puede aprobar ni servir ninguna skill de este proyecto mientras/)
+  assert.ok(view.text.includes(`· ${reason}`))
+  assert.ok(!view.labels.includes('Revisar para aprobar'))
+  assert.equal(plugin.skillsReview({ ...SKILLS, bloqueo: 'demasiado' }).canApprove, false)
+  assert.equal(plugin.skillsReview({ ...SKILLS, skills: [SKILLS.skills[1]] }).canApprove, false)
+})
+
+test('withdrawing the approval takes two steps and says the copy goes to the trash', async () => {
+  sdk.world.rest = []
+  const withdrawn = { ...SKILLS, retiradas: true }
+  sdk.world.restByPath = { '/proyectos/tienda/skills/aprobacion': () => withdrawn }
+  let view = skillsPage({ ...SKILLS, estado: 'aprobadas', aprobadas: [{ nombre: 'despliegue', servido: 'janitor:x--despliegue', descripcion: '' }] })
+
+  await view.button('Retirar la aprobación').onClick()
+  assert.deepEqual(sdk.world.rest, [])
+  view = view.again()
+  await view.button('Sí, retirar (la copia va a la papelera de Janitor)').onClick()
+  await settle()
+  assert.deepEqual(sdk.world.rest, [{ pathname: '/proyectos/tienda/skills/aprobacion', method: 'DELETE' }])
+  assert.ok(!view.again().text.includes('Aprobadas ahora (1)'))
+  sdk.world.restByPath = null
+})
+
+test('a project that is not adopted, or whose card waits, reads no skills and offers nothing', () => {
+  for (const situacion of ['sin_adoptar', 'por_revisar']) {
+    sdk.world.rest = []
+    const view = skillsPage(SKILLS, { ...DETAIL, situacion })
+
+    assert.equal(sdk.world.queries[SKILLS_KEY].enabled, false, situacion)
+    assert.ok(view.text.includes(plugin.skillsNote(situacion)), situacion)
+    assert.ok(!view.labels.includes('Revisar para aprobar'), situacion)
+    assert.ok(!view.text.includes('despliegue'), situacion)
+    assert.deepEqual(sdk.world.rest, [])
+  }
+})
+
+test('an approval the engine refuses shows its reason, closes the review and reads the skills again', async () => {
+  sdk.world.invalidatedAll = []
+  sdk.world.restByPath = {
+    '/proyectos/tienda/skills/aprobar': () => {
+      throw new Error(`Error invoking remote method 'hermes:api': Error: 409: {"detail":"Las skills del repositorio cambiaron mientras las revisabas; vuelve a mirarlas"}`)
+    }
+  }
+  let view = skillsPage()
+
+  await view.button('Revisar para aprobar').onClick()
+  await view.again().button('Sí, aprobar esta versión').onClick()
+  await settle()
+  view = view.again()
+  assert.ok(view.text.includes('Las skills del repositorio cambiaron mientras las revisabas; vuelve a mirarlas'))
+  assert.ok(!view.labels.includes('Sí, aprobar esta versión'))
+  assert.ok(sdk.world.invalidatedAll.includes(SKILLS_KEY))
+  sdk.world.restByPath = null
+})
+
+test('a lost copy, or one touched outside Janitor, is said plainly: nothing of this project is served', () => {
+  const view = skillsPage({ ...SKILLS, estado: 'aprobadas', copia_perdida: true })
+
+  assert.match(view.all, /La copia aprobada ya no está en el disco: no se sirve ninguna skill de este proyecto/)
+  const touched = skillsPage({ ...SKILLS, estado: 'aprobadas', copia_alterada: true })
+
+  assert.match(touched.all, /La copia aprobada ya no coincide con lo que aprobaste: Janitor deja de anunciar y de servir en el chat/)
+  assert.match(touched.all, /detecta descuidos, no protege de quien escribe a propósito/)
+})
+
+test('nothing the skills section can show says Hermes or is left in English (paths apart)', async () => {
+  const hidden = { ...SKILLS, skills: [skillRow('despliegue', { oculta_por: '.otra/skills/despliegue', aprobable: false, servido: '' }), ...SKILLS.skills] }
+  const view = skillsPage(hidden)
+
+  await view.button('Revisar para aprobar').onClick()
+  const screens = [
+    view.again(),
+    skillsPage({ ...SKILLS, estado: 'por_revisar', aprobadas: [{ nombre: 'd', servido: 'janitor:x--d', descripcion: '' }] }),
+    skillsPage({ ...SKILLS, estado: 'sin_skills', skills: [], rechazos: [] }),
+    skillsPage(SKILLS, { ...DETAIL, situacion: 'por_revisar' })
+  ]
+
+  for (const screen of screens) {
+    const prose = screen.text.filter(t => !t.startsWith('.') && !t.includes('/')).join(' | ')
+
+    assert.doesNotMatch(prose, /hermes/i)
+    assert.doesNotMatch(prose, /\b(loading|retry|save|open|new|approve|approved|review|withdraw|files?|rejected|hidden|failed|not found|cancel)\b/i)
+    assert.doesNotMatch(screen.labels.join(' | '), /\b(approve|review|cancel|withdraw|reload)\b/i)
+  }
+
+  assert.match(plugin.skillRejection(hidden.skills[0]), /Oculta: \.otra\/skills\/despliegue tiene el mismo nombre y gana/)
+})
