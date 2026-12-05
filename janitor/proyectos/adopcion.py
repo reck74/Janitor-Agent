@@ -159,8 +159,17 @@ def retirar(nombre: str, raiz: Path | None = None) -> bool:
     if not _carpeta.nombre_valido(nombre):
         raise _carpeta.ProyectoDesconocido("Ese nombre de proyecto no es válido")
     with _estado.modificar(raiz) as datos:
-        base = _carpeta_de(_estado.desde_datos(datos))
-        return datos["proyectos"].pop(os.path.join(base, nombre), None) is not None
+        ruta = os.path.join(_carpeta_de(_estado.desde_datos(datos)), nombre)
+        entrada = datos["proyectos"].pop(ruta, None)
+    _tirar_skills(ruta, entrada, raiz)
+    return entrada is not None
+
+
+def _tirar_skills(ruta: str, entrada, raiz: Path | None) -> None:
+    """Sin adopción no hay skills aprobadas: su copia va a la papelera de Janitor (F8-16)."""
+    from janitor.proyectos import skills
+
+    skills.tirar_copia(ruta, entrada, raiz)
 
 
 def _fuera(ruta: str, estado: _estado.Estado) -> bool:
@@ -185,8 +194,9 @@ def olvidar(ruta: str, raiz: Path | None = None) -> bool:
     with _estado.modificar(raiz) as datos:
         if ruta not in datos["proyectos"] or not _fuera(ruta, _estado.desde_datos(datos)):
             return False
-        del datos["proyectos"][ruta]
-        return True
+        entrada = datos["proyectos"].pop(ruta)
+    _tirar_skills(ruta, entrada, raiz)
+    return True
 
 
 def vigente_en(cwd: str, raiz: Path | None = None) -> Vigente | None:

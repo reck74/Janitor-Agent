@@ -1560,7 +1560,8 @@ test('an adopted project shows its tasks by column, and the archived ones only w
     view.labels.filter(l => String(l).startsWith('Mover a')),
     ['Mover a «En curso»', 'Mover a «Hecha»', 'Mover a «Por hacer»', 'Mover a «Hecha»']
   )
-  assert.doesNotMatch(view.labels.join(' | '), /asignar|agente|ejecutar|lanzar/i)
+  // «Crear agente para este proyecto» (F8-17) belongs to the team, not to the tasks.
+  assert.doesNotMatch(view.labels.filter(l => l !== 'Crear agente para este proyecto').join(' | '), /asignar|agente|ejecutar|lanzar/i)
 })
 
 test('a task is added with its title cleaned, and an empty one is refused before asking the engine', async () => {
@@ -1745,4 +1746,411 @@ test('saving a new title closes the title editor', async () => {
   assert.ok(!view.labels.includes('Guardar el título'))
   assert.ok(!view.taskInputs.some(i => i['aria-label'] === 'Título de la tarea'))
   sdk.world.restByPath = null
+})
+
+// --- F8-16: the repo's skills, served from a copy the user approved ---------------------
+
+const SKILLS_KEY = 'plugin:janitor/proyecto-skills/tienda'
+const skillRow = (nombre, extra = {}) => ({
+  nombre,
+  origen: '.agents/skills',
+  ruta: `.agents/skills/${nombre}`,
+  descripcion: `Hace ${nombre}`,
+  servido: `janitor:tienda-1a2b3c4d--${nombre}`,
+  aprobable: true,
+  oculta_por: '',
+  rechazos: [],
+  archivos: [
+    { ruta: 'SKILL.md', tamano: 120, ejecutable: false },
+    { ruta: 'scripts/run.sh', tamano: 2048, ejecutable: true }
+  ],
+  ...extra
+})
+const SKILLS = {
+  proyecto: 'tienda',
+  estado: 'sin_aprobar',
+  huella: 'h-skills-1',
+  skills: [
+    skillRow('despliegue'),
+    skillRow('enlazada', { servido: '', aprobable: false, rechazos: ['notas.md es un enlace: Janitor no copia enlaces'] })
+  ],
+  rechazos: [{ ruta: '.agents/skills/atajo', motivo: 'es un enlace: Janitor no lo sigue' }],
+  bloqueo: '',
+  via_nativa: [],
+  aprobadas: [],
+  aprobadas_el: null,
+  copia_perdida: false
+}
+
+/** The page of an adopted project with its skills already read. */
+function skillsPage(skills = SKILLS, detail = ADOPTED) {
+  const view = page(detail)
+
+  sdk.world.cache[SKILLS_KEY] = { data: skills }
+
+  return view.again()
+}
+
+test('an adopted project shows what its repo brings, what would be served and why the rest is not', () => {
+  const view = skillsPage()
+
+  for (const expected of ['Skills del proyecto', 'Sin aprobar', 'despliegue', 'En el repositorio (2)']) {
+    assert.ok(view.text.includes(expected), expected)
+  }
+
+  assert.match(view.all, /Se serviría como janitor:tienda-1a2b3c4d--despliegue/)
+  assert.match(view.all, /No se aprueba: notas\.md es un enlace/)
+  assert.match(view.all, /\.agents\/skills\/atajo: es un enlace: Janitor no lo sigue/)
+  assert.match(view.all, /Un git pull no cambia lo que usan los agentes hasta que vuelvas a aprobar/)
+  assert.match(view.all, /ningún otro agente las recibe por ninguna vía/)
+  assert.equal(sdk.world.queries[SKILLS_KEY].enabled, true)
+  // Before the review nothing can be approved in one click, and no file list is shown yet.
+  assert.ok(view.labels.includes('Revisar para aprobar'))
+  assert.ok(!view.labels.includes('Sí, aprobar esta versión'))
+  assert.ok(!view.text.some(t => t.startsWith('scripts/run.sh')))
+})
+
+test('approving shows every file and both warnings first, and sends the fingerprint of exactly that view', async () => {
+  sdk.world.rest = []
+  const approved = { ...SKILLS, estado: 'aprobadas', aprobadas: [{ nombre: 'despliegue', servido: 'janitor:tienda-1a2b3c4d--despliegue', descripcion: '' }] }
+  sdk.world.restByPath = { '/proyectos/tienda/skills/aprobar': () => approved }
+  let view = skillsPage()
+
+  await view.button('Revisar para aprobar').onClick()
+  view = view.again()
+  assert.ok(view.text.includes('Revisa lo que se va a copiar'))
+  assert.ok(view.text.includes('scripts/run.sh · 2,0 KB · ejecutable'))
+  assert.ok(view.text.includes('SKILL.md · 120 B'))
+  assert.ok(view.text.includes('Lo que no se copia'))
+  for (const warning of plugin.SKILLS_WARNINGS) {
+    assert.ok(view.text.includes(warning), warning)
+  }
+  // What the guard does not cover is said before approving: other ways a team agent can load the copy.
+  assert.match(plugin.SKILLS_WARNINGS[0], /trabajo programado.*precargadas.*canal.*el propio agente.*nunca el repositorio/)
+  assert.match(plugin.SKILLS_WARNINGS[1], /otros archivos del repositorio/)
+  assert.match(plugin.SKILLS_WARNINGS[2], /proveedor de IA/)
+  // What is left out is shown during the review too, with its reason.
+  assert.ok(view.text.includes('No se aprueba: notas.md es un enlace: Janitor no copia enlaces'))
+  assert.ok(view.text.includes('.agents/skills/atajo: es un enlace: Janitor no lo sigue'))
+
+  // The list is read again underneath (a git pull): what is approved is still what was reviewed.
+  sdk.world.cache[SKILLS_KEY] = { data: { ...SKILLS, huella: 'h-skills-2' } }
+  view = view.again()
+  await view.button('Sí, aprobar esta versión').onClick()
+  await settle()
+  assert.deepEqual(sdk.world.rest, [{ pathname: '/proyectos/tienda/skills/aprobar', method: 'POST', body: { huella: 'h-skills-1' } }])
+  view = view.again()
+  assert.ok(view.text.includes('Aprobadas'))
+  assert.ok(view.text.includes('Aprobadas ahora (1)'))
+  assert.ok(!view.labels.includes('Sí, aprobar esta versión'))
+  sdk.world.restByPath = null
+})
+
+test('skills that changed in the repo say the approved copy is still the one used, and can be reviewed again', () => {
+  const view = skillsPage({
+    ...SKILLS,
+    estado: 'por_revisar',
+    aprobadas: [{ nombre: 'despliegue', servido: 'janitor:tienda-1a2b3c4d--despliegue', descripcion: '' }]
+  })
+
+  assert.ok(view.text.includes('Por revisar'))
+  assert.match(view.all, /Se sigue usando la copia aprobada, intacta/)
+  assert.ok(view.text.includes('janitor:tienda-1a2b3c4d--despliegue'))
+  assert.ok(view.labels.includes('Revisar para aprobar'))
+  assert.ok(view.labels.includes('Retirar la aprobación'))
+})
+
+test('while an agent of the team would load the live repo, nothing can be approved and the page says why', () => {
+  const reason = '«inv» tiene encendida la carga de skills de los repositorios: pon «skills.project_discovery: false» en su config.yaml'
+  const view = skillsPage({ ...SKILLS, via_nativa: [reason] })
+
+  assert.match(view.all, /No se puede aprobar ni servir ninguna skill de este proyecto mientras/)
+  assert.ok(view.text.includes(`· ${reason}`))
+  assert.ok(!view.labels.includes('Revisar para aprobar'))
+  assert.equal(plugin.skillsReview({ ...SKILLS, bloqueo: 'demasiado' }).canApprove, false)
+  assert.equal(plugin.skillsReview({ ...SKILLS, skills: [SKILLS.skills[1]] }).canApprove, false)
+})
+
+test('withdrawing the approval takes two steps and says the copy goes to the trash', async () => {
+  sdk.world.rest = []
+  const withdrawn = { ...SKILLS, retiradas: true }
+  sdk.world.restByPath = { '/proyectos/tienda/skills/aprobacion': () => withdrawn }
+  let view = skillsPage({ ...SKILLS, estado: 'aprobadas', aprobadas: [{ nombre: 'despliegue', servido: 'janitor:x--despliegue', descripcion: '' }] })
+
+  await view.button('Retirar la aprobación').onClick()
+  assert.deepEqual(sdk.world.rest, [])
+  view = view.again()
+  await view.button('Sí, retirar (la copia va a la papelera de Janitor)').onClick()
+  await settle()
+  assert.deepEqual(sdk.world.rest, [{ pathname: '/proyectos/tienda/skills/aprobacion', method: 'DELETE' }])
+  assert.ok(!view.again().text.includes('Aprobadas ahora (1)'))
+  sdk.world.restByPath = null
+})
+
+test('a project that is not adopted, or whose card waits, reads no skills and offers nothing', () => {
+  for (const situacion of ['sin_adoptar', 'por_revisar']) {
+    sdk.world.rest = []
+    const view = skillsPage(SKILLS, { ...DETAIL, situacion })
+
+    assert.equal(sdk.world.queries[SKILLS_KEY].enabled, false, situacion)
+    assert.ok(view.text.includes(plugin.skillsNote(situacion)), situacion)
+    assert.ok(!view.labels.includes('Revisar para aprobar'), situacion)
+    assert.ok(!view.text.includes('despliegue'), situacion)
+    assert.deepEqual(sdk.world.rest, [])
+  }
+})
+
+test('an approval the engine refuses shows its reason, closes the review and reads the skills again', async () => {
+  sdk.world.invalidatedAll = []
+  sdk.world.restByPath = {
+    '/proyectos/tienda/skills/aprobar': () => {
+      throw new Error(`Error invoking remote method 'hermes:api': Error: 409: {"detail":"Las skills del repositorio cambiaron mientras las revisabas; vuelve a mirarlas"}`)
+    }
+  }
+  let view = skillsPage()
+
+  await view.button('Revisar para aprobar').onClick()
+  await view.again().button('Sí, aprobar esta versión').onClick()
+  await settle()
+  view = view.again()
+  assert.ok(view.text.includes('Las skills del repositorio cambiaron mientras las revisabas; vuelve a mirarlas'))
+  assert.ok(!view.labels.includes('Sí, aprobar esta versión'))
+  assert.ok(sdk.world.invalidatedAll.includes(SKILLS_KEY))
+  sdk.world.restByPath = null
+})
+
+test('a lost copy, or one touched outside Janitor, is said plainly: nothing of this project is served', () => {
+  const view = skillsPage({ ...SKILLS, estado: 'aprobadas', copia_perdida: true })
+
+  assert.match(view.all, /La copia aprobada ya no está en el disco: no se sirve ninguna skill de este proyecto/)
+  const touched = skillsPage({ ...SKILLS, estado: 'aprobadas', copia_alterada: true })
+
+  assert.match(touched.all, /La copia aprobada ya no coincide con lo que aprobaste: Janitor deja de anunciar y de servir en el chat/)
+  assert.match(touched.all, /detecta descuidos, no protege de quien escribe a propósito/)
+})
+
+test('nothing the skills section can show says Hermes or is left in English (paths apart)', async () => {
+  const hidden = { ...SKILLS, skills: [skillRow('despliegue', { oculta_por: '.otra/skills/despliegue', aprobable: false, servido: '' }), ...SKILLS.skills] }
+  const view = skillsPage(hidden)
+
+  await view.button('Revisar para aprobar').onClick()
+  const screens = [
+    view.again(),
+    skillsPage({ ...SKILLS, estado: 'por_revisar', aprobadas: [{ nombre: 'd', servido: 'janitor:x--d', descripcion: '' }] }),
+    skillsPage({ ...SKILLS, estado: 'sin_skills', skills: [], rechazos: [] }),
+    skillsPage(SKILLS, { ...DETAIL, situacion: 'por_revisar' })
+  ]
+
+  for (const screen of screens) {
+    const prose = screen.text.filter(t => !t.startsWith('.') && !t.includes('/')).join(' | ')
+
+    assert.doesNotMatch(prose, /hermes/i)
+    assert.doesNotMatch(prose, /\b(loading|retry|save|open|new|approve|approved|review|withdraw|files?|rejected|hidden|failed|not found|cancel)\b/i)
+    assert.doesNotMatch(screen.labels.join(' | '), /\b(approve|review|cancel|withdraw|reload)\b/i)
+  }
+
+  assert.match(plugin.skillRejection(hidden.skills[0]), /Oculta: \.otra\/skills\/despliegue tiene el mismo nombre y gana/)
+})
+
+// --- F8-17: «Crear agente para este proyecto» -------------------------------------
+
+const AGENT_PLAN = {
+  proyecto: 'tienda',
+  agente: 'obra',
+  rol: 'constructor web',
+  plantilla: 'constructor',
+  nombre_plantilla: 'Constructor',
+  descripcion_plantilla: 'Trabaja dentro de tus proyectos ya creados; código, pruebas y arreglos.',
+  skills: ['janitor-obreros', 'github', 'systematic-debugging', 'test-driven-development'],
+  modelo: { modelo: 'MiniMax-M3', proveedor: 'minimax', origen: 'principal', proveedor_no_copiado: '' },
+  memoria: 'vacia',
+  credenciales: false,
+  equipo: [{ agente: 'default', rol: 'principal' }, { agente: 'obra', rol: 'constructor web' }],
+  vista: 'v-agente',
+  creado: false
+}
+const AGENT_PATH = '/proyectos/tienda/agente'
+const agentInput = (view, label) => view.inputs.find(i => i['aria-label'] === label)
+
+/** Opens the form and types a name and a role, the way the user does. */
+function agentForm(detail = ADOPTED, name = 'obra', role = 'constructor web') {
+  let view = page(detail)
+
+  view.button('Crear agente para este proyecto').onClick()
+  view = view.again()
+  agentInput(view, 'Nombre del agente nuevo').onChange({ target: { value: name } })
+  agentInput(view, 'Papel del agente nuevo en este proyecto').onChange({ target: { value: role } })
+
+  return view.again()
+}
+
+test('the new agent form checks the name and role like the engine before asking it', () => {
+  assert.equal(plugin.projectAgentInputError('obra', 'constructor', ['default']), '')
+  assert.match(plugin.projectAgentInputError('Obra', 'x'), /Nombre no válido/)
+  assert.match(plugin.projectAgentInputError('default', 'x'), /Nombre no válido/)
+  assert.match(plugin.projectAgentInputError('inv', 'x', ['default', 'inv']), /Ya hay un agente llamado «inv» y no se toca.*«Equipo»/)
+  assert.equal(plugin.projectAgentInputError('obra', '   '), 'Escribe el rol del agente en este proyecto.')
+  assert.match(plugin.projectAgentInputError('obra', 'x'.repeat(61)), /demasiado largo/)
+  assert.equal(plugin.projectAgentInputError('obra', '🔧'.repeat(60)), '')
+})
+
+test('before creating, the plan says template, skills, empty memory, role, team and that no key is copied', () => {
+  const lines = plugin.projectAgentPlanLines(AGENT_PLAN)
+  const all = lines.join('\n')
+
+  assert.match(all, /«obra» desde la plantilla Constructor/)
+  assert.match(all, /Skills del catálogo que tendrá: Obreros, GitHub, Depuración sistemática, Desarrollo guiado por pruebas\. Crearlo no activa ni quita nada en los demás agentes\./)
+  assert.match(all, /memoria vacía: no hereda recuerdos, datos tuyos ni sesiones/)
+  assert.match(all, /rol «constructor web» y recibe la ficha con ese rol\. El equipo queda: Janitor \(principal\) — principal; obra — constructor web\./)
+  assert.match(all, /Del principal copia solo el nombre del modelo «MiniMax-M3» y el del proveedor «minimax»\. Ninguna clave, cabecera ni dirección/)
+  const custom = plugin.projectAgentPlanLines({ ...AGENT_PLAN, modelo: { modelo: 'MiniMax-M3', proveedor: 'minimax', origen: 'personalizado', proveedor_no_copiado: 'gw' } }).join('\n')
+  assert.match(custom, /proveedor personalizado \(«gw»\) y su definición no se copia: este agente arranca con el modelo que Janitor trae preconfigurado, «MiniMax-M3» de «minimax», sin clave/)
+  const none = plugin.projectAgentPlanLines({ ...AGENT_PLAN, modelo: { modelo: 'MiniMax-M3', proveedor: 'minimax', origen: 'sin_modelo', proveedor_no_copiado: '' } }).join('\n')
+  assert.match(none, /El principal no tiene un modelo que se pueda copiar: este agente arranca con el que Janitor trae preconfigurado, «MiniMax-M3» de «minimax»/)
+  assert.doesNotMatch(custom + none, /Del principal copia/)
+  for (const line of [...lines, ...custom.split('\n'), ...none.split('\n'), plugin.projectAgentCreatedText(AGENT_PLAN)]) {
+    assert.doesNotMatch(line, /hermes|undefined|\b(agent|skills? will|memory|team|key)\b/i)
+  }
+})
+
+test('only an adopted project whose card is accepted offers to create an agent for it', () => {
+  assert.ok(page(ADOPTED).labels.includes('Crear agente para este proyecto'))
+  for (const situacion of ['sin_adoptar', 'por_revisar']) {
+    assert.ok(!page({ ...DETAIL, situacion, equipo: TEAM }).labels.includes('Crear agente para este proyecto'), situacion)
+  }
+})
+
+test('the agent is created only after its plan was shown, joins the team and is offered for a new session', async () => {
+  sdk.world.rest = []
+  sdk.world.invalidatedAll = []
+  const after = { ...ADOPTED, equipo: AGENT_PLAN.equipo }
+  sdk.world.restByPath = {
+    [AGENT_PATH]: options => (options.body.confirmar ? { ...AGENT_PLAN, creado: true, detalle: after } : AGENT_PLAN)
+  }
+  let view = agentForm()
+
+  assert.ok(!view.labels.includes('Crear el agente'), 'nothing to confirm before the plan is shown')
+  await view.button('Ver qué se va a crear').onClick()
+  await settle()
+  view = view.again()
+  assert.match(view.all, /Esto es lo que se va a hacer:/)
+  assert.match(view.all, /Nace con la memoria vacía/)
+
+  await view.button('Crear el agente').onClick()
+  await settle()
+  view = view.again()
+
+  assert.deepEqual(sdk.world.rest.map(r => [r.pathname, r.method, r.body]), [
+    [AGENT_PATH, 'POST', { nombre: 'obra', rol: 'constructor web' }],
+    [AGENT_PATH, 'POST', { nombre: 'obra', rol: 'constructor web', vista: 'v-agente', confirmar: true }]
+  ])
+  assert.match(view.all, /Listo: «obra» existe y está en el equipo con el rol «constructor web»/)
+  assert.ok(sdk.world.invalidatedAll.includes('plugin:janitor/agentes'), 'the list of agents is read again')
+  // The page now has the new team: «Nueva sesión con…» offers the new agent with its role.
+  assert.deepEqual(select(view).p.children.map(o => o.p.children), ['Janitor (principal) — principal', 'obra — constructor web'])
+  assert.ok(view.labels.includes('Crear agente para este proyecto'), 'the form closed')
+  sdk.world.restByPath = null
+})
+
+test('changing the name or the role after the plan hides it, so what is created is what was shown', async () => {
+  sdk.world.restByPath = { [AGENT_PATH]: AGENT_PLAN }
+  let view = agentForm()
+
+  await view.button('Ver qué se va a crear').onClick()
+  await settle()
+  view = view.again()
+  assert.ok(view.labels.includes('Crear el agente'))
+  agentInput(view, 'Papel del agente nuevo en este proyecto').onChange({ target: { value: 'otro' } })
+  view = view.again()
+  assert.ok(!view.labels.includes('Crear el agente'))
+  assert.doesNotMatch(view.all, /Esto es lo que se va a hacer/)
+  sdk.world.restByPath = null
+})
+
+test('a bad name is refused on the page, and the engine is not asked', async () => {
+  sdk.world.rest = []
+  const view = agentForm(ADOPTED, 'inv')
+
+  await view.button('Ver qué se va a crear').onClick()
+  assert.deepEqual(sdk.world.rest, [])
+  assert.match(view.again().all, /Ya hay un agente llamado «inv» y no se toca/)
+})
+
+test('a creation that stopped half-way shows the engine reason and reads agents and project again', async () => {
+  const reason = 'El agente «obra» se creó, pero no entró en el equipo: Adopta el proyecto antes de crearle un agente. Sigue en la pantalla Agentes'
+  sdk.world.restByPath = {
+    [AGENT_PATH]: options => {
+      if (!options.body.confirmar) {
+        return AGENT_PLAN
+      }
+      throw new Error(`Error invoking remote method 'hermes:api': Error: 409: {"detail":"${reason}"}`)
+    }
+  }
+  sdk.world.invalidatedAll = []
+  let view = agentForm()
+
+  await view.button('Ver qué se va a crear').onClick()
+  await settle()
+  view = view.again()
+  await view.button('Crear el agente').onClick()
+  await settle()
+  view = view.again()
+
+  assert.ok(view.text.includes(reason))
+  assert.ok(!view.labels.includes('Crear el agente'), 'the plan is gone: it has to be asked again')
+  assert.ok(sdk.world.invalidatedAll.includes('plugin:janitor/agentes'))
+  assert.ok(sdk.world.invalidatedAll.includes('plugin:janitor/proyecto/tienda'))
+  sdk.world.restByPath = null
+})
+
+test('while the agent is being created its buttons wait, so a double click creates one', async () => {
+  let answer
+  const pending = new Promise(resolve => { answer = resolve })
+  sdk.world.restByPath = { [AGENT_PATH]: options => (options.body.confirmar ? pending : AGENT_PLAN) }
+  let view = agentForm()
+
+  await view.button('Ver qué se va a crear').onClick()
+  await settle()
+  view = view.again()
+  sdk.world.rest = []
+  const clickOnScreen = () => {
+    const button = view.again().button('Crear el agente')
+    return button && !button.disabled ? button.onClick() : undefined
+  }
+  const first = clickOnScreen()
+  const second = clickOnScreen()
+
+  const during = view.again()
+  assert.match(during.all, /Creando el agente…/)
+  assert.deepEqual(during.buttons.filter(b => ['Crear el agente', 'Cancelar'].includes(b.children)).map(b => b.disabled), [true, true])
+  assert.ok(agentInput(during, 'Nombre del agente nuevo').disabled)
+
+  answer({ ...AGENT_PLAN, creado: true, detalle: { ...ADOPTED, equipo: AGENT_PLAN.equipo } })
+  await first
+  await second
+  await settle()
+  assert.equal(sdk.world.rest.filter(r => r.body?.confirmar).length, 1)
+  sdk.world.restByPath = null
+})
+
+test('nothing the new agent form can show says Hermes or is left in English', async () => {
+  sdk.world.restByPath = { [AGENT_PATH]: AGENT_PLAN }
+  let view = agentForm()
+
+  await view.button('Ver qué se va a crear').onClick()
+  await settle()
+  view = view.again()
+  assert.doesNotMatch(view.all, /hermes/i)
+  assert.doesNotMatch(view.labels.join(' | '), /\b(create|cancel|agent|preview|new)\b/i)
+  sdk.world.restByPath = null
+})
+
+test('the new agent button waits until the list of agents is read', () => {
+  for (const agents of [{ isPending: true }, { isError: true, error: new Error('x') }]) {
+    const view = page(ADOPTED)
+
+    sdk.world.cache['plugin:janitor/agentes'] = agents
+    assert.equal(view.again().button('Crear agente para este proyecto').disabled, true)
+  }
+  assert.equal(page(ADOPTED).button('Crear agente para este proyecto').disabled, false)
 })

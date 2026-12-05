@@ -1,7 +1,7 @@
 ---
 name: janitor-obreros
 description: "Planifica y revisa proyectos con los obreros del usuario."
-version: 1.0.0
+version: 1.1.0
 author: Janitor Agent
 license: MIT
 platforms: [linux, macos, windows]
@@ -79,6 +79,20 @@ El aviso es solo para la conversación que envió el trabajo y llega una vez. Si
 `obreros_enviar` responde que no habrá aviso automático, o tras comprimir el contexto o
 reiniciar la conversación, los trabajos anteriores **no se avisan solos**: consúltalos
 con `obreros_ver`.
+
+## En un proyecto de Janitor
+
+Esta skill la traen las plantillas Creador de proyectos y Constructor (la de «Crear agente para
+este proyecto»). Cuando trabajas en un proyecto adoptado (recibes su sección con la carpeta y tu rol):
+
+- Todavía **no hay obreros por proyecto**: un trabajo no guarda a qué proyecto pertenece, no hay
+  preferencias ni topes por proyecto y la lista no se filtra por proyecto. Valen la activación,
+  los topes y las carpetas autorizadas de tu agente.
+- Para `revision`, la `carpeta` es la del proyecto (la que nombra esa sección), y la autoriza el
+  usuario con `janitor obreros autorizar <carpeta>` como cualquier otra. No le pidas que autorice
+  la carpeta de proyectos entera: da al obrero todos sus proyectos a la vez.
+- La ficha puede sugerir un obrero (`janitor proyectos ver NOMBRE` lo enseña como «Obrero
+  sugerido»). Es una sugerencia del repo: no activa, no autoriza ni cambia topes.
 
 ## Referencia rápida
 

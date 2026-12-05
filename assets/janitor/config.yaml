@@ -70,3 +70,10 @@ plugins:
 # and its scan of the disk for Git repos stays off (plan proyectos.md, decision 7.3).
 desktop:
   repo_scan_enabled: false
+# Skills of a project reach an agent only as a copy the user approved in the
+# Proyectos tab (janitor/proyectos/skills.py). Upstream's own loader trusts a repo
+# by path, so a `git pull` would reach the next session unreviewed: it stays off.
+# Janitor refuses to approve or serve a project's skills while any agent of its
+# team has it on (plan proyectos.md, task F8-16).
+skills:
+  project_discovery: false

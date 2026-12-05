@@ -1,0 +1,13 @@
+# Plantilla de agente especialista (directiva #19). `janitor plantillas crear constructor`
+# crea un perfil con esta configuración, las skills del catálogo marcadas con
+# `constructor` y SOUL.md = persona principal + la sección del rol (SOUL.md de aquí).
+# Es la plantilla de «Crear agente para este proyecto» (F8-17): un especialista por
+# oficio que entra en el equipo de uno o varios proyectos, no uno por carpeta.
+name: constructor
+display_name: Constructor
+description: Trabaja dentro de tus proyectos ya creados; código, pruebas y arreglos.
+inherit_soul: true
+config:
+  display: {personality: janitor, skin: sentry-janitor, language: es}
+  plugins: {enabled: [janitor]}
+skills_from_catalog: true

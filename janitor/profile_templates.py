@@ -22,7 +22,9 @@ from __future__ import annotations
 
 import contextlib
 import os
+import re
 import shutil
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, Iterator, List, Optional
@@ -37,6 +39,18 @@ _SOUL_SEPARATOR = "\n\n---\n\n"
 # Providers whose key variable is not in ``hermes_cli.auth.PROVIDER_REGISTRY``
 # (upstream hardcodes the same names in ``hermes_cli.main``'s provider check).
 _UNREGISTERED_PROVIDER_KEYS = {"openrouter": ("OPENROUTER_API_KEY",)}
+# What a model id or provider name may look like to be copied without credentials (F8-17):
+# a plain name, never a URL or something with spaces.
+_PLAIN_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,199}")
+# Where the model of an agent created without credentials comes from (``model_for_new_agent``).
+_USERINFO = re.compile(r"[^/@]*:[^/@]*@")
+# A seed directory older than this is left over from a killed creation (the child's
+# timeout is 120 s): the next creation removes it.
+SEED_PREFIX = ".janitor-semilla-"
+SEED_MAX_AGE = 3600.0
+MODEL_FROM_MAIN = "principal"
+MODEL_CUSTOM_PROVIDER = "personalizado"
+MODEL_PRESET = "sin_modelo"
 
 
 class TemplateError(ValueError):
@@ -179,12 +193,126 @@ def _copy_provider_env(root_env: Path, profile_env: Path, keys: List[str]) -> Li
     return copied
 
 
-def create_from_template(template: str, name: Optional[str] = None, home_root: Optional[Path] = None) -> Created:
+def _plain(value) -> bool:
+    """A plain name: the allowed characters, no ``://`` and nothing shaped like ``user:password@``.
+
+    ``anthropic/claude-x``, ``org/model:tag`` and ``model@version`` pass; ``user:pass@host/m``
+    does not (a ``:`` before an ``@`` with no ``/`` in between is a URL's credentials).
+    """
+    return (isinstance(value, str) and bool(_PLAIN_NAME.fullmatch(value)) and "://" not in value
+            and not _USERINFO.match(value))
+
+
+def _known_provider(config: dict, provider: str) -> bool:
+    """A built-in provider (its definition ships with the engine), not one the user defined."""
+    if provider in (config.get("providers") or {}) or any(
+        isinstance(c, dict) and c.get("name") == provider for c in config.get("custom_providers") or ()
+    ):
+        return False
+    from hermes_cli.auth import PROVIDER_REGISTRY
+    from hermes_cli.providers import get_provider, normalize_provider
+
+    canonical = normalize_provider(provider)
+    if canonical.startswith("custom"):
+        return False
+    return canonical in PROVIDER_REGISTRY or get_provider(canonical, allow_network=False) is not None
+
+
+def read_root_config(root: Path) -> dict:
+    try:
+        data = yaml.safe_load((root / "config.yaml").read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, yaml.YAMLError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def model_for_new_agent(main_config: dict) -> tuple:
+    """``(model block, origin, provider not copied)`` of an agent created without credentials.
+
+    A whitelist, never a filtered copy: from the main agent only the model id
+    (``model.default``) and the provider name (``model.provider``), both plain names, and
+    only when the provider is a built-in one. Nothing else of the main config is read: no
+    key, header, base URL or provider definition. A custom provider (``providers:``,
+    ``custom_providers``, ``custom…``, or one the engine does not know) is not copied: the
+    agent starts, like when the main agent has no usable model, with Janitor's preset
+    model block (``assets/janitor/config.yaml``). The only thing added to a copied pair is
+    that preset's public ``base_url`` when the provider is the preset's own: it is what any
+    new Janitor home gets, not something of the main agent.
+    """
+    from janitor.seed import base_config
+
+    preset = dict(base_config().get("model") or {})
+    model = main_config.get("model")
+    ident = model.get("default") if isinstance(model, dict) else None
+    provider = model.get("provider") if isinstance(model, dict) else None
+    if not (_plain(ident) and _plain(provider)):
+        return preset, MODEL_PRESET, ""
+    if not _known_provider(main_config, provider):
+        return preset, MODEL_CUSTOM_PROVIDER, provider
+    from hermes_cli.providers import normalize_provider
+
+    provider = normalize_provider(provider)  # «MiniMax» is «minimax»: the name written is the engine's own
+    block = {"default": ident, "provider": provider}
+    if provider == preset.get("provider") and preset.get("base_url"):
+        block["base_url"] = preset["base_url"]
+    return block, MODEL_FROM_MAIN, ""
+
+
+def _remove_stale_seeds(profiles: Path) -> None:
+    """Remove seed directories a killed creation left behind (they only hold the whitelist).
+
+    Only real directories (not links) named with the exact prefix and untouched for
+    ``SEED_MAX_AGE``: a creation running right now is never touched.
+    """
+    import time
+
+    limit = time.time() - SEED_MAX_AGE
+    for entry in profiles.iterdir():
+        if not entry.name.startswith(SEED_PREFIX) or entry.is_symlink() or not entry.is_dir():
+            continue
+        with contextlib.suppress(OSError):
+            if entry.lstat().st_mtime < limit:
+                shutil.rmtree(entry)
+
+
+@contextlib.contextmanager
+def _clean_source(root: Path, model: dict) -> Iterator[None]:
+    """Run upstream's ``create_profile`` with ``model`` as the only thing it can seed.
+
+    ``create_profile`` copies the model block of ``HERMES_HOME/config.yaml`` into the new
+    profile (and the engine keeps a backup of that write). Pointed at the main agent it
+    would carry its inline keys, headers and URLs. Here ``HERMES_HOME`` is a throwaway
+    hidden directory ``<root>/profiles/.janitor-semilla-*`` whose ``config.yaml`` holds only
+    the whitelisted block: upstream resolves ``<root>/profiles/<name>`` to the root, so the
+    profile is still created under ``root``; the hidden name is never listed as a profile.
+    """
+    from hermes_constants import get_default_hermes_root
+
+    profiles = root / "profiles"
+    profiles.mkdir(parents=True, exist_ok=True)
+    _remove_stale_seeds(profiles)
+    source = Path(tempfile.mkdtemp(prefix=SEED_PREFIX, dir=profiles))
+    try:
+        (source / "config.yaml").write_text(yaml.safe_dump({"model": model}, sort_keys=False), encoding="utf-8")
+        with _serving(source):
+            if Path(get_default_hermes_root()).resolve() != root.resolve():
+                raise TemplateError("no se puede crear el agente sin credenciales en esta instalación")
+            yield
+    finally:
+        shutil.rmtree(source, ignore_errors=True)
+
+
+def create_from_template(template: str, name: Optional[str] = None, home_root: Optional[Path] = None,
+                         copy_credentials: bool = True) -> Created:
     """Create profile ``name`` (default: the template name) under ``home_root`` from ``template``.
 
     ``home_root`` defaults to the root of the running home. Refuses an existing
     profile (upstream raises ``FileExistsError``); a failure after the profile
     directory was published leaves it in place for inspection.
+
+    ``copy_credentials=False`` (the agent created from a project, F8-17): nothing of the
+    main agent's configuration or secrets is ever written into the new profile but the
+    whitelist of :func:`model_for_new_agent`; ``.env`` keeps upstream's empty template.
     """
     from hermes_constants import get_default_hermes_root
 
@@ -193,30 +321,35 @@ def create_from_template(template: str, name: Optional[str] = None, home_root: O
     tmpl = get_template(template)
     root = Path(home_root or get_default_hermes_root()).expanduser()
     profile_name = name or tmpl.name
+    model = None if copy_credentials else model_for_new_agent(read_root_config(root))[0]
 
-    with _serving(root):
-        from hermes_cli.profiles import create_profile, seed_profile_skills
+    from hermes_cli.profiles import create_profile, seed_profile_skills
 
+    with _serving(root) if copy_credentials else _clean_source(root, model):
         try:
             profile = create_profile(profile_name, no_skills=True, description=tmpl.description)
         except FileExistsError as exc:
             raise TemplateError(f"el perfil {profile_name!r} ya existe; no se sobrescribe") from exc
         except ValueError as exc:
             raise TemplateError(str(exc)) from exc
+    with _serving(root):
         seed_profile_skills(profile, quiet=True)
 
-    config = provision_profile(profile, root, tmpl.name, compose_soul(tmpl), tmpl.config)
-    env_keys = _copy_provider_env(root / ".env", profile / ".env", provider_env_keys(config))
+    config = provision_profile(profile, root, tmpl.name, compose_soul(tmpl), tmpl.config, model=model)
+    env_keys = (_copy_provider_env(root / ".env", profile / ".env", provider_env_keys(config))
+                if copy_credentials else [])
     return Created(profile_name, profile, tmpl.name, list(config["janitor"][cat.SKILLS_KEY]), env_keys)
 
 
-def provision_profile(profile: Path, root: Path, template: str, soul: str, overrides: Optional[dict] = None) -> dict:
+def provision_profile(profile: Path, root: Path, template: str, soul: str, overrides: Optional[dict] = None,
+                      model: Optional[dict] = None) -> dict:
     """Make the profile ``create_profile(no_skills=True)`` just published a Janitor agent.
 
     Config = Janitor's base config < what ``create_profile`` wrote (the model
     block of the main agent) < ``overrides``, provisioned from catalog
     ``template``; ``SOUL.md`` = ``soul``; the ``sentry-janitor`` skin of the
-    root (or the shipped one). Returns the config written. Only for a profile
+    root (or the shipped one); ``model``, when given, is the whole model block.
+    Returns the config written. Only for a profile
     that was just created: it replaces those files.
     """
     from janitor import catalog as cat
@@ -225,6 +358,8 @@ def provision_profile(profile: Path, root: Path, template: str, soul: str, overr
     config_path = profile / CONFIG_FILE
     seeded = yaml.safe_load(config_path.read_text(encoding="utf-8")) if config_path.is_file() else {}
     config = _merge(_merge(base_config(), seeded or {}), overrides or {})
+    if model is not None:
+        config["model"] = dict(model)  # replaced, not merged: no preset field under another provider
     config = with_template(config, template, profile)
     config_path.write_text(_CONFIG_HEADER + cat.dump_config(config), encoding="utf-8")
     cat.apply(profile)

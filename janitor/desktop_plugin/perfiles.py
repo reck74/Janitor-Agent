@@ -49,6 +49,8 @@ ERR_TEMPLATE = "plantilla_desconocida"
 ERR_FAILED = "fallo"
 ERR_TIMEOUT = "tiempo_agotado"
 
+NO_CREDENTIALS_FLAG = "--sin-credenciales"
+
 _write_locks: dict = {}
 _write_locks_guard = threading.Lock()
 _create_lock = threading.Lock()
@@ -291,18 +293,57 @@ def _child_env(root: Path) -> dict:
     return env
 
 
-def create_agent(template, name) -> dict:
-    """Create specialist ``name`` from ``template``. Expected failures: ``{"ok": False, "error": code}``."""
+def new_agent_plan(template: str) -> dict:
+    """What creating a specialist from ``template`` without credentials gives it, to show first.
+
+    The model block is computed by the same function the creation uses
+    (:func:`janitor.profile_templates.model_for_new_agent`), so what is shown is what lands
+    on disk. ``huella_plantilla`` covers the template's files: a template changed between
+    the plan and the confirmation changes the plan's ``vista``.
+    """
+    import hashlib
+
+    from janitor import profile_templates as pt
+
+    tmpl = pt.get_template(template)
+    block, origin, custom = pt.model_for_new_agent(pt.read_root_config(janitor_root()))
+    digest = hashlib.sha256()
+    for name in ("template.yaml", "SOUL.md"):
+        digest.update((pt.TEMPLATES_ROOT / tmpl.name / name).read_bytes())
+    return {
+        "plantilla": tmpl.name,
+        "nombre_plantilla": tmpl.display_name,
+        "descripcion_plantilla": tmpl.description,
+        "skills": cat.skills_for_template(tmpl.name),
+        "modelo": {
+            "modelo": str(block.get("default") or ""),
+            "proveedor": str(block.get("provider") or ""),
+            "origen": origin,
+            "proveedor_no_copiado": custom,
+        },
+        "huella_plantilla": digest.hexdigest(),
+    }
+
+
+def create_agent(template, name, copy_credentials: bool = True) -> dict:
+    """Create specialist ``name`` from ``template``. Expected failures: ``{"ok": False, "error": code}``.
+
+    ``copy_credentials=False``: the provider's key is not copied from the main agent
+    (:func:`janitor.profile_templates.create_from_template`).
+    """
     if not isinstance(template, str) or template not in _template_names():
         return {"ok": False, "error": ERR_TEMPLATE}
     problem = validate_new_name(name)
     if problem:
         return {"ok": False, "error": problem}
     root = janitor_root()
+    argv = [sys.executable, "-m", "janitor.desktop_plugin.crear_agente", template, name]
+    if not copy_credentials:
+        argv.append(NO_CREDENTIALS_FLAG)
     with _create_lock:
         try:
             proc = subprocess.run(
-                [sys.executable, "-m", "janitor.desktop_plugin.crear_agente", template, name],
+                argv,
                 capture_output=True, text=True, encoding="utf-8", errors="replace",
                 timeout=CREATE_TIMEOUT, env=_child_env(root),
                 cwd=str(root), stdin=subprocess.DEVNULL,
@@ -337,7 +378,7 @@ def _last_json_line(text: str):
     return None
 
 
-def run_create(template: str, name: str, out=print) -> int:
+def run_create(template: str, name: str, out=print, copy_credentials: bool = True) -> int:
     """Child side of :func:`create_agent` (``python -m janitor.desktop_plugin.crear_agente``)."""
     from janitor import profile_templates as pt
 
@@ -345,7 +386,8 @@ def run_create(template: str, name: str, out=print) -> int:
         out(json.dumps(payload, ensure_ascii=False))
 
     try:
-        created = pt.create_from_template(template, name=name, home_root=janitor_root())
+        created = pt.create_from_template(template, name=name, home_root=janitor_root(),
+                                          copy_credentials=copy_credentials)
     except pt.TemplateError as exc:
         error = ERR_EXISTS if isinstance(exc.__cause__, FileExistsError) else ERR_FAILED
         emit({"ok": False, "error": error})
@@ -361,7 +403,7 @@ def run_create(template: str, name: str, out=print) -> int:
 
 
 def _main(argv: Sequence[str]) -> int:
-    if len(argv) != 2:
+    if len(argv) not in (2, 3) or (len(argv) == 3 and argv[2] != NO_CREDENTIALS_FLAG):
         print(json.dumps({"ok": False, "error": ERR_FAILED}))
         return 2
-    return run_create(argv[0], argv[1])
+    return run_create(argv[0], argv[1], copy_credentials=len(argv) == 2)

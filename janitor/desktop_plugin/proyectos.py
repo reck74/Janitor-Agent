@@ -13,13 +13,14 @@ from __future__ import annotations
 
 import dataclasses
 import hashlib
+import json
 import os
 import stat
 from pathlib import Path
 
 import yaml
 
-from janitor.proyectos import adopcion, carpeta, equipo, estado, ficha, git, reflejo, sesiones, tareas
+from janitor.proyectos import adopcion, carpeta, equipo, estado, ficha, git, reflejo, sesiones, skills, tareas
 
 _CAMPOS_FICHA = tuple(f.name for f in dataclasses.fields(ficha.Ficha))
 
@@ -49,6 +50,10 @@ _CODIGOS = (
     (tareas.SinTareas, 409),
     (tareas.TareaDesconocida, 404),
     (tareas.TareaInvalida, 400),
+    (skills.SkillsCambiadas, 409),
+    (skills.SinAdoptar, 409),
+    (skills.ViaNativaAbierta, 409),
+    (skills.NoSePuedenAprobar, 400),
 )
 
 
@@ -193,6 +198,59 @@ def cambiar_tarea(nombre: str, tarea: str, cambios) -> dict:
     return _tareas(tareas.cambiar(nombre, tarea, cambios))
 
 
+def _skills(examen: skills.Examen) -> dict:
+    """Lo que la app enseña de las skills del repositorio y de la copia aprobada. Sin huellas de archivo."""
+    return {
+        "proyecto": examen.proyecto,
+        "estado": examen.situacion,
+        "huella": examen.huella,
+        "skills": [
+            {
+                "nombre": s.nombre,
+                "origen": s.origen,
+                "ruta": s.ruta,
+                "descripcion": s.descripcion,
+                "servido": f"{skills.ESPACIO}:{skills.servido(examen.id, s.nombre)}" if s.aprobable else "",
+                "aprobable": s.aprobable,
+                "oculta_por": s.oculta_por,
+                "rechazos": list(s.rechazos),
+                "archivos": [{"ruta": a.ruta, "tamano": a.tamano, "ejecutable": a.ejecutable} for a in s.archivos],
+            }
+            for s in examen.skills
+        ],
+        "rechazos": [dataclasses.asdict(r) for r in examen.rechazos],
+        "bloqueo": examen.bloqueo,
+        "via_nativa": list(examen.via_nativa),
+        "aprobadas": [
+            {"nombre": s.nombre, "servido": f"{skills.ESPACIO}:{s.servido}", "descripcion": s.descripcion}
+            for s in examen.aprobadas
+        ],
+        "aprobadas_el": examen.aprobadas_el,
+        "copia_perdida": examen.copia_perdida,
+        "copia_alterada": examen.copia_alterada,
+    }
+
+
+_CLAVES_APROBAR = ("huella",)
+
+
+def skills_de(nombre: str) -> dict:
+    """Las skills del repositorio del proyecto y lo aprobado. Leer no copia ni registra nada."""
+    return _skills(skills.examinar(nombre))
+
+
+def aprobar_skills(nombre: str, cuerpo: dict) -> dict:
+    """Solo la persona, desde la app: el agente no tiene orden ni herramienta para esto."""
+    if set(cuerpo) - set(_CLAVES_APROBAR):
+        raise ErrorDeProyectos(400, "Aprobar las skills solo admite: " + ", ".join(_CLAVES_APROBAR))
+    return _skills(skills.aprobar(nombre, cuerpo.get("huella")))
+
+
+def retirar_skills(nombre: str) -> dict:
+    retiradas = skills.retirar_aprobacion(nombre)
+    return {**_skills(skills.examinar(nombre)), "retiradas": retiradas}
+
+
 def retirar(nombre: str) -> dict:
     return {"retirado": adopcion.retirar(nombre)}
 
@@ -272,3 +330,111 @@ def guardar_ficha(nombre: str, datos, huella_edicion, vista, confirmar) -> dict:
             except adopcion.FichaCambiada:
                 aviso = "La ficha se guardó, pero algo la cambió justo después; revisa el proyecto y acéptalo de nuevo."
     return {**resultado, "guardada": True, "aviso": aviso, "proyecto": detalle(nombre)}
+
+
+# ── «Crear agente para este proyecto» (F8-17) ────────────────────────────────
+
+PLANTILLA_DE_PROYECTO = "constructor"
+_CLAVES_AGENTE = ("nombre", "rol", "vista", "confirmar")
+_NOMBRE_DE_AGENTE_INVALIDO = (
+    "Nombre de agente no válido: minúsculas, números, «-» o «_», empezando por letra o número, hasta 64 "
+    "caracteres. Algunos nombres de sistema, como «default», «root» o «test», están reservados."
+)
+
+
+def _equipo_con_el_nuevo(nombre: str, agente: str, rol) -> tuple[equipo.Miembro, ...]:
+    """El equipo que quedaría; lanza si el proyecto no está adoptado y vigente o si no cabe."""
+    examen = adopcion.examinar(nombre)
+    if examen.situacion == adopcion.POR_REVISAR:
+        raise ErrorDeProyectos(409, "La ficha de este proyecto cambió y está por revisar: acéptala de nuevo antes "
+                                    "de crearle un agente")
+    entrada = estado.leer().proyectos.get(examen.ruta)
+    if examen.situacion != adopcion.ADOPTADO or not isinstance(entrada, dict):
+        raise equipo.ProyectoSinAdoptar("Adopta el proyecto antes de crearle un agente")
+    return equipo.con_uno_mas(entrada, agente, rol)
+
+
+def _plan_de_agente(nombre: str, agente, rol) -> dict:
+    """Lo que se va a hacer, tal como se enseña antes de hacerlo, con su ``vista``."""
+    from janitor.desktop_plugin import perfiles
+
+    problema = perfiles.validate_new_name(agente)
+    if problema == perfiles.ERR_EXISTS:
+        raise ErrorDeProyectos(409, f"Ya hay un agente llamado «{agente}» y no se toca. Si quieres que trabaje en "
+                                    "este proyecto, añádelo al equipo en «Equipo».")
+    if problema:
+        raise ErrorDeProyectos(400, _NOMBRE_DE_AGENTE_INVALIDO)
+    miembros = _equipo_con_el_nuevo(nombre, agente, rol)
+    plan = {
+        "proyecto": nombre,
+        "agente": agente,
+        "rol": miembros[-1].rol,
+        **perfiles.new_agent_plan(PLANTILLA_DE_PROYECTO),
+        "memoria": "vacia",
+        "credenciales": False,
+        "equipo": [dataclasses.asdict(m) for m in miembros],
+    }
+    plan["vista"] = hashlib.sha256(json.dumps(plan, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
+    return plan
+
+
+_FALLOS_AL_CREAR = {
+    "existe": (409, "Ya hay un agente con ese nombre y no se toca: elige otro o añade el existente en «Equipo»."),
+    "nombre_invalido": (400, _NOMBRE_DE_AGENTE_INVALIDO),
+    "tiempo_agotado": (504, "Crear el agente tardó demasiado. El equipo no se ha tocado; mira en la pantalla "
+                            "Agentes si llegó a crearse antes de reintentar."),
+}
+_FALLO_AL_CREAR = (500, "No se pudo crear el agente y el equipo no se ha tocado. Si quedó algo a medias, lo verás "
+                        "en la pantalla Agentes: Janitor no borra nada.")
+
+
+def agente_para_proyecto(nombre: str, cuerpo: dict) -> dict:
+    """Crea un especialista de la plantilla ``constructor`` y lo mete en el equipo del proyecto.
+
+    Sin ``confirmar`` solo devuelve el plan (plantilla, skills, memoria vacía, rol, equipo
+    resultante, modelo que copia del principal) y su ``vista``; confirmar exige esa misma
+    ``vista``: se crea lo que se enseñó. Del principal solo se copian, por lista blanca, el
+    nombre del modelo y el de un proveedor de los que trae el motor
+    (:func:`janitor.profile_templates.model_for_new_agent`); ninguna clave, cabecera ni URL.
+
+    Orden y fallos a medias: todo se comprueba antes de crear (proyecto adoptado y sin
+    ficha por revisar, nombre libre, rol y equipo válidos). Si crear el perfil falla, el
+    equipo no se toca. Si el perfil se creó pero no se puede añadir al equipo (el proyecto
+    dejó de estar adoptado mientras tanto), el perfil se queda (directiva #19: nada se
+    borra sin que el usuario lo decida) y el error lo dice: el agente está en Agentes y se
+    puede añadir al equipo más tarde.
+    """
+    from janitor.desktop_plugin import perfiles
+
+    if set(cuerpo) - set(_CLAVES_AGENTE):
+        raise ErrorDeProyectos(400, "Crear un agente solo admite: " + ", ".join(_CLAVES_AGENTE))
+    agente, rol = cuerpo.get("nombre"), cuerpo.get("rol")
+    plan = _plan_de_agente(nombre, agente, rol)
+    if cuerpo.get("confirmar") is not True:
+        return {**plan, "creado": False}
+    if cuerpo.get("vista") != plan["vista"]:
+        raise ErrorDeProyectos(409, "Lo que se iba a crear ya no es lo que se enseñó; vuelve a revisarlo")
+
+    creado = perfiles.create_agent(PLANTILLA_DE_PROYECTO, agente, copy_credentials=False)
+    if not creado["ok"]:
+        codigo, mensaje = _FALLOS_AL_CREAR.get(creado.get("error"), _FALLO_AL_CREAR)
+        if creado.get("error") != perfiles.ERR_EXISTS and (perfiles.janitor_root() / "profiles" / agente).exists():
+            # El hijo se cortó después de publicar la carpeta: no se borra (directiva #19).
+            mensaje = (f"La creación se cortó y quedó a medias un agente «{agente}»: no entró en el equipo y puede no "
+                       "estar configurado como agente Janitor. Janitor no lo borra: bórralo desde los perfiles de la "
+                       "app (o con «janitor profile delete " + agente + "») y vuelve a intentarlo, o usa otro nombre.")
+        raise ErrorDeProyectos(codigo, mensaje)
+
+    try:
+        # Bajo el bloqueo del estado: la adopción se comprueba y el equipo se escribe juntos.
+        with estado.modificar():
+            miembros = _equipo_con_el_nuevo(nombre, agente, plan["rol"])
+            equipo.fijar(nombre, [dataclasses.asdict(m) for m in miembros])
+    except Exception as exc:
+        error = exc if isinstance(exc, ErrorDeProyectos) else traducir(exc)
+        if error is None:
+            raise
+        raise ErrorDeProyectos(error.codigo, f"El agente «{agente}» se creó, pero no entró en el equipo: "
+                                             f"{error.mensaje.rstrip('.')}. Sigue en la pantalla Agentes (Janitor no "
+                                             "borra nada); añádelo en «Equipo» cuando se pueda.") from None
+    return {**plan, "creado": True, "agente_creado": creado["agente"], "detalle": detalle(nombre)}

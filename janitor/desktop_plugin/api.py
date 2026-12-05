@@ -319,6 +319,10 @@ def build_router(runner: Runner = subprocess.run, root: Path = services.SERVICES
     def reflect_project(nombre: str, payload=Body(None)) -> dict:
         return _proyectos(proyectos.reflejar, nombre, _objeto(payload).get("agente"))
 
+    @router.post("/proyectos/{nombre}/agente")
+    def create_project_agent(nombre: str, payload=Body(None)) -> dict:
+        return _proyectos(proyectos.agente_para_proyecto, nombre, _objeto(payload))
+
     @router.get("/proyectos/{nombre}/tareas")
     def get_project_tasks(nombre: str) -> dict:
         return _proyectos(proyectos.tareas_de, nombre)
@@ -330,6 +334,18 @@ def build_router(runner: Runner = subprocess.run, root: Path = services.SERVICES
     @router.put("/proyectos/{nombre}/tareas/{tarea}")
     def change_project_task(nombre: str, tarea: str, payload=Body(None)) -> dict:
         return _proyectos(proyectos.cambiar_tarea, nombre, tarea, _objeto(payload))
+
+    @router.get("/proyectos/{nombre}/skills")
+    def get_project_skills(nombre: str) -> dict:
+        return _proyectos(proyectos.skills_de, nombre)
+
+    @router.post("/proyectos/{nombre}/skills/aprobar")
+    def approve_project_skills(nombre: str, payload=Body(None)) -> dict:
+        return _proyectos(proyectos.aprobar_skills, nombre, _objeto(payload))
+
+    @router.delete("/proyectos/{nombre}/skills/aprobacion")
+    def unapprove_project_skills(nombre: str) -> dict:
+        return _proyectos(proyectos.retirar_skills, nombre)
 
     @router.delete("/proyectos/{nombre}/adopcion")
     def unadopt_project(nombre: str) -> dict:

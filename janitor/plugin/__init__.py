@@ -78,6 +78,9 @@ def register(ctx: Any) -> None:
     from janitor.proyectos.contexto import PRESUPUESTO, seccion_de_proyecto
 
     ctx.register_system_prompt_section("janitor.proyecto", seccion_de_proyecto, max_chars=PRESUPUESTO)
+    from janitor.plugin import proyectos_skills
+
+    proyectos_skills.registrar(ctx)
     ctx.register_cli_command(
         "services",
         "Manage Janitor self-hosted services (honcho, firecrawl, n8n, ...)",
