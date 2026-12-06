@@ -585,15 +585,20 @@ def _enlace_intacto(copia: Copia, registro: Path) -> None:
 
     Un obrero con permiso de escritura puede reescribirlo hacia otro repositorio con su
     propia configuración; el siguiente obrero ejecutaría Git ahí por su cuenta.
+
+    Se compara la ruta, no el texto: Git escribe ``C:/…`` en Windows y el registro se
+    guardó con la grafía nativa (``C:\\…``), que nombra la misma carpeta.
     """
     marca = copia.arbol / ".git"
-    contenido = None
+    apunta = None
     if archivos.es_archivo_normal(marca):
         try:
             contenido = archivos.leer_acotado(marca, 4096).decode("utf-8").strip()
         except (OSError, ValueError, UnicodeDecodeError):
-            contenido = None
-    if contenido != f"gitdir: {registro}":
+            contenido = ""
+        if contenido.startswith("gitdir: ") and contenido[len("gitdir: "):].strip():
+            apunta = Path(contenido[len("gitdir: "):].strip())
+    if apunta != registro:
         raise Rechazo(
             f"El archivo .git de la copia {copia.id} fue modificado: no se lanza ningún obrero en "
             f"ella. Revisa el cambio con «janitor obreros copia diff {copia.id}» y crea otra copia."

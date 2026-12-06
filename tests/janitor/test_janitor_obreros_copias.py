@@ -80,6 +80,26 @@ def repo(tmp_path) -> Path:
     return r
 
 
+def reescribir(archivo: Path, contenido: str) -> None:
+    """Reescribe un archivo que ya existe, como lo haría un obrero.
+
+    Git para Windows marca oculto el ``.git`` de una copia, y abrir en modo ``w``
+    (CREATE_ALWAYS) un archivo oculto da «Permission denied»; abrirlo existente no.
+    """
+    with open(archivo, "r+", encoding="utf-8", newline="") as f:
+        f.write(contenido)
+        f.truncate()
+
+
+def bloques_de_copias(repo: Path) -> dict[Path, str]:
+    """Cada copia registrada en el repositorio, con su bloque de ``worktree list --porcelain``.
+
+    Git escribe ``C:/…`` en Windows: se compara como ruta, no como texto.
+    """
+    bloques = git(repo, "worktree", "list", "--porcelain").split("\n\n")
+    return {Path(b.split("\n", 1)[0][len("worktree "):]): b for b in bloques if b.startswith("worktree ")}
+
+
 def nueva_copia(repo: Path, home: Path, base: str | None = None) -> copias.Copia:
     trabajos.autorizar(str(repo), home)
     return copias.crear(copias.planear(str(repo), base, home), home)
@@ -176,7 +196,7 @@ def test_la_copia_no_se_fia_de_su_propio_archivo_git(home, repo, tmp_path):
     señuelo = tmp_path / "señuelo"
     git(tmp_path, "init", "-q", str(señuelo))
     # El obrero escribe en la copia: puede reescribir su .git y apuntarlo a otro repositorio.
-    (copia.arbol / ".git").write_text(f"gitdir: {señuelo / '.git'}\n", encoding="utf-8")
+    reescribir(copia.arbol / ".git", f"gitdir: {señuelo / '.git'}\n")
     assert copias.diff(copia.id, home).archivos == (("A", "b.txt"),)
 
     registro_git = Path(copia.datos["registro"])
@@ -231,7 +251,7 @@ def test_retirar_guarda_el_cambio_y_manda_todo_a_la_papelera(home, repo):
     assert b"+trabajo del obrero" in hecho.parche.read_bytes()
     assert (hecho.papelera / "registro-git" / "gitdir").is_file()
     assert copias.listar(home) == []
-    assert str(copia.arbol) not in git(repo, "worktree", "list", "--porcelain")
+    assert copia.arbol not in bloques_de_copias(repo)
     assert "janitor-obrero" not in git(repo, "branch", "--list")
 
 
@@ -576,9 +596,7 @@ def test_el_entorno_de_git_no_hereda_nada_del_proceso(home, repo, tmp_path, monk
 
 def test_la_copia_se_registra_bloqueada(home, repo):
     copia = nueva_copia(repo, home)
-    registro_porcelain = git(repo, "worktree", "list", "--porcelain").split("\n\n")
-    bloque = next(b for b in registro_porcelain if f"worktree {copia.arbol}" in b)
-    assert "\nlocked" in bloque
+    assert "\nlocked" in bloques_de_copias(repo)[copia.arbol]
 
 
 def test_un_arbol_git_reescrito_impide_lanzar_obreros_en_la_copia(home, repo, tmp_path):
@@ -586,7 +604,7 @@ def test_un_arbol_git_reescrito_impide_lanzar_obreros_en_la_copia(home, repo, tm
     plantado = tmp_path / "plantado"
     git(tmp_path, "init", "-q", str(plantado))
     for contenido in (f"gitdir: {plantado / '.git'}\n", ""):
-        (copia.arbol / ".git").write_text(contenido, encoding="utf-8")
+        reescribir(copia.arbol / ".git", contenido)
         for modo in ("construccion", "revision"):
             with pytest.raises(Rechazo, match=r"\.git de la copia"):
                 trabajos.enviar(programa="claude", modo=modo, encargo=ENCARGO, copia=copia.id,
@@ -672,7 +690,7 @@ def test_retirar_mueve_el_registro_entre_sistemas_de_archivos(home, repo, monkey
     hecho = copias.retirar(copia.id, home)
     assert (hecho.papelera / "registro-git" / "gitdir").is_file()
     assert not registro_git.exists() and copias.listar(home) == []
-    assert str(copia.arbol) not in git(repo, "worktree", "list", "--porcelain")
+    assert copia.arbol not in bloques_de_copias(repo)
 
 
 def test_retirar_que_falla_a_medias_lo_deja_todo_como_estaba(home, repo, monkeypatch):
@@ -683,7 +701,7 @@ def test_retirar_que_falla_a_medias_lo_deja_todo_como_estaba(home, repo, monkeyp
         copias.retirar(copia.id, home)
     assert copias.leer(copia.id, home).arbol.is_dir()
     assert (registro_git / "gitdir").is_file()
-    assert str(copia.arbol) in git(repo, "worktree", "list", "--porcelain")
+    assert copia.arbol in bloques_de_copias(repo)
     assert list((copias.raiz(home) / copias.PAPELERA).iterdir()) == []
 
 
