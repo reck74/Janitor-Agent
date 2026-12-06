@@ -54,6 +54,8 @@ def setup_parser(parser) -> None:
     enviar.add_argument("--programa", required=True, choices=PROGRAMAS)
     enviar.add_argument("--modo", required=True, choices=MODOS)
     enviar.add_argument("--carpeta", help="Carpeta del proyecto (solo en modo revisión), ruta absoluta")
+    enviar.add_argument("--copia", metavar="ID",
+                        help="Copia de trabajo: obligatoria en construcción; en revisión, revisa su cambio")
     enviar.add_argument("--encargo", required=True, metavar="ARCHIVO.json|-",
                         help="Encargo en JSON (objetivo, contexto, entregables, restricciones); «-» lo lee de la entrada")
     enviar.add_argument("--modelo")
@@ -73,6 +75,18 @@ def setup_parser(parser) -> None:
     reanudar.add_argument("--esperar", action="store_true")
 
     con_json(sub.add_parser("cancelar", help="Detiene un trabajo y todos sus procesos")).add_argument("id")
+
+    copia = sub.add_parser("copia", help="Copias de trabajo donde construyen los obreros")
+    sub_copia = copia.add_subparsers(dest="copia_orden")
+    crear = con_json(sub_copia.add_parser("crear", help="Crea una copia de trabajo de un proyecto autorizado (pide confirmación)"))
+    crear.add_argument("carpeta", help="Ruta absoluta de la raíz del repositorio del proyecto")
+    crear.add_argument("--base", metavar="REV", help="Commit, rama o etiqueta de partida (por defecto, HEAD)")
+    crear.add_argument("--si", action="store_true", help="Confirma sin preguntar")
+    con_json(sub_copia.add_parser("lista", help="Lista las copias de trabajo"))
+    con_json(sub_copia.add_parser("diff", help="El cambio de una copia, identificado por su huella")).add_argument("id")
+    retirar_copia = con_json(sub_copia.add_parser("retirar", help="Guarda el cambio y manda la copia a la papelera (pide confirmación)"))
+    retirar_copia.add_argument("id")
+    retirar_copia.add_argument("--si", action="store_true", help="Confirma sin preguntar")
 
 
 class _Contexto:
@@ -123,7 +137,8 @@ def _mostrar(ctx: _Contexto, t: trabajos.Trabajo) -> None:
     d = t.a_dict()
     ctx.out(f"Trabajo {d['id']}: {d['estado']}")
     for etiqueta, clave in (
-        ("Programa", "programa"), ("Modo", "modo"), ("Carpeta", "carpeta"), ("Modelo", "modelo"),
+        ("Programa", "programa"), ("Modo", "modo"), ("Carpeta", "carpeta"), ("Copia", "copia"),
+        ("Diff revisado", "diff"), ("Modelo", "modelo"),
         ("Origen", "origen"), ("Reanuda", "anterior"), ("Creado", "creado"), ("Fin", "fin"),
         ("Sesión", "sesion"), ("Tokens de entrada", "tokens_entrada"),
         ("Tokens de salida", "tokens_salida"), ("Coste estimado (USD)", "coste_usd"),
@@ -134,7 +149,13 @@ def _mostrar(ctx: _Contexto, t: trabajos.Trabajo) -> None:
         ctx.out(f"  Detalle: {d['detalle']}")
     if d["respuesta"]:
         ctx.out("")
-        ctx.out(d["respuesta"])
+        ctx.out(a_la_vista(d["respuesta"]))
+    if d["pregunta"]:
+        ctx.out("")
+        # La pregunta ya está al final de la respuesta: no se repite.
+        ctx.out("El obrero se detuvo porque necesita una decisión tuya: es la pregunta del final de su respuesta.")
+        ctx.out(f"Contesta con «janitor obreros reanudar {d['id']} --encargo ARCHIVO.json» "
+                "(tu respuesta en el objetivo).")
 
 
 def _codigo_fin(t: trabajos.Trabajo) -> int:
@@ -262,6 +283,7 @@ def _enviar(ctx: _Contexto) -> int:
     t = trabajos.enviar(
         programa=a.programa, modo=a.modo, encargo=_leer_encargo(a.encargo, ctx.entrada),
         carpeta=a.carpeta, modelo=a.modelo, origen=a.origen, home=ctx.home, detectar=ctx.detectar,
+        copia=a.copia,
     )
     return _tras_envio(ctx, t)
 
@@ -307,6 +329,135 @@ def _cancelar(ctx: _Contexto) -> int:
     return 0
 
 
+# ── Copias de trabajo ──────────────────────────────────────────────────────
+
+
+def _confirmar(ctx: _Contexto, pregunta: str) -> bool:
+    if ctx.args.si:
+        return True
+    if ctx.preguntar is None:
+        raise Rechazo("Sin terminal para confirmar: repite con --si")
+    return ctx.preguntar(pregunta).strip().lower() in ("si", "sí")
+
+
+def _copia_crear(ctx: _Contexto) -> int:
+    from janitor.obreros import copias
+
+    plan = copias.planear(ctx.args.carpeta, ctx.args.base, ctx.home)
+    if not ctx.json:
+        ctx.out("Plan de la copia de trabajo:")
+        ctx.out(f"  Proyecto: {plan.origen}")
+        ctx.out(f"  Commit base: {plan.base}")
+        ctx.out(f"  Rama nueva en tu repositorio: {plan.rama}")
+        ctx.out(f"  Copia en: {plan.arbol}")
+        ctx.out("Lo que no está confirmado en Git en tu carpeta (cambios sin commit, archivos nuevos)")
+        ctx.out("no entra en la copia. Janitor no toca tu carpeta: el obrero trabaja en la copia y")
+        ctx.out("lo que entrega es un parche, que integras tú si quieres. Pero el obrero trabajará")
+        ctx.out("como si lo usaras tú directamente: ejecutará órdenes en tu equipo con tu usuario")
+        ctx.out("(pruebas, compilar, instalar dependencias, con acceso a la red) sin pedir permiso en")
+        ctx.out("cada paso, y con esa terminal puede leer y alcanzar el resto de tu equipo, incluido")
+        ctx.out("tu repositorio original (sus ramas y su .git). Se le pide escribir solo en la copia")
+        ctx.out("y el aislamiento de cada programa lo frena donde está disponible, pero no es una")
+        ctx.out("garantía. El contenido del proyecto saldrá hacia el proveedor del obrero. El Git de")
+        ctx.out("Janitor se ejecuta sin hooks, filtros ni tu configuración global.")
+    if not _confirmar(ctx, "¿Crear la copia? Escribe «si» para confirmar: "):
+        ctx.out("No se creó nada.")
+        return 1
+    copia = copias.crear(plan, ctx.home)
+    if ctx.json:
+        ctx.emitir(copia.a_dict())
+    else:
+        ctx.out(f"Copia {copia.id} creada. Constrúyela con «janitor obreros enviar --modo construccion --copia {copia.id} …».")
+    return 0
+
+
+def _copia_lista(ctx: _Contexto) -> int:
+    from janitor.obreros import copias
+
+    lista = copias.listar(ctx.home)
+    if ctx.json:
+        ctx.emitir([c.a_dict() for c in lista])
+    elif not lista:
+        ctx.out("No hay copias de trabajo. Crea una con «janitor obreros copia crear CARPETA».")
+    else:
+        for c in lista:
+            ctx.out(f"{c.id}  {c.programa or '-':<6} {c.base[:12]}  {c.origen}")
+    return 0
+
+
+def a_la_vista(texto: str) -> str:
+    """Texto escrito por un obrero, sin secuencias de control que el terminal ejecutaría.
+
+    Se conservan saltos de línea y tabuladores; cualquier otro carácter de control (C0,
+    DEL, C1, como ESC o CSI) se muestra escapado.
+    """
+    return "".join(
+        c if c in "\n\t" or not (ord(c) < 0x20 or 0x7F <= ord(c) <= 0x9F) else f"\\x{ord(c):02x}"
+        for c in texto
+    )
+
+
+def _copia_diff(ctx: _Contexto) -> int:
+    from janitor.obreros import copias
+
+    entrega = copias.diff(ctx.args.id, ctx.home)
+    if ctx.json:
+        ctx.emitir(entrega.a_dict())
+        return 0
+    if entrega.vacia:
+        ctx.out(f"La copia {entrega.copia} no tiene cambios respecto a {entrega.base}.")
+        return 0
+    ctx.out(f"Cambio de la copia {entrega.copia} sobre {entrega.base}")
+    ctx.out(f"  Huella: {entrega.huella}")
+    ctx.out(f"  Parche: {entrega.ruta}")
+    for estado, ruta in entrega.archivos:
+        ctx.out(a_la_vista(f"  {estado}  {ruta}"))
+    ctx.out("")
+    ctx.out(a_la_vista(entrega.parche.decode("utf-8", errors="replace")))
+    return 0
+
+
+def _copia_retirar(ctx: _Contexto) -> int:
+    from janitor.obreros import copias
+
+    copia = copias.leer(ctx.args.id, ctx.home)
+    if not ctx.json:
+        ctx.out(f"Retirar la copia {copia.id} ({copia.origen}):")
+        ctx.out("  El cambio se guarda como parche y la copia va a la papelera de Janitor")
+        ctx.out(f"  ({copias.raiz(ctx.home) / copias.PAPELERA}); no se borra nada.")
+        ctx.out(f"  La rama {copia.rama} se borra solo si sigue en el commit base.")
+    if not _confirmar(ctx, "¿Retirar la copia? Escribe «si» para confirmar: "):
+        ctx.out("No se retiró nada.")
+        return 1
+    hecho = copias.retirar(copia.id, ctx.home)
+    datos = {
+        "copia": hecho.copia, "papelera": str(hecho.papelera),
+        "parche": None if hecho.parche is None else str(hecho.parche),
+        "rama_borrada": hecho.rama_borrada, "avisos": list(hecho.avisos),
+    }
+    if ctx.json:
+        ctx.emitir(datos)
+        return 0
+    ctx.out(f"Copia {hecho.copia} en la papelera: {hecho.papelera}")
+    ctx.out(f"  Parche: {hecho.parche}" if hecho.parche else "  Sin cambios que guardar.")
+    for aviso in hecho.avisos:
+        ctx.out(f"  Aviso: {aviso}")
+    return 0
+
+
+_COPIA = {
+    "crear": _copia_crear,
+    "lista": _copia_lista,
+    "diff": _copia_diff,
+    "retirar": _copia_retirar,
+}
+
+
+def _copia(ctx: _Contexto) -> int:
+    orden = getattr(ctx.args, "copia_orden", None) or "lista"
+    return _COPIA[orden](ctx)
+
+
 _ORDENES = {
     "estado": _estado,
     "activar": _activar,
@@ -320,6 +471,7 @@ _ORDENES = {
     "ver": _ver,
     "seguir": _seguir,
     "cancelar": _cancelar,
+    "copia": _copia,
 }
 
 

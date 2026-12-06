@@ -13,6 +13,7 @@ explícito: un mismo proceso puede servir a varios perfiles.
 from __future__ import annotations
 
 import contextlib
+import json
 import os
 import subprocess
 import sys
@@ -27,12 +28,14 @@ from janitor.obreros import ajustes as ajustes_mod
 from janitor.obreros import procesos
 from janitor.obreros.encargo import (
     VARIABLE_PROFUNDIDAD,
+    Cambio,
     Encargo,
     a_prompt,
     comprobar_carpeta,
     comprobar_modelo,
     comprobar_modo,
     comprobar_sesion,
+    pregunta_de,
     validar,
 )
 from janitor.obreros.ejecutor import ADAPTADORES
@@ -65,6 +68,7 @@ GRACIA_ARRANQUE = 60.0
 _ESPERA_CERROJO = 10.0
 _ESPERA_ARRANQUE = 5.0
 _CERROJO_VIEJO = 60.0
+_ROMPE_VIEJO = 10.0
 _CERROJO = ".envio.cerrojo"
 _LIMITE_ORIGEN = 200
 
@@ -115,6 +119,8 @@ class Trabajo:
             "programa": self.datos.get("programa"),
             "modo": self.datos.get("modo"),
             "carpeta": self.datos.get("carpeta"),
+            "copia": self.datos.get("copia"),
+            "diff": self.datos.get("diff"),
             "modelo": self.datos.get("modelo"),
             "origen": self.datos.get("origen"),
             "anterior": self.datos.get("anterior"),
@@ -124,6 +130,8 @@ class Trabajo:
             "estado": self.estado,
             "detalle": self.estado_datos.get("detalle", ""),
             "respuesta": resultado.get("respuesta"),
+            # La decisión que el obrero pide al usuario, si cerró con ella (``encargo.MARCA_PREGUNTA``).
+            "pregunta": pregunta_de(resultado.get("respuesta")),
             "sesion": resultado.get("sesion"),
             "modelos": resultado.get("modelos"),
             "tokens_entrada": resultado.get("tokens_entrada"),
@@ -380,32 +388,83 @@ def _detectar_por_defecto(nombre: str):
     return detectar(nombre)
 
 
+def _cerrojo_abandonado(ruta: Path) -> bool:
+    """El cerrojo lleva la identidad de su dueño: solo se rompe si ese proceso ya no vive.
+
+    Uno sin identidad legible (su dueño murió entre crearlo y anotarse) se da por
+    abandonado pasado ``_CERROJO_VIEJO``. Nunca caduca por tiempo con el dueño vivo: una
+    orden de Git lenta dentro del cerrojo no deja entrar a otro.
+    """
+    try:
+        edad = time.time() - ruta.stat().st_mtime
+    except FileNotFoundError:
+        return False
+    dueño = leer_json(ruta)
+    if dueño is not None and "pid" in dueño:
+        return not procesos.vive(dueño)
+    return edad > _CERROJO_VIEJO
+
+
+def _romper(ruta: Path, visto: os.stat_result) -> None:
+    """Quita un cerrojo abandonado sin pisar el que otro acaba de crear en su lugar.
+
+    Romper va bajo un segundo cerrojo (``.rompe``) y vuelve a comprobar, ya dentro, que el
+    archivo es el mismo que se vio abandonado y que sigue abandonado. Dos que esperan y lo
+    ven abandonado a la vez: el primero lo quita y crea el suyo (con su identidad viva); el
+    segundo, al volver a mirar, ve ese cerrojo nuevo y no lo toca.
+    """
+    rompe = ruta.with_name(ruta.name + ".rompe")
+    try:
+        os.close(os.open(rompe, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+    except FileExistsError:
+        # Romper dura milisegundos: uno tan viejo es de quien murió rompiendo.
+        with contextlib.suppress(FileNotFoundError):
+            if time.time() - rompe.stat().st_mtime > _ROMPE_VIEJO:
+                rompe.unlink(missing_ok=True)
+        return
+    try:
+        try:
+            actual = os.stat(ruta)
+        except FileNotFoundError:
+            return
+        mismo = (actual.st_dev, actual.st_ino, actual.st_mtime_ns) == (visto.st_dev, visto.st_ino, visto.st_mtime_ns)
+        if mismo and _cerrojo_abandonado(ruta):
+            ruta.unlink(missing_ok=True)
+    finally:
+        rompe.unlink(missing_ok=True)
+
+
 @contextlib.contextmanager
-def _cerrojo_envio(base: Path):
-    """Exclusión entre envíos simultáneos, para que el tope de trabajos a la vez se cumpla."""
-    base.mkdir(parents=True, exist_ok=True)
-    ruta = base / _CERROJO
-    limite = time.monotonic() + _ESPERA_CERROJO
+def cerrojo_archivo(ruta: Path, espera: float, ocupado: str):
+    """Exclusión entre procesos con un archivo creado de forma exclusiva."""
+    limite = time.monotonic() + espera
     while True:
         try:
-            os.close(os.open(ruta, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+            fd = os.open(ruta, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
             break
         except FileExistsError:
             try:
-                edad = time.time() - ruta.stat().st_mtime
+                visto = os.stat(ruta)
             except FileNotFoundError:
                 continue
-            # Un cerrojo tan viejo es de un envío que murió a medias.
-            if edad > _CERROJO_VIEJO:
-                ruta.unlink(missing_ok=True)
+            if _cerrojo_abandonado(ruta):
+                _romper(ruta, visto)
                 continue
             if time.monotonic() > limite:
-                raise Rechazo("Otro envío de obreros está en marcha; inténtalo de nuevo") from None
+                raise Rechazo(ocupado) from None
             time.sleep(0.1)
+    with os.fdopen(fd, "w", encoding="utf-8") as archivo:
+        archivo.write(json.dumps(procesos.identidad_propia()))
     try:
         yield
     finally:
         ruta.unlink(missing_ok=True)
+
+
+def _cerrojo_envio(base: Path):
+    """Exclusión entre envíos simultáneos, para que el tope de trabajos a la vez se cumpla."""
+    base.mkdir(parents=True, exist_ok=True)
+    return cerrojo_archivo(base / _CERROJO, _ESPERA_CERROJO, "Otro envío de obreros está en marcha; inténtalo de nuevo")
 
 
 # ── Envío ──────────────────────────────────────────────────────────────────
@@ -462,6 +521,7 @@ def _enviar(
     sesion: str | None = None,
     anterior: str | None = None,
     carpeta_reanudada: Path | None = None,
+    copia: str | None = None,
 ) -> Trabajo:
     if os.environ.get(VARIABLE_PROFUNDIDAD):
         raise Rechazo("Un obrero no puede encargar trabajo a otro obrero")
@@ -481,9 +541,24 @@ def _enviar(
     ajustes = _leer_ajustes(home)
     _comprobar_activado(ajustes)
 
-    revision = carpeta_reanudada is None and modo == "revision"
+    from janitor.obreros import copias
+
+    la_copia = None
+    revision = carpeta_reanudada is None and copia is None and modo == "revision"
     if carpeta_reanudada is not None:
         carpeta_proyecto = carpeta_reanudada
+    elif copia is not None:
+        if carpeta:
+            raise Rechazo("Con una copia de trabajo no se da --carpeta: el obrero trabaja en la copia")
+        if modo == "consulta":
+            raise Rechazo("En modo consulta el obrero no ve ninguna carpeta: quita --copia o usa otro modo")
+        la_copia = copias.para_envio(copia, home, ajustes)
+        carpeta_proyecto = la_copia.arbol
+    elif modo == "construccion":
+        raise Rechazo(
+            "En modo construcción hace falta --copia con una copia de trabajo que haya creado el "
+            "usuario (janitor obreros copia crear CARPETA): el obrero nunca escribe en el proyecto"
+        )
     elif revision:
         carpeta_proyecto = comprobar_carpeta_revision(carpeta, home)
         _comprobar_autorizada(carpeta_proyecto, ajustes)
@@ -506,6 +581,11 @@ def _enviar(
             _comprobar_autorizada(carpeta_proyecto, ajustes)
         reconciliar(home)
         _comprobar_topes(ajustes, home)
+        cambio = None
+        if la_copia is not None:
+            # Releída con el cerrojo tomado: pudo retirarse o perder la autorización.
+            la_copia = copias.para_envio(la_copia.id, home, ajustes)
+            cambio = copias.reservar(la_copia, programa, modo, home)
         id_trabajo = nuevo_id()
         ruta = base / id_trabajo
         ruta.mkdir()
@@ -517,12 +597,17 @@ def _enviar(
             detectado.ruta, modo=modo, carpeta=str(carpeta_proyecto), modelo=modelo, sesion=sesion,
             **adaptador.preparar(detectado.ruta),
         )
-        (ruta / ENTRADA).write_text(a_prompt(encargo, modo), encoding="utf-8", newline="\n")
+        diff = None if cambio is None else Cambio(
+            cambio.huella, cambio.base, cambio.parche.decode("utf-8", errors="replace"),
+        )
+        (ruta / ENTRADA).write_text(a_prompt(encargo, modo, diff), encoding="utf-8", newline="\n")
         escribir_json(ruta / TRABAJO, {
             "id": id_trabajo,
             "programa": programa,
             "modo": modo,
             "carpeta": str(carpeta_proyecto),
+            "copia": None if la_copia is None else la_copia.id,
+            "diff": None if cambio is None else cambio.huella,
             "modelo": modelo,
             "sesion": sesion,
             "anterior": anterior,
@@ -553,15 +638,18 @@ def enviar(
     origen: str | None = None,
     home=None,
     detectar: Detectar | None = None,
+    copia: str | None = None,
 ) -> Trabajo:
     """Comprueba autorización y topes, crea el trabajo y lo lanza en segundo plano.
 
     ``encargo`` es un :class:`Encargo` o el dict que valida ``encargo.validar``.
+    ``copia`` es el id de una copia de trabajo (``janitor.obreros.copias``): obligatoria
+    en construcción; en revisión, el obrero revisa el cambio de esa copia.
     Lanza :class:`Rechazo` con el motivo en español si no se puede enviar.
     """
     return _enviar(
         programa=programa, modo=modo, encargo=encargo, carpeta=carpeta, modelo=modelo,
-        origen=origen, home=home, detectar=detectar,
+        origen=origen, home=home, detectar=detectar, copia=copia,
     )
 
 
@@ -585,7 +673,11 @@ def reanudar(
     modo = anterior.datos.get("modo")
     carpeta_reanudada = None
     carpeta = anterior.datos.get("carpeta")
-    if modo == "consulta":
+    copia = anterior.datos.get("copia")
+    if copia is not None:
+        # En su copia, nunca en la ruta guardada: la copia se vuelve a comprobar entera.
+        carpeta = None
+    elif modo == "consulta":
         # La sesión de Claude va ligada a la carpeta: se reanuda en la carpeta vacía de
         # aquel trabajo, recalculada aquí en vez de fiarse de lo guardado.
         carpeta_reanudada = anterior.ruta / CARPETA_CONSULTA
@@ -597,7 +689,7 @@ def reanudar(
         modelo=modelo if modelo is not None else anterior.datos.get("modelo"),
         origen=origen if origen is not None else anterior.datos.get("origen"),
         home=home, detectar=detectar, sesion=sesion, anterior=id_anterior,
-        carpeta_reanudada=carpeta_reanudada,
+        carpeta_reanudada=carpeta_reanudada, copia=copia,
     )
 
 

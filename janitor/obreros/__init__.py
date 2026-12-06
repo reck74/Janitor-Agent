@@ -7,4 +7,5 @@ credenciales (plan ``docs/janitor/plans/obreros-claude-codex.md``, sección 4.5)
 Módulos:
 
 - ``deteccion``: si cada programa está instalado y con sesión iniciada.
+- ``copias``: copias de trabajo (``git worktree``) donde construyen, y el diff que entregan.
 """
