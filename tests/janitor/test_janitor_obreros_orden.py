@@ -102,6 +102,14 @@ def test_analizador_acepta_cada_orden():
     assert p.parse_args(["reanudar", "20261126-000000-abcdef01", "--encargo", "e.json"]).id
     assert p.parse_args(["autorizar", "/srv/p"]).carpeta == "/srv/p"
     assert p.parse_args(["retirar", "/srv/p", "--json"]).carpeta == "/srv/p"
+    construir = p.parse_args(["enviar", "--programa", "claude", "--modo", "construccion",
+                              "--copia", "20261205-000000-abcdef01", "--encargo", "-"])
+    assert (construir.modo, construir.copia) == ("construccion", "20261205-000000-abcdef01")
+    crear = p.parse_args(["copia", "crear", "/srv/p", "--base", "main", "--si", "--json"])
+    assert (crear.copia_orden, crear.carpeta, crear.base, crear.si) == ("crear", "/srv/p", "main", True)
+    assert p.parse_args(["copia", "retirar", "x", "--si"]).copia_orden == "retirar"
+    assert p.parse_args(["copia", "diff", "x"]).id == "x"
+    assert p.parse_args(["copia", "lista"]).copia_orden == "lista"
     for orden_simple in (["estado"], ["desactivar"], ["lista", "--json"], ["ver", "x"],
                          ["seguir", "x"], ["cancelar", "x", "--json"], ["carpetas", "--json"]):
         assert p.parse_args(orden_simple).obreros_orden == orden_simple[0]
@@ -109,7 +117,10 @@ def test_analizador_acepta_cada_orden():
 
 @pytest.mark.parametrize("argv", [
     ["enviar", "--modo", "consulta", "--encargo", "-"],
-    ["enviar", "--programa", "claude", "--modo", "construccion", "--encargo", "-"],
+    ["enviar", "--programa", "claude", "--modo", "escritura", "--encargo", "-"],
+    ["copia", "crear"],
+    ["copia", "diff"],
+    ["copia", "borrar", "x"],
     ["enviar", "--programa", "gemini", "--modo", "consulta", "--encargo", "-"],
     ["activar", "--tope-tokens-dia", "mucho"],
     ["ver"],
@@ -339,3 +350,23 @@ def test_el_tope_escrito_con_cifras_raras_se_rechaza(home):
     codigo, _ = correr(home, ["activar"], preguntar=lambda _texto: next(respuestas))
     assert codigo == 1
     assert not trabajos.ajustes_mod.leer(home).activo
+
+
+def test_ver_escapa_la_salida_del_obrero_y_senala_la_pregunta_una_sola_vez(home):
+    from janitor.obreros.encargo import MARCA_PREGUNTA
+    from tests.janitor.test_janitor_obreros_trabajos import fabricar, resultado_ok
+
+    respuesta = f"Hecho.\x1b[2J\n{MARCA_PREGUNTA} ¿PREGUNTA-UNICA o la otra?"
+    id_trabajo = fabricar(home, resultado={**resultado_ok(), "respuesta": respuesta})
+    codigo, consola = correr(home, ["ver", id_trabajo])
+    assert codigo == 0
+    # Una secuencia de control del obrero no llega al terminal tal cual.
+    assert "\x1b" not in consola.texto and "\\x1b" in consola.texto
+    # La pregunta se ve una vez (al final de la respuesta) y se dice cómo contestarla.
+    assert consola.texto.count("PREGUNTA-UNICA") == 1
+    assert "necesita una decisión tuya" in consola.texto
+    assert f"janitor obreros reanudar {id_trabajo}" in consola.texto
+
+    sin_pregunta = fabricar(home, resultado=resultado_ok())
+    _codigo, consola = correr(home, ["ver", sin_pregunta])
+    assert "necesita una decisión tuya" not in consola.texto

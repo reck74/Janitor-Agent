@@ -154,7 +154,7 @@ def test_enviar_crea_el_trabajo_con_la_conversacion_como_origen(home, tmp_path, 
 
 @pytest.mark.parametrize("args, fragmento", [
     ({"modo": "consulta", "encargo": ENCARGO}, "programa"),
-    ({"programa": "claude", "modo": "construccion", "encargo": ENCARGO}, "construccion"),
+    ({"programa": "claude", "modo": "construccion", "encargo": ENCARGO}, "--copia"),
     ({"programa": "claude", "modo": "consulta", "encargo": {"objetivo": "x"}}, "faltan"),
     ({"reanuda": "../../etc", "encargo": ENCARGO}, "no válido"),
     ("no es un objeto", "objeto"),
@@ -193,6 +193,34 @@ def test_ver_sin_id_lista_los_recientes_resumidos_y_acotados(home):
     assert len(lista) == plugin._RECIENTES
     assert lista[0]["id"] == trabajos.listar(home)[-1].id  # el más reciente primero
     assert all(len(t["respuesta"]) < 5000 for t in lista)
+
+
+def test_la_pregunta_del_obrero_se_ve_acotada_como_la_respuesta(home):
+    from janitor.obreros.encargo import MARCA_PREGUNTA
+
+    enorme = "y" * (plugin._RECORTE_VER * 2)
+    id_trabajo = fabricar(home, resultado={**resultado_ok(), "respuesta": f"Hecho.\n{MARCA_PREGUNTA} ¿{enorme}?"})
+
+    resumen = next(t for t in json.loads(plugin.ver({}))["trabajos"] if t["id"] == id_trabajo)
+    # El resumen ya dice que hay una pregunta, acotada como el resto.
+    assert resumen["pregunta"].startswith("¿yyy") and len(resumen["pregunta"]) < 5000
+    entero = json.loads(plugin.ver({"id": id_trabajo}))["trabajo"]
+    assert entero["pregunta"].startswith("¿yyy")
+    assert len(entero["pregunta"]) < plugin._RECORTE_VER + 200 < len(enorme)
+
+
+def test_el_aviso_de_una_pregunta_dice_que_se_pregunte_y_se_reanude(home):
+    from janitor.obreros.encargo import MARCA_PREGUNTA
+
+    con = fabricar(home, origen="conv-1", resultado={**resultado_ok(), "respuesta": f"{MARCA_PREGUNTA} ¿A o B?"})
+    sin = fabricar(home, origen="conv-1", resultado=resultado_ok())
+    contexto = plugin.aviso_de_trabajos(session_id="conv-1")["context"]
+    lineas = {l for l in contexto.splitlines() if con in l or sin in l}
+    assert any(con in l and l.endswith("pide una decisión del usuario") for l in lineas)
+    assert not any(sin in l and "decisión" in l for l in lineas)
+    # El director sabe que la respuesta vuelve al obrero reanudando su trabajo.
+    assert "obreros_enviar" in contexto and "reanuda" in contexto
+    assert "¿A o B?" not in contexto
 
 
 def test_ver_un_id_inexistente_es_un_error_legible(home):

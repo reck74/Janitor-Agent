@@ -2,8 +2,9 @@
 
 Construye la línea de comando y analiza la salida JSON de `claude -p`. No lanza nada:
 quien lo use ejecuta `argv` con `cwd=carpeta` y el texto de `encargo.a_prompt` por
-stdin. Claude no tiene opción para la carpeta de trabajo: es el directorio del proceso,
-y `--restricted` confina las herramientas de archivo a él.
+stdin. Claude no tiene opción para la carpeta de trabajo: es el directorio del proceso.
+En consulta y revisión `--restricted` confina las herramientas de archivo a él; en
+construcción el obrero trabaja como en uso directo (ver ``_PERMISOS_CONSTRUCCION``).
 """
 
 from __future__ import annotations
@@ -23,6 +24,8 @@ from .encargo import (
 
 __all__ = ["MODOS", "Resultado", "construir_argv", "entorno", "analizar_salida", "preparar"]
 
+# Consulta y revisión: herramientas fijas y solo lectura. Construcción (decisión del dueño,
+# 2026-12-06): el juego completo, terminal incluida, como en uso directo.
 _HERRAMIENTAS = {
     "consulta": (),
     "revision": ("Read", "Grep", "Glob"),
@@ -34,14 +37,38 @@ _AISLAMIENTO = (
     "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
     "--setting-sources", "",
     "--safe-mode",
-    "--restricted",
     "--disable-slash-commands",
 )
 
+# `--restricted` quita la terminal y rechaza `bypassPermissions`: solo fuera de construcción.
 # `dontAsk` niega todo lo que no esté en `--allowedTools`, y `--permission-prompts none`
 # garantiza que nadie aprueba por el usuario: lo que pediría permiso acaba en
 # `permission_denials` y el trabajo vuelve al director como «bloqueado».
-_PERMISOS = ("--permission-mode", "dontAsk", "--permission-prompts", "none")
+_PERMISOS_LECTURA = ("--restricted", "--permission-mode", "dontAsk", "--permission-prompts", "none")
+
+# Construcción: sin pedir permiso en cada paso, como `--dangerously-skip-permissions`. Lo
+# poco que ni ese modo aprueba (borrados de rutas críticas) se niega, no se queda esperando.
+# Barreras que no quitan capacidad, por `--settings` (vale aunque no se lean los ajustes
+# del usuario):
+# - `blockWritesOutsideWorkingDirectories`: Edit/Write no escriben fuera de la copia, por
+#   ejemplo en el `.git/config` del repositorio original;
+# - el aislamiento de la terminal de Claude Code (bubblewrap en Linux, Seatbelt en macOS):
+#   las órdenes escriben en la copia y en el temporal, y no en `hooks/` ni `config` del
+#   `.git` compartido. Con `bypassPermissions` la red no pide permiso. Si una orden falla
+#   por el aislamiento, Claude puede repetirla fuera de él (no se fija
+#   `allowUnsandboxedCommands: false`): es una red contra descuidos, no un muro. Sin
+#   bubblewrap el trabajo corre sin él (`failIfUnavailable: false`) en vez de fallar.
+# `AskUserQuestion` se quita: nadie contestaría y el trabajo saldría «bloqueado»; la
+# pregunta va al final de la respuesta (``encargo.MARCA_PREGUNTA``).
+_AJUSTES_CONSTRUCCION = json.dumps({
+    "permissions": {"blockWritesOutsideWorkingDirectories": True},
+    "sandbox": {"enabled": True, "failIfUnavailable": False},
+}, separators=(",", ":"))
+_PERMISOS_CONSTRUCCION = (
+    "--permission-mode", "bypassPermissions", "--permission-prompts", "none",
+    "--settings", _AJUSTES_CONSTRUCCION,
+    "--disallowedTools", "AskUserQuestion",
+)
 
 # Sin `--bare` (desactiva la sesión de la suscripción) ni `--no-session-persistence`
 # (impediría `--resume`).
@@ -57,12 +84,14 @@ def construir_argv(
 ) -> list[str]:
     comprobar_modo(modo)
     comprobar_carpeta(carpeta)
-    herramientas = ",".join(_HERRAMIENTAS[modo])
-    argv = [ejecutable, "-p", "--output-format", "json", "--tools", herramientas]
-    argv += _AISLAMIENTO
-    argv += _PERMISOS
-    if herramientas:
-        argv += ["--allowedTools", herramientas]
+    argv = [ejecutable, "-p", "--output-format", "json"]
+    if modo == "construccion":
+        argv += ["--tools", "default", *_AISLAMIENTO, *_PERMISOS_CONSTRUCCION]
+    else:
+        herramientas = ",".join(_HERRAMIENTAS[modo])
+        argv += ["--tools", herramientas, *_AISLAMIENTO, *_PERMISOS_LECTURA]
+        if herramientas:
+            argv += ["--allowedTools", herramientas]
     if modelo is not None:
         argv.append(f"--model={comprobar_modelo(modelo)}")
     if sesion is not None:

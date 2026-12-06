@@ -13,8 +13,8 @@ import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 
-# Primera entrega (decisión 7.5 del plan de obreros): sin modo de escritura.
-MODOS = ("consulta", "revision")
+# Construcción (segunda entrega, F7-04) escribe solo en una copia de trabajo (``copias``).
+MODOS = ("consulta", "revision", "construccion")
 
 LIMITE_ENCARGO_BYTES = 64 * 1024
 _CAMPOS = ("objetivo", "contexto", "entregables", "restricciones")
@@ -50,6 +50,14 @@ class Encargo:
     contexto: str
     entregables: tuple[str, ...]
     restricciones: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class Cambio:
+    """El diff de una copia de trabajo que se da a revisar, ya identificado."""
+    huella: str
+    base: str
+    parche: str
 
 
 @dataclass(frozen=True)
@@ -99,13 +107,8 @@ def validar(datos: dict) -> Encargo:
 
 
 def comprobar_modo(modo: str) -> str:
-    if modo == "construccion":
-        raise ValueError(
-            "El modo «construccion» (escribir en el proyecto) todavía no existe: "
-            "esta entrega solo admite «consulta» y «revision»"
-        )
     if modo not in MODOS:
-        raise ValueError(f"Modo desconocido «{modo}»: usa «consulta» o «revision»")
+        raise ValueError(f"Modo desconocido «{modo}»: usa «consulta», «revision» o «construccion»")
     return modo
 
 
@@ -146,6 +149,10 @@ def entorno_comun(base: Mapping[str, str], extras: Iterable[str] = ()) -> dict[s
     return entorno
 
 
+# Cómo pide el obrero una decisión humana: no tiene a quién preguntar mientras trabaja, así
+# que termina con esta línea y Janitor la entrega aparte (``pregunta_de``).
+MARCA_PREGUNTA = "PREGUNTA PARA EL USUARIO:"
+
 _ALCANCE = {
     "consulta": (
         "Modo consulta: no tienes herramientas. No leas archivos ni ejecutes comandos; "
@@ -156,15 +163,98 @@ _ALCANCE = {
         "pero no modifiques, crees ni borres nada, ni ejecutes comandos que cambien el "
         "equipo. Cita rutas y evidencia en cada hallazgo."
     ),
+    "construccion": (
+        "Modo construcción: tu carpeta actual es una copia de trabajo aparte del proyecto, y "
+        "es ahí donde haces el trabajo. Tienes tus herramientas de siempre: ejecuta las "
+        "pruebas, compila, instala las dependencias del proyecto y corrige lo que falle hasta "
+        "que funcione, sin pedir permiso en cada paso. Fuera de esta carpeta escribe solo "
+        "temporales y cachés de tus herramientas. No hagas push, no cambies ni borres ramas, "
+        "no toques la configuración de Git ni el repositorio original: Janitor recoge el "
+        "cambio de esta carpeta y el usuario decide si lo integra. Trabaja con autonomía y "
+        "decide tú lo técnico. Pregunta solo si necesitas una decisión que únicamente puede "
+        "tomar el usuario (qué comportamiento quiere, algo irreversible o fuera del "
+        "encargo); en ese caso deja el trabajo en un punto estable y termina tu respuesta con "
+        f"una línea que empiece exactamente por «{MARCA_PREGUNTA}» seguida de la pregunta y sus "
+        "opciones: se te reanudará con la respuesta. Al terminar, resume qué cambiaste, qué "
+        "pruebas ejecutaste y con qué resultado."
+    ),
 }
+
+
+
+# La marca tal cual o en negrita (`**MARCA** …` o toda la línea `**MARCA …**`), que es como
+# la escriben a menudo los modelos; sin sangría ni texto delante.
+_LINEA_PREGUNTA = re.compile(
+    r"(?P<n>\*\*|__)?" + re.escape(MARCA_PREGUNTA) + r"(?P<cierre>(?(n)(?P=n)|))?(?P<resto>.*)\Z",
+    re.DOTALL,
+)
+_VALLA = re.compile(r" {0,3}(?P<valla>`{3,}|~{3,})")
+
+
+def _lineas_fuera_de_bloques(texto: str) -> list[tuple[int, str]]:
+    """(índice, línea) de las líneas que no están dentro de un bloque de código cercado.
+
+    Solo «\n» abre línea: los separadores que `str.splitlines` también acepta (U+2028,
+    \x1c…) no son saltos en Markdown y no deben poder colar una marca al inicio de línea.
+    """
+    lineas = [l[:-1] if l.endswith("\r") else l for l in texto.split("\n")]
+    fuera, abierta = [], None
+    for i, linea in enumerate(lineas):
+        valla = _VALLA.match(linea)
+        if abierta is None:
+            if valla:
+                abierta = valla["valla"]
+            else:
+                fuera.append((i, linea))
+        elif (valla and valla["valla"][0] == abierta[0] and len(valla["valla"]) >= len(abierta)
+              and not linea[valla.end():].strip()):
+            abierta = None
+    return fuera
+
+
+def pregunta_de(respuesta) -> str | None:
+    """La pregunta con que un obrero cerró su respuesta, o None.
+
+    Cuenta la **última** línea que empieza por la marca (también en negrita) fuera de un
+    bloque de código cercado, y todo lo que la sigue. Una marca a mitad de línea, sangrada,
+    citada en un bloque de código o sin texto detrás no cuenta.
+    """
+    if not isinstance(respuesta, str):
+        return None
+    lineas = [l[:-1] if l.endswith("\r") else l for l in respuesta.split("\n")]
+    for i, linea in reversed(_lineas_fuera_de_bloques(respuesta)):
+        marca = _LINEA_PREGUNTA.match(linea)
+        if marca:
+            resto = marca["resto"]
+            if marca["n"] and not marca["cierre"] and resto.rstrip().endswith(marca["n"]):
+                resto = resto.rstrip()[: -len(marca["n"])]
+            return "\n".join([resto, *lineas[i + 1:]]).strip() or None
+    return None
 
 
 def _viñetas(elementos: tuple[str, ...]) -> str:
     return "\n".join(f"- {e}" for e in elementos) if elementos else "- (ninguna)"
 
 
-def a_prompt(encargo: Encargo, modo: str) -> str:
+def _cambio(diff: Cambio | None) -> str:
+    if diff is None:
+        return ""
+    # Una valla más larga que cualquier racha de acentos graves del parche: el diff no
+    # puede cerrar el bloque y colar texto fuera de él.
+    rachas = re.findall(r"`+", diff.parche)
+    valla = "`" * max(3, 1 + max((len(r) for r in rachas), default=0))
+    return (
+        "\n## Cambio a revisar\n"
+        f"Diff identificado {diff.huella} sobre el commit {diff.base}. Tu carpeta actual "
+        "ya contiene este cambio aplicado; revisa este diff y no otro.\n\n"
+        f"{valla}diff\n{diff.parche}\n{valla}\n"
+    )
+
+
+def a_prompt(encargo: Encargo, modo: str, diff: Cambio | None = None) -> str:
     comprobar_modo(modo)
+    if diff is not None and modo != "revision":
+        raise ValueError("Solo una revisión lleva un cambio que revisar")
     return (
         "Eres un obrero que recibe un encargo de Janitor.\n"
         f"{_ALCANCE[modo]}\n"
@@ -176,4 +266,5 @@ def a_prompt(encargo: Encargo, modo: str) -> str:
         f"## Contexto\n{encargo.contexto or '(sin contexto adicional)'}\n\n"
         f"## Entregables\n{_viñetas(encargo.entregables)}\n\n"
         f"## Restricciones\n{_viñetas(encargo.restricciones)}\n"
+        f"{_cambio(diff)}"
     )

@@ -79,6 +79,53 @@ def test_prompt_lleva_el_encargo_y_los_limites_del_modo():
     assert encargo.a_prompt(tarea, "consulta") != encargo.a_prompt(tarea, "revision")
 
 
+def test_la_construccion_dice_al_obrero_como_pedir_una_decision_y_janitor_la_reconoce():
+    texto = encargo.a_prompt(encargo.validar(_datos()), "construccion")
+    # El obrero sabe con qué línea pedir una decisión; lo que escriba así, Janitor lo aparta.
+    assert encargo.MARCA_PREGUNTA in texto
+    respuesta = f"Hecho el esqueleto; las pruebas pasan.\n{encargo.MARCA_PREGUNTA} ¿SQLite o Postgres?\n- SQLite\n- Postgres"
+    assert encargo.pregunta_de(respuesta) == "¿SQLite o Postgres?\n- SQLite\n- Postgres"
+
+
+def test_el_encargo_de_construccion_autoriza_a_ejecutar_probar_instalar_y_corregir():
+    # Lo central de la decisión del dueño (2026-12-06): trabajar como en uso directo.
+    texto = encargo.a_prompt(encargo.validar(_datos()), "construccion").lower()
+    for verbo in ("ejecuta", "pruebas", "instala", "corrige", "autonomía"):
+        assert verbo in texto
+    for prohibicion in ("no ejecutes", "no instales", "no uses la red", "no uses git"):
+        assert prohibicion not in texto
+
+
+@pytest.mark.parametrize("respuesta, pregunta", [
+    # La última marca manda: una pregunta ya resuelta antes en el texto no cuenta.
+    (f"{encargo.MARCA_PREGUNTA} ¿vieja?\nResuelto.\n{encargo.MARCA_PREGUNTA} ¿nueva?", "¿nueva?"),
+    # En negrita, como la escriben a menudo los modelos.
+    (f"Hecho.\n**{encargo.MARCA_PREGUNTA}** ¿A o B?", "¿A o B?"),
+    (f"Hecho.\n**{encargo.MARCA_PREGUNTA} ¿A o B?**", "¿A o B?"),
+    # Una marca citada en un bloque de código después de la pregunta no la sustituye.
+    (f"{encargo.MARCA_PREGUNTA} ¿A?\n```\n{encargo.MARCA_PREGUNTA} ejemplo\n```", f"¿A?\n```\n{encargo.MARCA_PREGUNTA} ejemplo\n```"),
+])
+def test_pregunta_de_toma_la_ultima_marca_real(respuesta, pregunta):
+    assert encargo.pregunta_de(respuesta) == pregunta
+
+
+@pytest.mark.parametrize("respuesta", [
+    f"Así se pide:\n```text\n{encargo.MARCA_PREGUNTA} ¿ejemplo?\n```",
+    f"Así se pide:\n~~~~\n{encargo.MARCA_PREGUNTA} ¿ejemplo?\n~~~~\nfin",
+    f"Hecho.\u2028{encargo.MARCA_PREGUNTA} ¿colada?",
+    f"Hecho.\x1c{encargo.MARCA_PREGUNTA} ¿colada?",
+    f"Hecho.\x85{encargo.MARCA_PREGUNTA} ¿colada?",
+    None,
+    "",
+    "Todo hecho, sin dudas.",
+    f"Cito la regla: «{encargo.MARCA_PREGUNTA}» va al final.",
+    f"  {encargo.MARCA_PREGUNTA} sangrada no cuenta",
+    f"Listo.\n{encargo.MARCA_PREGUNTA}   \n",
+])
+def test_sin_marca_al_inicio_de_linea_o_sin_texto_no_hay_pregunta(respuesta):
+    assert encargo.pregunta_de(respuesta) is None
+
+
 # --- Línea de comando ----------------------------------------------------------------
 
 
@@ -92,8 +139,8 @@ def test_el_prompt_nunca_va_en_argv(nombre):
 
 
 @pytest.mark.parametrize("nombre", ADAPTADORES)
-@pytest.mark.parametrize("modo", ["construccion", "escritura", ""])
-def test_modos_que_escriben_o_desconocidos_se_rechazan(nombre, modo):
+@pytest.mark.parametrize("modo", ["escritura", "construcción", ""])
+def test_modos_desconocidos_se_rechazan(nombre, modo):
     with pytest.raises(ValueError):
         ADAPTADORES[nombre].construir_argv("obrero", modo=modo, carpeta=CARPETA)
     with pytest.raises(ValueError):
@@ -121,25 +168,53 @@ def _valor_de(argv, opcion):
 
 
 def test_claude_consulta_sin_herramientas_y_revision_solo_lectura():
+    lectura = {"Read", "Grep", "Glob"}
     for modo, _sesion, argv in _argvs(claude):
+        if modo == "construccion":
+            continue
         herramientas = _valor_de(argv, "--tools")
+        # Fuera de construcción, `--restricted` y `dontAsk`: nada de terminal ni de saltarse permisos.
+        assert "--restricted" in argv
+        assert _valor_de(argv, "--permission-mode") not in {"bypassPermissions", "acceptEdits", "auto"}
         if modo == "consulta":
             assert herramientas == ""
             assert "--allowedTools" not in argv
-        else:
-            concedidas = set(herramientas.split(","))
-            assert concedidas == set(_valor_de(argv, "--allowedTools").split(","))
-            assert concedidas <= {"Read", "Grep", "Glob"}
+            continue
+        concedidas = set(herramientas.split(","))
+        assert concedidas == set(_valor_de(argv, "--allowedTools").split(","))
+        assert concedidas <= lectura
+
+
+def test_claude_construye_como_en_uso_directo_con_barreras_que_no_quitan_capacidad():
+    # Decisión del dueño (2026-12-06): todas sus herramientas, terminal incluida, y sin
+    # pedir permiso en cada paso; nadie contesta preguntas a mitad de trabajo.
+    for modo, _sesion, argv in _argvs(claude):
+        if modo != "construccion":
+            continue
+        assert _valor_de(argv, "--tools") == "default"
+        assert _valor_de(argv, "--permission-mode") == "bypassPermissions"
+        # `--restricted` quitaría la terminal y rechaza `bypassPermissions`.
+        assert "--restricted" not in argv and "--allowedTools" not in argv
+        assert _valor_de(argv, "--disallowedTools") == "AskUserQuestion"
+        ajustes = json.loads(_valor_de(argv, "--settings"))
+        # Edit/Write no salen de la copia y la terminal va aislada donde se pueda, sin
+        # que la falta de aislamiento impida trabajar.
+        assert ajustes["permissions"]["blockWritesOutsideWorkingDirectories"] is True
+        assert ajustes["sandbox"]["enabled"] is True
+        assert ajustes["sandbox"]["failIfUnavailable"] is False
+        # El aislamiento no quita capacidad: una orden que choque con él puede repetirse
+        # fuera (valor por defecto de Claude Code), y la red no se recorta.
+        assert ajustes["sandbox"].get("allowUnsandboxedCommands", True) is True
+        assert "network" not in ajustes["sandbox"]
 
 
 def test_claude_sin_preguntas_ni_configuracion_ajena_y_con_sesion_guardada():
     for _modo, sesion, argv in _argvs(claude):
         assert argv[:4] == ["obrero", "-p", "--output-format", "json"]
-        assert _valor_de(argv, "--permission-mode") not in {"bypassPermissions", "acceptEdits", "auto"}
         assert _valor_de(argv, "--permission-prompts") == "none"
         assert _valor_de(argv, "--mcp-config") == '{"mcpServers":{}}'
         assert _valor_de(argv, "--setting-sources") == ""
-        for opcion in ("--strict-mcp-config", "--safe-mode", "--restricted", "--disable-slash-commands"):
+        for opcion in ("--strict-mcp-config", "--safe-mode", "--disable-slash-commands"):
             assert opcion in argv
         # `--bare` apaga la sesión de la suscripción; sin persistencia no hay reanudación.
         assert "--bare" not in argv and "--no-session-persistence" not in argv
@@ -161,7 +236,7 @@ def test_codex_revision_deja_leer_solo_lo_declarado():
     assert '":root"' not in perfil
 
 
-def test_codex_siempre_solo_lectura_y_sin_aprobaciones():
+def test_codex_escribe_solo_en_construccion_aislado_y_nunca_pide_aprobaciones():
     for _modo, sesion, argv in _argvs(codex):
         inicio = argv.index("exec")
         # `-a` solo existe como opción global, antes de `exec`.
@@ -175,8 +250,16 @@ def test_codex_siempre_solo_lectura_y_sin_aprobaciones():
             assert _valor_de_repetido(argv, "--disable", "shell_tool")
         else:
             assert 'default_permissions="janitor_obrero"' in argv
-            perfil = next(a for a in argv if a.startswith("permissions.janitor_obrero.filesystem="))
-            assert '":workspace_roots"={"."="read"}' in perfil and "write" not in perfil
+            if _modo == "revision":
+                perfil = next(a for a in argv if a.startswith("permissions.janitor_obrero.filesystem="))
+                assert '":workspace_roots"={"."="read"}' in perfil and "write" not in perfil
+                assert not any(".network." in a or ".extends=" in a for a in argv)
+            else:
+                # Como en uso directo (decisión del dueño, 2026-12-06): el perfil
+                # `:workspace` de Codex (escribe en su carpeta y temporales, aislado) más red.
+                assert 'permissions.janitor_obrero.extends=":workspace"' in argv
+                assert "permissions.janitor_obrero.network.enabled=true" in argv
+                assert not any(a.startswith("permissions.janitor_obrero.filesystem=") for a in argv)
         for peligro in ("workspace-write", "danger-full-access", "dangerously", "--approve-for-me", "--trust", "--search"):
             assert peligro not in texto
         assert "--json" in argv and argv[-1] == "-"

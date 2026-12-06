@@ -8,7 +8,9 @@ El aislamiento `read-only` de Codex deja **leer todo el disco**: solo impide esc
 Por eso no se usa. En consulta se le quita la herramienta de comandos (no puede leer
 nada); en revisión corre con un perfil de permisos propio que solo deja leer la carpeta
 del proyecto, lo mínimo del sistema y la instalación del propio Codex, sin escritura ni
-red. Comprobado en Linux con un archivo señuelo fuera de la carpeta.
+red. Comprobado en Linux con un archivo señuelo fuera de la carpeta. En construcción,
+que siempre es en una copia de trabajo, trabaja como en uso directo (``_permisos``; sin
+probar contra el programa real).
 """
 
 from __future__ import annotations
@@ -104,6 +106,18 @@ def _toml(texto: str) -> str:
 def _permisos(modo: str, legibles: tuple[str, ...]) -> list[str]:
     if modo == "consulta":
         return ["--disable", "shell_tool"]
+    if modo == "construccion":
+        # Decisión del dueño (2026-12-06): como en uso directo. El perfil `:workspace` de
+        # Codex lee el disco, ejecuta órdenes y escribe en su carpeta (la copia) y en los
+        # temporales; deja en solo lectura el `.git` de esa carpeta, y el `.git` del
+        # repositorio original queda fuera de lo escribible. Se le añade la red, que
+        # `:workspace` no da, para instalar dependencias. Con `-a never` una orden que el
+        # aislamiento bloquea falla sin pedir más permisos: nadie aprueba por el usuario.
+        return [
+            "-c", f'default_permissions="{_PERFIL}"',
+            "-c", f'permissions.{_PERFIL}.extends=":workspace"',
+            "-c", f"permissions.{_PERFIL}.network.enabled=true",
+        ]
     entradas = ['":minimal"="read"', '":workspace_roots"={"."="read"}']
     entradas += [f"{_toml(ruta)}=\"read\"" for ruta in legibles]
     return [
