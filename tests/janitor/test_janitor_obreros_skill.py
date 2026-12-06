@@ -46,6 +46,105 @@ def _indice(home: Path, monkeypatch, herramientas) -> set:
     return set(re.findall(r"^\s+- ([^:\s]+):", block, re.M))
 
 
+# ── Contrato entre el texto de la skill y el motor ──────────────────────────
+#
+# La skill le dice al agente qué parámetros, campos, modos y estados existen. Cada
+# tabla de su «Referencia rápida» se compara con el esquema o los datos reales; las
+# órdenes ``janitor obreros …`` que cita las comprueba ``test_janitor_proyectos_skills_doc``.
+
+DOC = cat.resolve(cat.load_catalog().by_id()[SKILL]) / "SKILL.md"
+
+
+def _filas(titulo: str) -> list[tuple[str, str]]:
+    """(primera celda, segunda celda) de cada fila de datos de la tabla bajo ``### titulo``."""
+    lineas = DOC.read_text(encoding="utf-8").splitlines()
+    inicio = lineas.index(f"### {titulo}") + 1
+    filas = []
+    for linea in lineas[inicio:]:
+        if linea.startswith("#"):
+            break
+        celdas = [c.strip() for c in linea.strip().strip("|").split("|")]
+        if linea.startswith("|") and len(celdas) >= 2 and not set(celdas[0]) <= {"-"}:
+            filas.append((celdas[0], celdas[1]))
+    assert filas[1:], f"la skill ya no tiene la tabla «{titulo}»: revisa esta prueba"
+    return filas[1:]  # sin la cabecera
+
+
+def _tabla(titulo: str) -> set[str]:
+    """Los términos entre comillas invertidas de la primera celda de cada fila."""
+    return {n for celda, _ in _filas(titulo) for n in re.findall(r"`([^`]+)`", celda)}
+
+
+def _numero(texto: str) -> int:
+    """El primer número de una celda; el punto es separador de miles («20.000»)."""
+    return int(re.search(r"\d[\d.]*", texto).group().replace(".", ""))
+
+
+def test_los_topes_que_cita_son_los_del_codigo():
+    """Cada cifra de la tabla «Topes» sale de la constante que la aplica."""
+    from janitor.obreros import ajustes, copias, encargo
+    from janitor.plugin import obreros as plugin
+
+    reales = {
+        "trabajos a la vez": ajustes.POR_DEFECTO_A_LA_VEZ,
+        "minutos por trabajo": ajustes.POR_DEFECTO_MINUTOS,
+        "trabajos que lista": plugin._RECIENTES,
+        "recorte de respuesta y pregunta en la lista": plugin._RECORTE_LISTA,
+        "recorte de respuesta y pregunta con": plugin._RECORTE_VER,
+        "encargo": encargo.LIMITE_ENCARGO_BYTES // 1024,
+        "diff de una revisión de copia": copias.TOPE_DIFF_REVISION // 1024,
+    }
+    citados = {}
+    for etiqueta, valor in _filas("Topes"):
+        clave = next((k for k in reales if etiqueta.startswith(k)), None)
+        assert clave is not None, f"tope sin constante conocida en la skill: {etiqueta!r}"
+        citados[clave] = _numero(valor)
+    assert citados == reales
+    # Las dos que van en KiB lo dicen.
+    assert all("KiB" in v for e, v in _filas("Topes") if e in ("encargo", "diff de una revisión de copia"))
+
+
+def test_los_parametros_que_cita_son_los_del_esquema_real():
+    from janitor.plugin import obreros as plugin
+
+    assert _tabla("Parámetros de `obreros_enviar`") == set(plugin.ESQUEMA_ENVIAR["parameters"]["properties"])
+    assert _tabla("Parámetros de `obreros_ver`") == set(plugin.ESQUEMA_VER["parameters"]["properties"])
+
+
+def test_los_modos_y_estados_que_cita_son_los_del_motor():
+    from janitor.obreros.encargo import MODOS
+    from janitor.obreros.registro import ESTADOS
+
+    assert _tabla("Modos") == set(MODOS)
+    assert _tabla("Estados") == set(ESTADOS)
+
+
+def test_los_campos_de_salida_que_cita_existen(tmp_path):
+    from janitor.obreros import copias, trabajos
+
+    trabajo = trabajos.Trabajo(id="t", ruta=tmp_path, datos={}, estado_datos={}, resultado=None, avisado=False)
+    entrega = copias.Entrega("c", "b", "h", (), b"", tmp_path / "p.patch")
+    assert _tabla("Campos del trabajo") <= set(trabajo.a_dict())
+    assert _tabla("Salida de `janitor obreros copia diff ID --json`") <= set(entrega.a_dict())
+
+
+def test_el_encargo_de_ejemplo_lo_acepta_el_validador_real():
+    from janitor.obreros.encargo import validar
+
+    bloques = re.findall(r"^```json\n(.*?)^```", DOC.read_text(encoding="utf-8"), re.M | re.S)
+    assert bloques, "la skill ya no trae un encargo de ejemplo: revisa esta prueba"
+    for bloque in bloques:
+        validar(json.loads(bloque))
+
+
+def test_la_descripcion_cumple_las_normas():
+    import yaml
+
+    fm = yaml.safe_load(DOC.read_text(encoding="utf-8").split("---", 2)[1])
+    assert fm["name"] == SKILL
+    assert len(fm["description"]) <= 60 and fm["description"].endswith(".")
+
+
 def test_la_entrada_del_catalogo_resuelve_y_va_en_creador_de_proyectos():
     catalog = cat.load_catalog()
     entrada = catalog.by_id()[SKILL]
