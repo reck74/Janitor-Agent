@@ -208,6 +208,35 @@ def test_enviar_y_esperar_de_punta_a_punta(home, tmp_path):
     assert datos["estado"] == "terminado" and datos["respuesta"] == "hola" and datos["origen"] == "conv"
 
 
+@pytest.mark.parametrize("cambios, final, esperado", [
+    ({}, "terminado", 0),
+    ({"is_error": True, "subtype": "error_during_execution"}, "bloqueado", 1),
+])
+def test_el_codigo_de_salida_sigue_al_estado_cuando_hubo_permisos_negados(home, tmp_path, cambios, final, esperado):
+    salida = {**SALIDA_CLAUDE, "permission_denials": [{"tool_name": "Read", "tool_use_id": "t1"}], **cambios}
+    cuerpo = f"import json, sys\nsys.stdin.read()\nsys.stdout.write({json.dumps(salida)!r})\n"
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    if sys.platform == "win32":
+        (bin_dir / "falso.py").write_text(cuerpo, encoding="utf-8")
+        ruta = bin_dir / "falso.cmd"
+        ruta.write_text(f'@"{sys.executable}" "{bin_dir / "falso.py"}" %*\r\n', encoding="utf-8")
+    else:
+        ruta = bin_dir / "falso"
+        ruta.write_text(f"#!{sys.executable}\n{cuerpo}", encoding="utf-8")
+        ruta.chmod(0o755)
+
+    codigo, consola = correr(
+        home, ["enviar", "--programa", "claude", "--modo", "consulta", "--encargo", "-", "--esperar", "--json"],
+        entrada=io.StringIO(json.dumps(ENCARGO)), detectar=detector(str(ruta)),
+    )
+    datos = consola.json()
+    assert (codigo, datos["estado"], datos["negadas"]) == (esperado, final, ["Read"]), datos
+    # En texto, el aviso se lee en la línea «Detalle».
+    codigo_ver, texto = correr(home, ["ver", datos["id"]])
+    assert codigo_ver == 0 and "Detalle:" in texto.texto and "Read" in texto.texto
+
+
 def test_rechazos_salen_con_codigo_1_y_error_en_json(home, tmp_path, monkeypatch):
     encargo = tmp_path / "encargo.json"
     encargo.write_text(json.dumps(ENCARGO), encoding="utf-8")
