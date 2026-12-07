@@ -3267,6 +3267,292 @@ function ProjectSkills({ ctx, detail, name }) {
   })
 }
 
+// --- Obreros en la vista del proyecto (F8-19) -----------------------------------
+// Read-only, one block per agent of the project's team (backend:
+// janitor/desktop_plugin/obreros.py, de_proyecto). Nothing here changes anything: the
+// function is switched on in the Obreros screen, and authorizing folders, sending,
+// cancelling and copies stay in the terminal (open decisions of the owner).
+
+const projectWorkersQuery = name => ['plugin:janitor', 'proyecto-obreros', name]
+
+/** The agent the Obreros screen opens on when it is reached from a project; used once. */
+let requestedWorkersProfile = null
+
+export function openWorkersFor(profile) {
+  requestedWorkersProfile = isValidProfileName(profile) ? profile : null
+  host.navigate(OBREROS_PATH)
+}
+
+function takeRequestedWorkersProfile() {
+  const profile = requestedWorkersProfile
+
+  requestedWorkersProfile = null
+
+  return profile
+}
+
+/** The team's blocks are shown for a project with a team: adopted, or adopted and «por revisar». */
+export function projectWorkersAllowed(situacion) {
+  return situacion === 'adoptado' || situacion === 'por_revisar'
+}
+
+/** `text` as one shell word: single quotes, with each `'` closed, escaped and reopened. */
+export function shellQuote(text) {
+  return `'${String(text).replaceAll("'", "'\\''")}'`
+}
+
+/** The command the user runs to authorize (or withdraw) `folder` for `profile`'s agent. Shown, never run. */
+export function authorizeCommand(profile, folder, verb = 'autorizar') {
+  const who = profile === MAIN_PROFILE ? 'janitor' : `janitor -p ${profile}`
+
+  return `${who} obreros ${verb} ${shellQuote(folder)}`
+}
+
+/**
+ * Whether this agent may send this project's folder for review, through which entries,
+ * and what a wider entry also lets through. `autorizada` is the engine's own verdict.
+ */
+export function authorizationView(profile, autorizacion, projectFolder) {
+  const entries = (Array.isArray(autorizacion?.entradas) ? autorizacion.entradas : []).filter(
+    e => e && typeof e.carpeta === 'string'
+  )
+  const own = entries.filter(e => e.tipo === 'proyecto')
+  const wide = entries.filter(e => e.tipo === 'contiene')
+  const parts = entries.filter(e => e.tipo === 'parte')
+  const authorized = autorizacion?.autorizada === true
+  // The engine also refuses some folders even when they are listed (root, home, credentials).
+  const listed = typeof autorizacion?.en_la_lista === 'boolean' ? autorizacion.en_la_lista : authorized
+  const refusal = typeof autorizacion?.rechazo === 'string' && autorizacion.rechazo ? autorizacion.rechazo : ''
+  const lines = []
+  const warnings = []
+
+  for (const e of own) {
+    lines.push(`Autorizada la carpeta de este proyecto: ${e.carpeta}`)
+  }
+
+  for (const e of wide) {
+    lines.push(`Autorizada porque lo está ${e.carpeta}, que contiene este proyecto.`)
+    warnings.push(
+      e.todos_los_proyectos
+        ? `${e.carpeta} es la carpeta de proyectos o una que la contiene: autoriza para revisión todos tus proyectos ` +
+            'de una vez, también los que añadas después, no solo este. Para limitarlo, retírala en tu terminal ' +
+            `(${authorizeCommand(profile, e.carpeta, 'retirar')}) y autoriza solo la carpeta de cada proyecto.`
+        : `${e.carpeta} autoriza para revisión todo lo que tiene dentro, no solo este proyecto.`
+    )
+  }
+
+  for (const e of parts) {
+    lines.push(`Solo está autorizada una parte: ${e.carpeta}. El proyecto entero no.`)
+  }
+
+  if (Number.isInteger(autorizacion?.total_entradas) && autorizacion.total_entradas > entries.length) {
+    lines.push('Hay más carpetas autorizadas que afectan a este proyecto; todas, en la pantalla Obreros.')
+  }
+
+  if (refusal) {
+    lines.push(
+      listed
+        ? `Autorizada, pero el motor la rechazará al enviar: ${refusal}`
+        : `Esta carpeta no se puede dar a un obrero: ${refusal}`
+    )
+  } else if (!authorized) {
+    lines.push(
+      'Este agente no puede pedir una revisión de este proyecto. Solo tú puedes autorizarlo, en tu terminal: ' +
+        authorizeCommand(profile, projectFolder)
+    )
+  }
+
+  let badge = { label: 'Sin autorizar para revisión', variant: 'outline' }
+
+  if (listed && refusal) {
+    badge = { label: 'Autorizada, pero el motor la rechazará', variant: 'destructive' }
+  } else if (authorized) {
+    badge = wide.length > 0 && own.length === 0
+      ? { label: 'Autorizado por una carpeta más amplia', variant: 'warn' }
+      : { label: 'Autorizado para revisión', variant: 'success' }
+  }
+
+  return { badge, lines, warnings }
+}
+
+function WorkerCopies({ copies, total }) {
+  if (copies.length === 0) {
+    return jsx('p', { style: S.help, children: 'Ninguna copia de trabajo sale de este proyecto.' })
+  }
+
+  return jsxs('div', {
+    style: S.list,
+    children: [
+      ...copies.map(c =>
+        jsxs(
+          'div',
+          {
+            style: D.session,
+            children: [
+              jsx('span', { style: S.name, children: `Copia ${c.id}` }),
+              jsx('span', {
+                style: S.meta,
+                children: `Commit base ${String(c.base ?? '').slice(0, 12)} · rama ${c.rama}` + (c.programa ? ` · la usa ${programLabel(c.programa)}` : '')
+              }),
+              jsx('span', { style: S.meta, children: `Copia en: ${c.arbol}` })
+            ]
+          },
+          `copia:${c.id}`
+        )
+      ),
+      total > copies.length ? jsx('p', { style: S.help, children: `Se muestran ${copies.length} de ${total}. Todas: janitor obreros copia lista.` }) : null
+    ]
+  })
+}
+
+function AgentWorkers({ ctx, member, profiles, projectFolder, now }) {
+  const agent = typeof member.agente === 'string' ? member.agente : ''
+  const known = profiles.find(p => p.nombre === agent)
+  const label = known ? profileLabel(known) : agent
+  const head = jsxs('div', {
+    style: S.head,
+    children: [
+      jsx('span', { style: S.name, children: member.rol ? `${label} — ${member.rol}` : label }),
+      member.existe && !member.error
+        ? jsx(Badge, { variant: member.activo ? 'success' : 'outline', children: member.activo ? 'Obreros activados' : 'Obreros desactivados' })
+        : null
+    ]
+  })
+
+  if (!member.existe) {
+    return jsx('section', {
+      style: S.row,
+      'aria-label': `Obreros de ${label}`,
+      children: [head, jsx('p', { style: S.note, children: 'Este agente ya no existe. Quítalo del equipo en «Equipo».' })]
+    })
+  }
+
+  if (member.error) {
+    return jsx('section', {
+      style: S.row,
+      'aria-label': `Obreros de ${label}`,
+      children: [head, jsx('p', { style: { ...S.error, wordBreak: 'break-word' }, children: String(member.error) })]
+    })
+  }
+
+  const auth = authorizationView(agent, member.autorizacion, projectFolder)
+  const jobs = Array.isArray(member.trabajos) ? member.trabajos : []
+  const total = Number.isInteger(member.total_trabajos) ? member.total_trabajos : jobs.length
+  const copies = Array.isArray(member.copias) ? member.copias : []
+  const valid = isValidProfileName(agent)
+
+  return jsxs('section', {
+    style: S.row,
+    'aria-label': `Obreros de ${label}`,
+    children: [
+      head,
+      member.activo
+        ? null
+        : jsx('p', { style: S.text, children: 'Desactivados: este agente no puede encargar nada a los obreros. Se activan en la pantalla Obreros.' }),
+      valid
+        ? jsx('div', {
+            style: S.actions,
+            children: jsx(Button, {
+              onClick: () => openWorkersFor(agent),
+              size: 'sm',
+              variant: 'secondary',
+              children: member.activo ? 'Abrir Obreros' : 'Abrir Obreros para activarlos'
+            })
+          })
+        : null,
+      jsxs('div', {
+        style: S.head,
+        children: [jsx('h3', { style: S.name, children: 'Revisión de este proyecto' }), jsx(Badge, { variant: auth.badge.variant, children: auth.badge.label })]
+      }),
+      ...auth.lines.map((line, index) => jsx('p', { style: S.meta, children: line }, `aut:${index}`)),
+      ...auth.warnings.map((line, index) => jsx('p', { style: { ...S.note, wordBreak: 'break-word' }, role: 'note', children: line }, `aviso:${index}`)),
+      jsx('h3', { style: S.name, children: 'Copias de trabajo de este proyecto' }),
+      jsx(WorkerCopies, { copies, total: Number.isInteger(member.total_copias) ? member.total_copias : copies.length }),
+      jsx('h3', { style: S.name, children: 'Trabajos en este proyecto' }),
+      jobs.length && valid
+        ? jsx('div', { style: S.list, children: jobs.map(job => jsx(JobRow, { ctx, job, now, profile: agent }, job.id)) })
+        : jsx('p', { style: S.help, children: 'Este agente no tiene trabajos en este proyecto.' }),
+      total > jobs.length
+        ? jsx('p', { style: S.help, children: `Se muestran ${jobs.length} de ${total}, los más recientes. Los anteriores: janitor obreros lista.` })
+        : null
+    ]
+  })
+}
+
+function ProjectWorkers({ ctx, detail, name, profiles }) {
+  const appProfile = useValue(host.state.profile)
+  const connectionId = useValue(host.state.connectionId)
+  const allowed = projectWorkersAllowed(detail.situacion)
+
+  const connection = useQuery({
+    queryKey: [...CONNECTION_QUERY, connectionId ?? '', appProfile ?? ''],
+    queryFn: () => resolveActiveConnection(globalThis.hermesDesktop, connectionId, appProfile || undefined),
+    retry: false,
+    staleTime: 60_000
+  })
+  const remote = isRemoteConnection(connection.data)
+  const local = connection.isSuccess === true && !remote
+
+  // Reading the record runs no program, so the block may follow running jobs.
+  const query = useQuery({
+    queryKey: projectWorkersQuery(name),
+    queryFn: () => ctx.rest(projectPath(name, '/obreros'), { timeoutMs: LIST_TIMEOUT_MS }),
+    enabled: allowed && local,
+    refetchInterval: PROJECTS_REFRESH_MS,
+    refetchIntervalInBackground: false,
+    retry: false
+  })
+  const data = query.data
+  const members = Array.isArray(data?.agentes) ? data.agentes.filter(m => m && typeof m.agente === 'string') : []
+  const now = Date.now() / 1000
+  let body
+
+  if (!allowed) {
+    body = jsx('p', { style: S.note, children: 'Adopta el proyecto para ver aquí los obreros de su equipo.' })
+  } else if (connection.isError) {
+    body = jsx('p', { style: S.error, children: OBREROS_ERRORS.unreachable })
+  } else if (!connection.isSuccess) {
+    body = jsx('p', { style: S.help, children: 'Conectando con el motor de Janitor…' })
+  } else if (remote) {
+    body = jsx('p', { style: S.note, children: 'Obreros solo funciona cuando Janitor corre en este mismo equipo.' })
+  } else if (query.isPending) {
+    body = jsx('p', { style: S.help, children: 'Leyendo los obreros del equipo…' })
+  } else if (query.isError && !data) {
+    body = jsx('p', { style: S.error, children: obrerosErrorText(query.error) })
+  } else {
+    body = jsx('div', {
+      style: S.list,
+      children: members.map(member =>
+        jsx(AgentWorkers, { ctx, member, now, profiles, projectFolder: data.ruta ?? detail.ruta }, `obreros:${member.agente}`)
+      )
+    })
+  }
+
+  return jsxs('div', {
+    style: D.section,
+    'aria-label': 'Obreros',
+    children: [
+      jsx('h2', { style: S.group, children: 'Obreros' }),
+      jsx('p', {
+        style: S.help,
+        children:
+          'Lo que cada agente del equipo puede encargar a Claude Code y a Codex en este proyecto, y lo que ya encargó. ' +
+          'Aquí solo se muestra: la función se activa en la pantalla Obreros; autorizar carpetas, cancelar trabajos y ' +
+          'crear o retirar copias de trabajo se hace en la terminal con janitor obreros.'
+      }),
+      allowed
+        ? jsx('p', {
+            style: S.help,
+            children:
+              'Un trabajo cuenta como de este proyecto si el obrero revisó esta carpeta o trabajó en una copia de trabajo ' +
+              'que sale de ella. Las consultas no usan ninguna carpeta: están solo en la pantalla Obreros.'
+          })
+        : null,
+      body
+    ]
+  })
+}
+
 function ProjectDetail({ ctx, name }) {
   const queryClient = useQueryClient()
   const [busy, setBusy] = useState(false)
@@ -3406,7 +3692,8 @@ function ProjectDetail({ ctx, name }) {
       jsx(ProjectSessions, { ctx, detail, name, profiles }),
       jsx(ProjectTasks, { ctx, detail, name }),
       jsx(CardEditor, { ctx, detail, name, onSaved: applied, onStale: () => applied(null) }),
-      jsx(ProjectSkills, { ctx, detail, name })
+      jsx(ProjectSkills, { ctx, detail, name }),
+      jsx(ProjectWorkers, { ctx, detail, name, profiles })
     ]
   })
 }
@@ -3876,10 +4163,19 @@ function JobRow({ ctx, profile, job, now }) {
         children: [
           jsx('span', { style: S.name, children: job.id }),
           jsx(Badge, { variant: view.variant, children: view.label }),
-          job.pregunta ? jsx(Badge, { variant: 'warn', children: 'Pide una decisión tuya' }) : null
+          job.pregunta ? jsx(Badge, { variant: 'warn', children: 'Pide una decisión tuya' }) : null,
+          job.sin_confirmar === true ? jsx(Badge, { variant: 'warn', children: 'Sin confirmar' }) : null
         ]
       }),
       jsx('p', { style: S.meta, children: jobMeta(job, now) }),
+      // Only the project view sends it: it reads without reconciling, so it says so instead.
+      job.sin_confirmar === true
+        ? jsx('p', {
+            style: S.note,
+            children:
+              'Sin confirmar: el proceso que llevaba este trabajo ya no está en marcha. Abre la pantalla Obreros para actualizar su estado.'
+          })
+        : null,
       job.copia ? jsx('p', { style: S.meta, children: `Copia de trabajo: ${job.copia}` }) : null,
       job.anterior ? jsx('p', { style: S.meta, children: `Sigue la conversación del trabajo ${job.anterior}` }) : null,
       job.detalle ? jsx('p', { style: S.text, children: job.detalle }) : null,
@@ -3973,7 +4269,8 @@ function makeObrerosPage(ctx) {
     const queryClient = useQueryClient()
     const appProfile = useValue(host.state.profile)
     const connectionId = useValue(host.state.connectionId)
-    const [chosenProfile, setChosenProfile] = useState(null)
+    // Reached from a project's «Abrir Obreros»: on that agent, once; the selector still changes it.
+    const [chosenProfile, setChosenProfile] = useState(takeRequestedWorkersProfile)
     const profile = chosenProfile ?? (isValidProfileName(appProfile) ? appProfile : MAIN_PROFILE)
 
     const connection = useQuery({
@@ -3994,6 +4291,11 @@ function makeObrerosPage(ctx) {
       refetchIntervalInBackground: false,
       retry: false
     })
+    // The agent asked for from a project is gone: back to the usual agent, as if opened from the menu.
+    if (chosenProfile !== null && query.isError && restStatus(query.error) === 404) {
+      setChosenProfile(null)
+    }
+
     const payload = query.data
     const profiles = Array.isArray(payload?.perfiles) ? payload.perfiles : [{ nombre: profile, principal: profile === MAIN_PROFILE }]
 

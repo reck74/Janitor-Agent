@@ -26,18 +26,22 @@ Reglas:
   y recortado; la pantalla lo pinta como texto.
 * Sin botones para enviar, cancelar, autorizar carpetas ni crear o retirar copias: eso
   sigue en la orden (decisiones abiertas del dueño). Carpetas y copias solo se muestran.
+* En la vista de un proyecto (F8-19, :func:`de_proyecto`) se enseña lo mismo, solo
+  lectura, por cada agente de su equipo y recortado a ese proyecto.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import os
 import threading
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 from janitor.obreros import ajustes as ajustes_mod
-from janitor.obreros import copias, deteccion, orden, registro, trabajos
+from janitor.obreros import copias, deteccion, orden, procesos, registro, trabajos
 from janitor.obreros.trabajos import Rechazo
 from janitor.plugin import obreros as herramientas
 
@@ -122,18 +126,23 @@ def _texto(valor, limite: int) -> str | None:
     return None if recortado is None else orden.a_la_vista(recortado)
 
 
+def _cadena(valor) -> str | None:
+    # El registro es un archivo que se puede editar a mano: lo que no es texto no se enseña.
+    return valor if isinstance(valor, str) else None
+
+
 def _fila(t: trabajos.Trabajo) -> dict:
     d = t.a_dict()
     return {
         "id": d["id"],
-        "programa": d["programa"],
-        "modo": d["modo"],
+        "programa": _cadena(d["programa"]),
+        "modo": _cadena(d["modo"]),
         "estado": d["estado"],
-        "creado": d["creado"],
-        "inicio": d["inicio"],
-        "fin": d["fin"],
-        "copia": d["copia"],
-        "anterior": d["anterior"],
+        "creado": _cadena(d["creado"]),
+        "inicio": _cadena(d["inicio"]),
+        "fin": _cadena(d["fin"]),
+        "copia": _cadena(d["copia"]),
+        "anterior": _cadena(d["anterior"]),
         "detalle": _texto(d["detalle"], herramientas._RECORTE_LISTA) or "",
         # Ya filtradas por forma de nombre de herramienta (``encargo.nombres_de_herramientas``).
         "negadas": d["negadas"],
@@ -262,3 +271,209 @@ def desactivar(home: Path) -> dict:
         raise ErrorDeObreros(409, NO_SE_GUARDA) from None
     _herramientas_al_dia()
     return estado(home)
+
+
+
+
+# ── En la vista de un proyecto (F8-19) ─────────────────────────────────────
+#
+# Solo lectura y por cada agente del equipo del proyecto: si tiene la función activada,
+# si el motor le dejaría revisar la carpeta del proyecto (y por qué entrada), las copias de
+# trabajo que salen del proyecto y sus trabajos. Esta vista no escribe ni mata nada: no
+# reconcilia (eso lo hace la pantalla Obreros). Un trabajo que figura activo pero cuyo
+# ejecutor ya no vive se marca «sin confirmar», mirándolo solo con lecturas.
+
+TOPE_TRABAJOS_PROYECTO = 20
+TOPE_COPIAS_PROYECTO = 20
+TOPE_ENTRADAS = 20
+
+SIN_ADOPTAR = "Adopta el proyecto para ver aquí los obreros de su equipo"
+NO_SE_LEE = ("No se pudieron leer los obreros de este agente: su configuración (config.yaml), o una carpeta "
+             "que hay que comprobar (una autorizada o la de configuración de Claude o Codex), no se puede "
+             "leer o tiene un error. Corrígelo; los demás agentes del equipo no se ven afectados.")
+NO_SE_LEE_REGISTRO = ("No se pudo leer el registro de obreros de este agente (su carpeta obreros no se puede "
+                      "leer). Revisa sus permisos; los demás agentes del equipo no se ven afectados.")
+# Lo que puede lanzar leer de disco lo de un agente: permisos y rutas imposibles (OSError),
+# formato, codificación o un NUL (ValueError, y UnicodeDecodeError, que lo es) y un bucle de
+# enlaces al resolver una ruta (RuntimeError en Python < 3.13; desde 3.13 es OSError).
+# Un error de programación (TypeError, KeyError, AttributeError…) no se tapa.
+_FALLOS_DE_LECTURA = (OSError, ValueError, RuntimeError)
+
+
+def _guardada(valor) -> Path | None:
+    """Una ruta guardada por el motor, tal cual: sin seguir enlaces que hoy apunten a otro
+    sitio. El motor ya la guardó resuelta; aquí solo se quitan «.» y «..» por escrito."""
+    if not isinstance(valor, str) or not valor or "\x00" in valor or not os.path.isabs(valor):
+        return None
+    return Path(os.path.normpath(valor))
+
+
+def _bajo(ruta: Path, base: Path) -> bool:
+    return ruta == base or ruta.is_relative_to(base)
+
+
+def trabajo_del_proyecto(trabajo: trabajos.Trabajo, proyecto: Path, copias_del_proyecto: frozenset[str],
+                         vistos: dict | None = None) -> bool:
+    """Si ``trabajo`` es de ``proyecto`` (ruta resuelta).
+
+    Los trabajos todavía no guardan a qué proyecto pertenecen (llegará con F8-18, que
+    sustituirá esta función por ese campo). Hasta entonces se deduce de dónde trabajó el
+    obrero: en una copia de trabajo que sale del proyecto (``copias_del_proyecto``), o, en
+    revisión, en la carpeta del proyecto o dentro de ella, comparando la ruta que guardó el
+    motor sin volver a seguir enlaces (uno creado después no cambia dónde se trabajó). Una
+    consulta no ve ninguna carpeta, y un trabajo cuya copia ya se retiró no se puede
+    atribuir: no son de ninguno. ``vistos`` guarda la respuesta por carpeta en una lectura.
+    """
+    copia = trabajo.datos.get("copia")
+    if copia is not None:
+        return isinstance(copia, str) and copia in copias_del_proyecto
+    if trabajo.datos.get("modo") != "revision":
+        return False
+    carpeta = trabajo.datos.get("carpeta")
+    if not isinstance(carpeta, str):
+        return False
+    if vistos is not None and carpeta in vistos:
+        return vistos[carpeta]
+    ruta = _guardada(carpeta)
+    suyo = ruta is not None and _bajo(ruta, proyecto)
+    if vistos is not None:
+        vistos[carpeta] = suyo
+    return suyo
+
+
+def sin_confirmar(trabajo: trabajos.Trabajo) -> bool:
+    """Un trabajo que figura activo pero cuyo ejecutor ya no vive: la reconciliación lo
+    cerraría. Se mira como ella (``trabajos._reconciliar_uno``), sin escribir ni matar nada."""
+    if not trabajo.activo:
+        return False
+    ejecutor = trabajos._ejecutor_de(trabajo)
+    if procesos.vive(ejecutor):
+        return False
+    if ejecutor is None:
+        creado = registro.instante(trabajo.datos.get("creado"))
+        if creado is not None and (datetime.now(timezone.utc) - creado).total_seconds() < trabajos.GRACIA_ARRANQUE:
+            return False
+    return True
+
+
+def _real(valor) -> Path | None:
+    """Una entrada autorizada, resuelta como la resuelve el motor al enviar, o None."""
+    if not isinstance(valor, str) or not valor or "\x00" in valor or not os.path.isabs(valor):
+        return None
+    return Path(valor).resolve()
+
+
+def _autorizacion(proyecto: Path, carpeta_proyectos: Path, conf: ajustes_mod.Ajustes, home: Path) -> dict:
+    """Si el motor dejaría revisar la carpeta del proyecto y por qué entradas.
+
+    El veredicto son las dos comprobaciones que hace el motor al enviar en revisión: que la
+    carpeta se pueda dar a un obrero (``comprobar_carpeta_revision``: ni la raíz ni tu
+    carpeta personal, nada con configuración o credenciales) y que esté en la lista
+    (``_autorizada``). ``tipo`` de cada entrada: ``proyecto`` (la propia carpeta),
+    ``contiene`` (una carpeta por encima, que autoriza también todo lo demás que haya
+    dentro) o ``parte`` (una subcarpeta: el proyecto entero no está autorizado).
+    """
+    entradas = []
+    for carpeta in conf.carpetas:
+        real = _real(carpeta)
+        if real is None:
+            continue
+        if trabajos._dentro(proyecto, real):
+            tipo = "proyecto" if trabajos._dentro(real, proyecto) else "contiene"
+        elif trabajos._dentro(real, proyecto):
+            tipo = "parte"
+        else:
+            continue
+        entradas.append({
+            "carpeta": carpeta,
+            "tipo": tipo,
+            "todos_los_proyectos": tipo == "contiene" and trabajos._dentro(carpeta_proyectos, real),
+        })
+    en_la_lista = trabajos._autorizada(proyecto, conf)
+    try:
+        trabajos.comprobar_carpeta_revision(str(proyecto), home)
+        rechazo = None
+    except trabajos.Rechazo as exc:
+        rechazo = str(exc)
+    return {
+        "autorizada": en_la_lista and rechazo is None,
+        "en_la_lista": en_la_lista,
+        "rechazo": rechazo,
+        "entradas": entradas[:TOPE_ENTRADAS],
+        "total_entradas": len(entradas),
+    }
+
+
+def _agente_en_proyecto(agente: str, rol: str, proyecto: Path, carpeta_proyectos: Path) -> dict:
+    from janitor.desktop_plugin import perfiles
+
+    base = {"agente": agente, "rol": rol}
+    try:
+        _nombre, home = perfiles.resolve_profile(agente)
+    except perfiles.UnknownProfile:
+        return {**base, "existe": False}
+    # Cualquier fallo al leer lo de este agente se queda en su ficha, con un texto fijo (sin
+    # mensajes del sistema); los demás agentes siguen.
+    try:
+        conf = ajustes_mod.leer(home)
+        autorizacion = _autorizacion(proyecto, carpeta_proyectos, conf, home)
+    except _FALLOS_DE_LECTURA:
+        return {**base, "existe": True, "error": NO_SE_LEE}
+    try:
+        registro_del_agente = _obreros_de(home, proyecto)
+    except _FALLOS_DE_LECTURA:
+        return {**base, "existe": True, "error": NO_SE_LEE_REGISTRO}
+    return {
+        **base,
+        "existe": True,
+        "error": None,
+        "activo": conf.activo,
+        "autorizacion": autorizacion,
+        **registro_del_agente,
+    }
+
+
+def _obreros_de(home: Path, proyecto: Path) -> dict:
+    """Copias y trabajos de ``proyecto`` en el registro de un agente (los dañados se omiten)."""
+    copias_suyas = []
+    for c in copias.listar(home):
+        origen = _guardada(c.origen)
+        if origen is not None and _bajo(origen, proyecto):
+            copias_suyas.append(c)
+    ids = frozenset(c.id for c in copias_suyas)
+    vistos: dict = {}
+    suyos = [t for t in trabajos.listar(home) if trabajo_del_proyecto(t, proyecto, ids, vistos)]
+    return {
+        "copias": [c.a_dict() for c in reversed(copias_suyas[-TOPE_COPIAS_PROYECTO:])],
+        "total_copias": len(copias_suyas),
+        "trabajos": [{**_fila(t), "sin_confirmar": sin_confirmar(t)}
+                     for t in reversed(suyos[-TOPE_TRABAJOS_PROYECTO:])],
+        "total_trabajos": len(suyos),
+    }
+
+
+def de_proyecto(nombre: str) -> dict:
+    """Los obreros de cada agente del equipo del proyecto ``nombre``, solo lectura.
+
+    Solo de un proyecto adoptado o «por revisar»: los dos tienen equipo, el que enseña la
+    sección Equipo. Uno sin adoptar no tiene equipo (``ProyectoSinAdoptar``, 409).
+    """
+    from janitor.proyectos import adopcion, equipo, estado
+
+    examen = adopcion.examinar(nombre)  # valida el nombre contra el disco
+    est = estado.leer()
+    entrada = est.proyectos.get(examen.ruta)
+    # Sin entrada en el estado no está adoptado (o se retiró justo ahora): no hay equipo.
+    if examen.situacion == adopcion.SIN_ADOPTAR or not isinstance(entrada, dict) or not est.carpeta:
+        raise equipo.ProyectoSinAdoptar(SIN_ADOPTAR)
+    proyecto = Path(examen.ruta).resolve()
+    carpeta_proyectos = Path(est.carpeta).resolve()
+    return {
+        "proyecto": examen.nombre,
+        "ruta": examen.ruta,
+        "situacion": examen.situacion,
+        "carpeta_proyectos": est.carpeta,
+        "agentes": [
+            _agente_en_proyecto(m.agente, m.rol, proyecto, carpeta_proyectos) for m in equipo.leer(entrada)
+        ],
+    }

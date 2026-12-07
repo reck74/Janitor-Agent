@@ -52,7 +52,7 @@ const STUBS = {
     export const useState = initial => {
       const hooks = globalThis.__hooks
       const slot = hooks.cursor++
-      if (!(slot in hooks.slots)) hooks.slots[slot] = initial
+      if (!(slot in hooks.slots)) hooks.slots[slot] = typeof initial === 'function' ? initial() : initial
       return [hooks.slots[slot], next => { hooks.slots[slot] = typeof next === 'function' ? next(hooks.slots[slot]) : next }]
     }
     export default {}
@@ -565,4 +565,336 @@ test('a job waiting for a decision says how to answer from a chat and from the t
 
   assert.match(view.all, /Si lo encargó Janitor en un chat, contéstale allí/)
   assert.ok(view.all.includes(`janitor obreros reanudar ${ID} --encargo ARCHIVO.json`))
+})
+
+// --- F8-19: obreros in a project's view ---------------------------------------
+// Read-only block per agent of the team (backend: obreros.de_proyecto). Rendered inside
+// the real project page, so it also proves the block is wired into the view.
+
+const PROJECT = 'tienda'
+const PROJECT_DIR = '/home/u/proyectos/tienda'
+const PROJECT_KEY = `plugin:janitor/proyecto/${PROJECT}`
+const WORKERS_KEY = `plugin:janitor/proyecto-obreros/${PROJECT}`
+const OTHER_ID = '20261207-111500-0f0e0d0c'
+
+const UNREADABLE =
+  'No se pudieron leer los obreros de este agente: su configuración (config.yaml), o una carpeta que hay que comprobar ' +
+  '(una autorizada o la de configuración de Claude o Codex), no se puede leer o tiene un error. Corrígelo; los demás ' +
+  'agentes del equipo no se ven afectados.'
+
+const DETAIL = {
+  nombre: PROJECT,
+  ruta: PROJECT_DIR,
+  situacion: 'adoptado',
+  equipo: [{ agente: 'default', rol: 'principal' }, { agente: 'obra', rol: 'revisor' }],
+  git: null,
+  ficha: null,
+  error_ficha: '',
+  huella: 'h',
+  huella_edicion: 'e',
+  instrucciones: []
+}
+
+const WORKERS = {
+  proyecto: PROJECT,
+  ruta: PROJECT_DIR,
+  situacion: 'adoptado',
+  carpeta_proyectos: '/home/u/proyectos',
+  agentes: [
+    {
+      agente: 'default', rol: 'principal', existe: true, error: null, activo: true,
+      autorizacion: { autorizada: true, entradas: [{ carpeta: PROJECT_DIR, tipo: 'proyecto', todos_los_proyectos: false }], total_entradas: 1 },
+      copias: [{ id: '20261207-090000-aaaabbbb', origen: PROJECT_DIR, base: 'a'.repeat(40), rama: 'janitor-obrero/x', arbol: '/home/u/.janitor/obreros/copias/x/arbol', programa: 'claude' }],
+      total_copias: 1,
+      trabajos: [JOB],
+      total_trabajos: 1
+    },
+    {
+      agente: 'obra', rol: 'revisor', existe: true, error: null, activo: false,
+      autorizacion: { autorizada: true, entradas: [{ carpeta: '/home/u/proyectos', tipo: 'contiene', todos_los_proyectos: true }], total_entradas: 1 },
+      copias: [],
+      total_copias: 0,
+      trabajos: [{ ...JOB, id: OTHER_ID, pregunta: null, negadas: [] }],
+      total_trabajos: 45
+    },
+    { agente: 'ido', rol: 'antiguo', existe: false },
+    { agente: 'roto', rol: 'x', existe: true, error: UNREADABLE }
+  ]
+}
+
+/** Expand function components into plain nodes (same hook order as a render). */
+function expand(node) {
+  if (node === null || node === undefined || typeof node !== 'object') {
+    return node
+  }
+
+  if (Array.isArray(node)) {
+    return node.map(expand)
+  }
+
+  if (typeof node.t === 'function' && !node.t.displayName) {
+    return expand(node.t(node.p ?? {}))
+  }
+
+  return node.p ? { ...node, p: { ...node.p, children: expand(node.p.children) } } : node
+}
+
+function findLabelled(node, label) {
+  if (!node || typeof node !== 'object') {
+    return null
+  }
+
+  if (Array.isArray(node)) {
+    for (const child of node) {
+      const found = findLabelled(child, label)
+
+      if (found) {
+        return found
+      }
+    }
+
+    return null
+  }
+
+  return node.p?.['aria-label'] === label ? node : findLabelled(node.p?.children, label)
+}
+
+/** The project page, and its «Obreros» block on its own. */
+function drawProject() {
+  globalThis.__hooks.cursor = 0
+  const page = registered().find(c => c.area === sdk.ROUTES_AREA && c.data.path === '/proyecto')
+  const tree = expand(page.render())
+  const block = findLabelled(tree, 'Obreros')
+  const rendered = block ? render(block) : { text: [], buttons: [], inputs: [], pres: [], raw: [] }
+
+  return { ...rendered, all: rendered.text.join(' | '), found: Boolean(block) }
+}
+
+function projectScreen({ connection = { mode: 'local' }, detail = DETAIL, workers = { data: WORKERS, isSuccess: true }, extra = {} } = {}) {
+  globalThis.__hooks = { slots: [], cursor: 0 }
+  sdk.world.rest = []
+  sdk.world.restError = null
+  sdk.world.queries = {}
+  sdk.world.cache = {
+    [connectionKey()]:
+      connection === 'pendiente'
+        ? { isPending: true }
+        : connection === 'fallida'
+          ? { isError: true, error: new Error('x') }
+          : { data: connection, isSuccess: true },
+    'plugin:janitor/proyecto-elegido': { data: PROJECT, isSuccess: true },
+    [PROJECT_KEY]: { data: detail, isSuccess: true },
+    'plugin:janitor/agentes': { data: { perfiles: [{ nombre: 'default', principal: true }, { nombre: 'obra' }] }, isSuccess: true },
+    ...extra
+  }
+
+  if (workers) {
+    sdk.world.cache[WORKERS_KEY] = workers
+  }
+
+  return drawProject()
+}
+
+test('a project view shows, read-only, the obreros of each agent of its team', () => {
+  const view = projectScreen()
+
+  assert.ok(view.found, 'the project view has an «Obreros» block')
+
+  for (const expected of [
+    'Obreros activados', 'Obreros desactivados',
+    `Autorizada la carpeta de este proyecto: ${PROJECT_DIR}`, 'Autorizado para revisión',
+    'Autorizado por una carpeta más amplia',
+    '20261207-090000-aaaabbbb', ID, OTHER_ID, 'Pide una decisión tuya', 'Se le negaron permisos: Bash.',
+    'Se muestran 1 de 45, los más recientes. Los anteriores: janitor obreros lista.',
+    'Este agente ya no existe. Quítalo del equipo en «Equipo».',
+    UNREADABLE
+  ]) {
+    assert.ok(view.all.includes(expected), expected)
+  }
+
+  assert.match(view.all, /es la carpeta de proyectos o una que la contiene: autoriza para revisión todos tus proyectos de una vez/)
+  assert.ok(view.all.includes("janitor -p obra obreros retirar '/home/u/proyectos'"))
+  // Nothing changes anything here: the only actions open the Obreros screen or a result.
+  const labels = [...new Set(view.buttons.map(b => b.children))].sort()
+  assert.deepEqual(labels, ['Abrir Obreros', 'Abrir Obreros para activarlos', 'Ver el resultado'].sort())
+  assert.deepEqual(view.raw, [])
+})
+
+test('the block asks nothing for a project without a team, nor of a backend that is not local', () => {
+  const unadopted = projectScreen({ detail: { ...DETAIL, situacion: 'sin_adoptar', equipo: [] }, workers: null })
+
+  assert.equal(sdk.world.queries[WORKERS_KEY].enabled, false)
+  assert.match(unadopted.all, /Adopta el proyecto para ver aquí los obreros de su equipo/)
+
+  const remote = projectScreen({ connection: { mode: 'remote' }, workers: null })
+  assert.equal(sdk.world.queries[WORKERS_KEY].enabled, false)
+  assert.match(remote.all, /solo funciona cuando Janitor corre en este mismo equipo/)
+
+  projectScreen({ connection: 'pendiente', workers: null })
+  assert.equal(sdk.world.queries[WORKERS_KEY].enabled, false)
+
+  projectScreen({ detail: { ...DETAIL, situacion: 'por_revisar' }, workers: null })
+  assert.equal(sdk.world.queries[WORKERS_KEY].enabled, true)
+  // Reading the record runs no program: no detection is mounted from a project.
+  assert.equal(PROGRAMS_KEY in sdk.world.queries, false)
+
+  const pending = projectScreen({ workers: null })
+  assert.equal(sdk.world.queries[WORKERS_KEY].enabled, true)
+  assert.match(pending.all, /Leyendo los obreros del equipo/)
+})
+
+test('«Abrir Obreros» goes to the Obreros screen on that agent', () => {
+  const view = projectScreen()
+  const open = view.buttons.find(b => b.children === 'Abrir Obreros para activarlos')
+
+  open.onClick()
+  assert.equal(sdk.world.navigated, plugin.OBREROS_PATH)
+  screen({})
+  assert.ok(OBREROS_KEY('obra') in sdk.world.queries)
+  assert.equal(OBREROS_KEY('default') in sdk.world.queries, false)
+
+  plugin.openWorkersFor('../x')
+  screen({})
+  assert.ok(OBREROS_KEY('default') in sdk.world.queries)
+  plugin.openWorkersFor(null)
+})
+
+test('the agent asked for from a project is used once, and a gone one falls back to the usual agent', () => {
+  plugin.openWorkersFor('obra')
+  screen({})
+  assert.ok(OBREROS_KEY('obra') in sdk.world.queries)
+
+  // Opened again from the menu: the usual agent, not the one asked for before.
+  screen({})
+  assert.ok(OBREROS_KEY('default') in sdk.world.queries)
+  assert.equal(OBREROS_KEY('obra') in sdk.world.queries, false)
+
+  plugin.openWorkersFor('ido')
+  screen({ jobs: { [OBREROS_KEY('ido')]: { isError: true, error: new Error('404: {"detail":"Ese agente ya no existe"}') } } })
+  assert.ok(OBREROS_KEY('ido') in sdk.world.queries)
+  sdk.world.queries = {}
+  draw()
+  assert.ok(OBREROS_KEY('default') in sdk.world.queries)
+  assert.equal(OBREROS_KEY('ido') in sdk.world.queries, false)
+})
+
+test('a command to copy is one shell word, whatever the folder is called', () => {
+  const folder = `/home/u/proyectos/a $(rm) \`x\` "y" 'z'`
+  const command = plugin.authorizeCommand('obra', folder)
+
+  assert.equal(command, `janitor -p obra obreros autorizar '/home/u/proyectos/a $(rm) \`x\` "y" '\\''z'\\'''`)
+  // Undo the quoting the way a POSIX shell does: what reaches janitor is the folder, unchanged.
+  const word = command.slice('janitor -p obra obreros autorizar '.length)
+  assert.equal(word.replace(/'\\''/g, "\u0000").replace(/^'|'$/g, '').replace(/\u0000/g, "'"), folder)
+})
+
+test('a job the view could not confirm says so, and how to update it', () => {
+  const stale = { ...JOB, id: OTHER_ID, estado: 'en_curso', pregunta: null, negadas: [], sin_confirmar: true }
+  const workers = { ...WORKERS, agentes: [{ ...WORKERS.agentes[0], trabajos: [stale] }] }
+  const view = projectScreen({ workers: { data: workers, isSuccess: true } })
+
+  assert.ok(view.text.includes('Sin confirmar'), 'the badge')
+  assert.match(view.all, /el proceso que llevaba este trabajo ya no está en marcha\. Abre la pantalla Obreros para actualizar su estado/)
+
+  const fine = projectScreen()
+  assert.doesNotMatch(fine.all, /Sin confirmar/i)
+})
+
+test('a listed folder the engine would refuse is not shown as authorized', () => {
+  const reason = 'La carpeta «/home/u/proyectos/tienda» es o contiene configuración personal o de Janitor (credenciales incluidas): el obrero no puede verla'
+  const view = plugin.authorizationView(
+    'default',
+    { autorizada: false, en_la_lista: true, rechazo: reason, entradas: [{ carpeta: PROJECT_DIR, tipo: 'proyecto' }], total_entradas: 1 },
+    PROJECT_DIR
+  )
+
+  assert.deepEqual(view.badge, { label: 'Autorizada, pero el motor la rechazará', variant: 'destructive' })
+  assert.ok(view.lines.includes(`Autorizada, pero el motor la rechazará al enviar: ${reason}`))
+  // Authorizing again would not help: no command to copy.
+  assert.equal(view.lines.some(l => l.includes('obreros autorizar')), false)
+})
+
+test('its own folder wins over a wider one, and what is cut is said', () => {
+  const both = plugin.authorizationView(
+    'obra',
+    {
+      autorizada: true,
+      entradas: [{ carpeta: PROJECT_DIR, tipo: 'proyecto' }, { carpeta: '/home/u/proyectos', tipo: 'contiene', todos_los_proyectos: true }],
+      total_entradas: 3
+    },
+    PROJECT_DIR
+  )
+
+  assert.deepEqual(both.badge, { label: 'Autorizado para revisión', variant: 'success' })
+  assert.equal(both.warnings.length, 1) // the wider one is still warned about
+  assert.ok(both.lines.includes('Hay más carpetas autorizadas que afectan a este proyecto; todas, en la pantalla Obreros.'))
+
+  const copies = Array.from({ length: 2 }, (_, i) => ({ ...WORKERS.agentes[0].copias[0], id: `20261207-09000${i}-aaaabbbb` }))
+  const cut = projectScreen({ workers: { data: { ...WORKERS, agentes: [{ ...WORKERS.agentes[0], copias: copies, total_copias: 7 }] }, isSuccess: true } })
+  assert.ok(cut.all.includes('Se muestran 2 de 7. Todas: janitor obreros copia lista.'))
+  assert.doesNotMatch(projectScreen().all, /Todas: janitor obreros copia lista/)
+})
+
+test('a result is asked of that agent\'s job route and shown as plain text', async () => {
+  const html = '<img src=x onerror=alert(1)>'
+  let view = projectScreen({ extra: { [JOB_KEY('obra', OTHER_ID)]: { data: { ...JOB, id: OTHER_ID, respuesta: html }, isSuccess: true } } })
+  const opens = view.buttons.filter(b => b.children === 'Ver el resultado')
+
+  assert.equal(opens.length, 2)
+  assert.equal(sdk.world.queries[JOB_KEY('obra', OTHER_ID)].enabled, false)
+  opens[1].onClick()
+  view = drawProject()
+
+  const query = sdk.world.queries[JOB_KEY('obra', OTHER_ID)]
+  assert.equal(query.enabled, true)
+  await query.queryFn()
+  assert.deepEqual(sdk.world.rest.map(r => r.pathname), [`/perfiles/obra/obreros/trabajos/${OTHER_ID}`])
+  assert.ok(view.pres.includes(html))
+  assert.deepEqual(view.raw, [])
+})
+
+test('which folder authorizes the project, and what a wider one lets through', () => {
+  const own = plugin.authorizationView('default', { autorizada: true, entradas: [{ carpeta: PROJECT_DIR, tipo: 'proyecto' }] }, PROJECT_DIR)
+  assert.deepEqual(own.badge, { label: 'Autorizado para revisión', variant: 'success' })
+  assert.deepEqual(own.warnings, [])
+
+  const all = plugin.authorizationView('obra', { autorizada: true, entradas: [{ carpeta: '/home/u/proyectos', tipo: 'contiene', todos_los_proyectos: true }] }, PROJECT_DIR)
+  assert.equal(all.badge.variant, 'warn')
+  assert.match(all.warnings[0], /autoriza para revisión todos tus proyectos de una vez/)
+
+  const above = plugin.authorizationView('obra', { autorizada: true, entradas: [{ carpeta: '/home/u', tipo: 'contiene', todos_los_proyectos: false }] }, PROJECT_DIR)
+  assert.match(above.warnings[0], /todo lo que tiene dentro, no solo este proyecto/)
+
+  const part = plugin.authorizationView('obra', { autorizada: false, entradas: [{ carpeta: `${PROJECT_DIR}/docs`, tipo: 'parte' }] }, PROJECT_DIR)
+  assert.equal(part.badge.label, 'Sin autorizar para revisión')
+  assert.ok(part.lines.some(l => l.includes(`janitor -p obra obreros autorizar '${PROJECT_DIR}'`)))
+  assert.ok(part.lines.some(l => l.includes('Solo está autorizada una parte')))
+
+  const none = plugin.authorizationView('default', undefined, PROJECT_DIR)
+  assert.ok(none.lines.some(l => l.endsWith(`janitor obreros autorizar '${PROJECT_DIR}'`)))
+  assert.equal(plugin.projectWorkersAllowed('sin_adoptar'), false)
+})
+
+test('nothing the block can show says Hermes or is left in English', () => {
+  const views = [
+    projectScreen(),
+    projectScreen({ workers: { data: { ...WORKERS, agentes: [] }, isSuccess: true } }),
+    projectScreen({ workers: { isError: true, error: new Error('x') } }),
+    projectScreen({ workers: { isError: true, error: new Error('409: {"detail":"Adopta el proyecto para ver aquí los obreros de su equipo"}') } }),
+    projectScreen({ connection: 'fallida', workers: null }),
+    projectScreen({ detail: { ...DETAIL, situacion: 'sin_adoptar' }, workers: null }),
+    projectScreen({
+      workers: { data: { ...WORKERS, agentes: [{ ...WORKERS.agentes[0], activo: false, trabajos: [], total_trabajos: 0, copias: [], total_copias: 0, autorizacion: { autorizada: false, entradas: [] } }] }, isSuccess: true }
+    })
+  ]
+
+  for (const view of views) {
+    assert.ok(view.found && view.text.length > 0)
+    assert.doesNotMatch(view.all, /hermes/i)
+    // «error» is also Spanish («error de formato», the engine's own message): not in this list.
+    assert.doesNotMatch(view.all, /\b(loading|retry|failed|not found|jobs?|workers?|enable|disable|undefined|null)\b/i)
+  }
+
+  assert.match(views[6].all, /Este agente no tiene trabajos en este proyecto/)
+  assert.match(views[6].all, /Ninguna copia de trabajo sale de este proyecto/)
 })
