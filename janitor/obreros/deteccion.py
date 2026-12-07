@@ -12,10 +12,12 @@ import json
 import os
 import re
 import subprocess
+import sys
 from dataclasses import dataclass
 from typing import Callable
 
 from janitor.obreros.encargo import entorno_comun
+from janitor.obreros.procesos import comprobar_lanzador
 
 PROGRAMAS = ("claude", "codex")
 
@@ -87,7 +89,35 @@ def buscar_programa(nombre: str) -> str | None:
             *windows_user_program_dirs(),
         ),
     )
-    return resolucion.command[0] if resolucion.command else None
+    windows = sys.platform == "win32"
+    pathext = os.environ.get("PATHEXT") or _PATHEXT_WINDOWS
+    for candidato in resolucion.present:
+        ruta = lanzable(candidato.value, windows=windows, pathext=pathext)
+        if ruta is not None:
+            # En Windows las carpetas conocidas se escriben con «/» y se unen con «\».
+            return os.path.normpath(ruta)
+    return None
+
+
+_PATHEXT_WINDOWS = ".COM;.EXE;.BAT;.CMD"
+
+
+def lanzable(
+    ruta: str, *, windows: bool, pathext: str, existe: Callable[[str], bool] = os.path.isfile,
+) -> str | None:
+    """La ruta que de verdad se puede lanzar, o ``None``.
+
+    En Windows solo arranca un archivo con una extensión de PATHEXT. npm deja en su carpeta
+    global, junto a ``codex.cmd``, un guion ``codex`` sin extensión para shells POSIX; el
+    localizador lo da por bueno al buscar en las carpetas conocidas (en Windows todo archivo
+    pasa por «ejecutable»), y lanzarlo falla. Se cambia por su hermano con extensión.
+    """
+    if not windows:
+        return ruta
+    extensiones = [e for e in pathext.split(";") if e]
+    if any(ruta.lower().endswith(e.lower()) for e in extensiones):
+        return ruta
+    return next((ruta + e for e in extensiones if existe(ruta + e)), None)
 
 
 def ejecutar_programa(argv: list[str], timeout: float) -> tuple[int, str, str]:
@@ -177,6 +207,13 @@ def detectar(
             nombre, None, None, None, None,
             f"No está instalado: no se encontró «{nombre}».",
         )
+
+    # Las órdenes de la detección son fijas: solo la ruta del lanzador puede tener algo que
+    # cmd.exe interpretaría. Ni se ejecuta, y el usuario ve la causa y el remedio.
+    try:
+        comprobar_lanzador([ruta])
+    except ValueError as exc:
+        return Programa(nombre, ruta, None, None, None, f"Instalado, pero no se puede usar: {exc}")
 
     version = None
     salida_version = _correr(ejecutar, [ruta, "--version"])

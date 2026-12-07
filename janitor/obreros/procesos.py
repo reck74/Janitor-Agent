@@ -71,6 +71,36 @@ def opciones_desligado() -> dict:
     return {"start_new_session": True}
 
 
+# Un `.cmd`/`.bat` no se ejecuta directamente: Windows lo pasa a `cmd.exe`, que vuelve a leer
+# la línea de órdenes con sus propias reglas. Python entrecomilla para los programas normales,
+# no para `cmd.exe`, así que en un argumento estos caracteres se toman como órdenes o
+# variables (`R&D` sin espacios ni comillas parte la línea en dos órdenes). Es el caso de los
+# lanzadores que npm deja en `%APPDATA%\npm`. Las comillas no van en la lista: una ruta de
+# Windows no puede llevarlas, y las de los ajustes JSON de los adaptadores son fijas y no
+# rodean ninguno de estos caracteres.
+_EXTENSIONES_POR_LOTES = (".cmd", ".bat")
+_PELIGROSOS_POR_LOTES = frozenset("%!^&|<>\r\n")
+
+
+def comprobar_lanzador(argv: list[str]) -> None:
+    """Rechaza (``ValueError``) lanzar por un archivo por lotes un argumento que ``cmd.exe``
+    interpretaría. Se decide por el nombre del ejecutable, no por el sistema: fuera de
+    Windows solo afecta a un ejecutable que se llame así."""
+    # Windows ignora los puntos y espacios finales del nombre: `codex.cmd.` es `codex.cmd`.
+    if not argv or not argv[0].rstrip(". ").lower().endswith(_EXTENSIONES_POR_LOTES):
+        return
+    # El propio lanzador también: en `C:\R&D\npm\codex.cmd`, sin espacios, nadie lo entrecomilla.
+    for argumento in argv:
+        malos = sorted(set(argumento) & _PELIGROSOS_POR_LOTES)
+        if malos:
+            visibles = " ".join(repr(c)[1:-1] for c in malos)
+            raise ValueError(
+                f"«{argv[0]}» es un lanzador por lotes de Windows y «{argumento}» "
+                f"lleva caracteres que cmd.exe interpretaría ({visibles}). Cambia el nombre de "
+                "la carpeta o instala el programa con su instalador nativo (.exe)."
+            )
+
+
 def _grupos_encabezados(raices) -> list[int]:
     """Grupos que encabezan las raíces. Se anotan antes de matar: muerto el líder, su grupo
     sigue existiendo con los nietos que cambiaron de padre, y la señal al grupo los alcanza."""
