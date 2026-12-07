@@ -1,7 +1,8 @@
 """Backend of the Janitor desktop plugin: the "Servicios" screen, plus the
 "Skills" and "Agentes" routes of :mod:`janitor.desktop_plugin.perfiles`, the
 "Proyectos" routes of :mod:`janitor.desktop_plugin.proyectos` and the "Obreros"
-routes of :mod:`janitor.desktop_plugin.obreros`.
+routes of :mod:`janitor.desktop_plugin.obreros` (also the read-only obreros block of
+a project's view, ``/proyectos/{nombre}/obreros``).
 
 Mounted by Hermes at ``/api/plugins/janitor/`` through the shim
 ``assets/plugins/janitor/dashboard/plugin_api.py`` (seeded into the home by
@@ -398,5 +399,11 @@ def build_router(runner: Runner = subprocess.run, root: Path = services.SERVICES
     @router.post("/perfiles/{perfil}/obreros/desactivar")
     def deactivate_workers(perfil: str) -> dict:
         return _obreros(lambda: obreros.desactivar(_home_de(perfil)))
+
+    # Obreros de cada agente del equipo, en la vista de un proyecto (F8-19). Solo lectura;
+    # el resultado de un trabajo se pide con la ruta de arriba, como en la pantalla Obreros.
+    @router.get("/proyectos/{nombre}/obreros")
+    def get_project_workers(nombre: str) -> dict:
+        return _proyectos(obreros.de_proyecto, nombre)
 
     return router
