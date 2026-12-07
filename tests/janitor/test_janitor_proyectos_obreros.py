@@ -336,7 +336,12 @@ def _salvo_root() -> None:
         pytest.skip("como root se lee cualquier archivo")
 
 
-@pytest.mark.parametrize("como", ["formato", "nulo", "no_utf8", "sin_permiso", "bucle"])
+# `chmod(0)` no quita la lectura en Windows (allí los permisos son ACL): el caso sin permiso se
+# prueba donde el sistema lo hace cumplir.
+_SIN_PERMISO = pytest.param("sin_permiso", marks=pytest.mark.linux_only)
+
+
+@pytest.mark.parametrize("como", ["formato", "nulo", "no_utf8", _SIN_PERMISO, "bucle"])
 def test_un_config_roto_se_queda_en_ese_agente_con_un_texto_fijo(cliente, raiz, carpeta, como):
     otro = _agente(raiz, "otro")
     tienda = _adoptado(cliente, carpeta, "tienda",
@@ -370,6 +375,7 @@ def test_un_bucle_de_enlaces_en_la_configuracion_del_programa_no_tumba_la_vista(
     assert {a["error"] for a in agentes.values()} == {pantalla.NO_SE_LEE}
 
 
+@pytest.mark.linux_only  # `chmod(0)` no quita la lectura en Windows
 def test_un_registro_de_obreros_ilegible_se_queda_en_ese_agente(cliente, raiz, carpeta):
     _salvo_root()
     otro = _agente(raiz, "otro")
