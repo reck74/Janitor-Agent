@@ -1401,6 +1401,19 @@ si la aserción falla. Lo que comprueban no cambia.
 salida del doble); que `%~dp0` se expanda bien con acentos en una consola de verdad (es como
 funcionan los de npm, pero aquí no se ha visto); el CI de macOS de este PR no se ha mirado.
 
+**Fallo ajeno encontrado en el segundo intento (HEAD `a200a66095`).** Las dos de obreros ya
+pasan; falló `test_janitor_proyectos.py::test_escrituras_simultaneas_no_se_pisan` (1 failed,
+1207 passed, 331 skipped): faltaba `/p/1` porque un hilo murió con `PermissionError: [Errno
+13]` en `os.write(fd, b"\0")` de `janitor/proyectos/estado.py::_bloqueo`. Defecto de
+Proyectos (F8-01), anterior a este PR e intermitente: si el `.lock` está vacío, dos hilos lo
+ven vacío, uno escribe el byte y lo bloquea, y la escritura del otro cae en un rango
+bloqueado, que Windows niega en lugar de esperar. **Arreglo:** no se escribe nada; se bloquea
+el byte 0 aunque el archivo esté vacío, porque `_locking` («It's possible to lock bytes past
+end of file») y `LockFile` lo admiten. El contrato no cambia: la espera de ~10 s de
+`LK_LOCK` y `EstadoOcupado`. Es el único sitio de `janitor/` con `msvcrt.locking`. **Sin
+verificar:** no se ha ejecutado en Windows (lo dirá el siguiente CI, con la misma prueba como
+contrato); no hay prueba en Linux porque ejercer `msvcrt` exigiría fingir el sistema.
+
 ## 7. Decisiones del dueño (tomadas el 2026-11-25: se acepta cada propuesta)
 
 1. **Nombre** de la función y del comando. Propuesta: «obreros» (`janitor obreros`).
