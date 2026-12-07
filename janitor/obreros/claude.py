@@ -20,6 +20,7 @@ from .encargo import (
     comprobar_modo,
     comprobar_sesion,
     entorno_comun,
+    nombres_de_herramientas,
 )
 
 __all__ = ["MODOS", "Resultado", "construir_argv", "entorno", "analizar_salida", "preparar"]
@@ -43,7 +44,8 @@ _AISLAMIENTO = (
 # `--restricted` quita la terminal y rechaza `bypassPermissions`: solo fuera de construcción.
 # `dontAsk` niega todo lo que no esté en `--allowedTools`, y `--permission-prompts none`
 # garantiza que nadie aprueba por el usuario: lo que pediría permiso acaba en
-# `permission_denials` y el trabajo vuelve al director como «bloqueado».
+# `permission_denials`: si eso le impide terminar, el trabajo vuelve al director como
+# «bloqueado»; si termina igual, como «ok» con el aviso de lo negado (``analizar_salida``).
 _PERMISOS_LECTURA = ("--restricted", "--permission-mode", "dontAsk", "--permission-prompts", "none")
 
 # Construcción: sin pedir permiso en cada paso, como `--dangerously-skip-permissions`. Lo
@@ -58,7 +60,7 @@ _PERMISOS_LECTURA = ("--restricted", "--permission-mode", "dontAsk", "--permissi
 #   por el aislamiento, Claude puede repetirla fuera de él (no se fija
 #   `allowUnsandboxedCommands: false`): es una red contra descuidos, no un muro. Sin
 #   bubblewrap el trabajo corre sin él (`failIfUnavailable: false`) en vez de fallar.
-# `AskUserQuestion` se quita: nadie contestaría y el trabajo saldría «bloqueado»; la
+# `AskUserQuestion` se quita: nadie contestaría y la pregunta acabaría negada; la
 # pregunta va al final de la respuesta (``encargo.MARCA_PREGUNTA``).
 _AJUSTES_CONSTRUCCION = json.dumps({
     "permissions": {"blockWritesOutsideWorkingDirectories": True},
@@ -138,12 +140,8 @@ def _modelos(uso_por_modelo) -> tuple[str, ...]:
     return tuple(sorted(nombres))
 
 
-def _herramientas_negadas(negaciones) -> str:
-    nombres = sorted({
-        n.get("tool_name") for n in negaciones
-        if isinstance(n, dict) and isinstance(n.get("tool_name"), str)
-    })
-    return ", ".join(nombres) if nombres else "sin nombre"
+def _herramientas_negadas(negaciones) -> tuple[str, ...]:
+    return nombres_de_herramientas([n.get("tool_name") for n in negaciones if isinstance(n, dict)])
 
 
 def analizar_salida(stdout: str, returncode: int) -> Resultado:
@@ -164,17 +162,29 @@ def analizar_salida(stdout: str, returncode: int) -> Resultado:
     coste = float(coste) if type(coste) in (int, float) else None
     modelos = _modelos(datos.get("modelUsage"))
 
+    # Una negación no invalida un trabajo que terminó: en la primera prueba real (Claude Code
+    # 2.1.337) una construcción y una revisión acabaron con éxito y respuesta completa tras
+    # negárseles una sola escritura o lectura fuera de la carpeta, que es justo la barrera
+    # haciendo su trabajo. «bloqueado» queda para cuando no terminó y hubo negaciones.
     negaciones = datos.get("permission_denials")
-    if isinstance(negaciones, list) and negaciones:
+    negado = isinstance(negaciones, list) and bool(negaciones)
+    negadas = _herramientas_negadas(negaciones) if negado else ()
+    lista = ", ".join(negadas) or "sin nombre"
+    exito = datos.get("is_error") is False and datos.get("subtype") == "success" and returncode == 0
+    if exito and respuesta.strip():
+        estado = "ok"
+        detalle = f"Terminó, pero se le negó el permiso de: {lista}" if negado else ""
+    elif negado:
+        # No se afirma que el permiso fuera la causa: pudo acabar por otra (turnos, API).
         estado = "bloqueado"
-        detalle = f"Claude pidió permisos que no tiene: {_herramientas_negadas(negaciones)}"
-    elif datos.get("is_error") is not False or datos.get("subtype") != "success" or returncode != 0:
+        detalle = (
+            f"Claude no terminó ({datos.get('subtype')}, código {returncode}) "
+            f"y se le negaron permisos: {lista}"
+        )
+    elif not exito:
         estado = "error"
         detalle = f"Claude terminó con error ({datos.get('subtype')}, código {returncode})"
-    elif not respuesta.strip():
+    else:
         estado = "salida_invalida"
         detalle = "Claude terminó sin respuesta"
-    else:
-        estado = "ok"
-        detalle = ""
-    return Resultado(estado, respuesta, sesion, modelos, entrada, salida, coste, detalle)
+    return Resultado(estado, respuesta, sesion, modelos, entrada, salida, coste, detalle, negadas)

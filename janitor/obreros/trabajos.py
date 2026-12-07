@@ -35,6 +35,7 @@ from janitor.obreros.encargo import (
     comprobar_modelo,
     comprobar_modo,
     comprobar_sesion,
+    nombres_de_herramientas,
     pregunta_de,
     validar,
 )
@@ -132,6 +133,8 @@ class Trabajo:
             "respuesta": resultado.get("respuesta"),
             # La decisión que el obrero pide al usuario, si cerró con ella (``encargo.MARCA_PREGUNTA``).
             "pregunta": pregunta_de(resultado.get("respuesta")),
+            # Herramientas que el programa le negó; en un trabajo terminado, un aviso.
+            "negadas": list(nombres_de_herramientas(resultado.get("negadas"))),
             "sesion": resultado.get("sesion"),
             "modelos": resultado.get("modelos"),
             "tokens_entrada": resultado.get("tokens_entrada"),

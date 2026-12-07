@@ -70,6 +70,26 @@ class Resultado:
     tokens_salida: int | None
     coste_usd: float | None
     detalle: str
+    # Herramientas que el programa le negó durante el trabajo (``nombres_de_herramientas``).
+    # Con estado "ok" son un aviso: el trabajo terminó igual.
+    negadas: tuple[str, ...] = ()
+
+
+_NOMBRE_HERRAMIENTA = re.compile(r"[A-Za-z][A-Za-z0-9_.:-]{0,63}")
+_TOPE_NEGADAS = 10
+
+
+def nombres_de_herramientas(valor) -> tuple[str, ...]:
+    """Nombres de herramienta válidos de ``valor``, sin repetir, ordenados y con tope.
+
+    Salen de la salida del obrero y llegan al agente director: solo pasa lo que tiene forma
+    de nombre de herramienta (filtro por forma: sigue siendo dato ajeno, no instrucciones).
+    Un texto suelto no es una lista y no se trocea.
+    """
+    if not isinstance(valor, (list, tuple)):
+        return ()
+    nombres = {v for v in valor if isinstance(v, str) and _NOMBRE_HERRAMIENTA.fullmatch(v)}
+    return tuple(sorted(nombres)[:_TOPE_NEGADAS])
 
 
 def _lista_de_textos(valor, campo: str) -> tuple[str, ...]:

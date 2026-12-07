@@ -32,8 +32,9 @@ no está hecha**:
 | F7-06 | hecho y auditado sin reparos |
 | F7-07 | **auditada** (verificación final del auditor, 2026-12-06: sus 8 hallazgos cerrados; recorrido de los 8 pasos repetido con dobles; `scripts/run_tests.sh tests/janitor/` 66 archivos, 1451 pasan, 0 fallan, 24 saltadas; overlay 420 rutas limpio; catálogo 40/40; 15 mutaciones suyas: mueren las 9 de topes, sobreviven 4 de prosa de seguridad (sin prueba por decisión del supervisor), la cifra de 16.000 tokens fuera de la tabla y quitar `parche` del JSON de `retirar` (no la corrió contra `test_janitor_obreros_copias.py`); evidencia en `/var/tmp/janitor-e2e/f7-07-audit/final/`. Esta nota es del supervisor y no la revisó el auditor). Reabierta 2026-12-06 y puesta al día con F7-04. La skill (`janitor/skills/projects/janitor-obreros/SKILL.md`, versión 2.1.0; 2.0.0 en la primera pasada) enseña los tres modos, la copia que crea el usuario, construcción → aviso → `obreros_ver` → pregunta trasladada tal cual y `reanuda` → revisión cruzada de la copia por el otro programa → `copia diff` → entrega (Janitor no aplica el parche) → `copia retirar` por el usuario, los rechazos y los límites. Pruebas nuevas en `tests/janitor/test_janitor_obreros_skill.py` (contrato entre las tablas de la skill y el esquema de las herramientas, `Trabajo.a_dict`, `Entrega.a_dict`, `MODOS`, `ESTADOS` y `encargo.validar`). `scripts/run_tests.sh tests/janitor/` → 66 archivos, 1450 pasan, 0 fallan, 24 saltadas; overlay 420 rutas limpio; catálogo 40/40; 11 mutaciones, las 11 rojas; evidencia en `/var/tmp/janitor-e2e/f7-07/`. Sin cambios en `janitor/catalog.yaml` ni en `janitor-onboarding`. Primera auditoría: «auditada con salvedades». **Ronda 2 (2026-12-06, tras «auditada con salvedades»)**: el diff de la revisión de una copia lo añade Janitor al enviar y el agente no lo pega en `contexto`; aislamiento de Claude según su documentación en Linux y macOS, no en Windows nativo, y ninguno de los dos sistemas probado; al retirar, el parche se mueve y la ruta buena es la línea «Parche:» de `copia retirar` (campo `parche` con `--json`); cancelar es decisión del usuario y solo por `janitor obreros cancelar ID` si lo pide (no hay herramienta); «repite con --si» va dirigido al usuario, el agente nunca lo repite; `reanuda` con el id del último trabajo de esa conversación; repeticiones recortadas (268 → 250 líneas); tabla «Topes» con contrato contra `ajustes.POR_DEFECTO_A_LA_VEZ`, `POR_DEFECTO_MINUTOS`, `plugin._RECIENTES`, `_RECORTE_LISTA`, `_RECORTE_VER`, `encargo.LIMITE_ENCARGO_BYTES` y `copias.TOPE_DIFF_REVISION`. `scripts/run_tests.sh tests/janitor/` → 66 archivos, 1451 pasan, 0 fallan, 24 saltadas; overlay 420 rutas limpio; catálogo 40/40; 28 mutaciones, las 28 rojas (16 de topes, a los dos lados); evidencia en `/var/tmp/janitor-e2e/f7-07/ronda2/`. La prosa de seguridad de la skill no tiene prueba; se protege por revisión. Sin verificar: ningún modelo ha conducido la skill; Claude Code y Codex reales; macOS; Windows; reanudar con un id que no es el último. Antes: hecho y auditado sin reparos (primera entrega, solo consulta y revisión) |
 | F7-10 | a medias: falta la semilla y el aviso de activación en la app |
-| F7-11 | recorrido de solo lectura hecho en el terminal (6.5) y aprobación con usuario respondiendo (6.6); falta en la app y con construcción. **Sin auditar** |
-| F7-04 (construcción en copias de trabajo) | **auditada** (verificación final del auditor, 2026-12-06: los 8 hallazgos cerrados; `scripts/run_tests.sh tests/janitor/` 66 archivos, 1445 pasan, 0 fallan, 24 saltadas; overlay 418 rutas limpio; 13 mutaciones suyas, sobreviven 2 reglas de cercas sin prueba y 1 equivalente; evidencia en `/var/tmp/janitor-e2e/f7-04-libertad-audit/final/`. Abierto, menor: una cerca de código sin cerrar se traga una pregunta posterior; `**MARCA **` deja restos y `** MARCA**` no se reconoce; retirar una copia con `commondir` inválido deja su registro y su rama en el `.git` del usuario. Esta nota es del supervisor y no la revisó el auditor). Cambio por decisión del dueño (2026-12-06): los obreros construyen con libertad de uso directo (decisión 7.9; cuarta entrega en 6.7). La auditoría de la cuarta entrega la dejó «con salvedades»; corregidas en su «Ronda 2» (6.7). Sin verificar: Claude Code y Codex reales (en especial `--settings` junto a `--safe-mode` y `--setting-sources ""`, y `extends` por `-c` en Codex), macOS, Windows. Antes: **auditada con salvedades** (verificación final del auditor, 2026-12-05, evidencia en `/var/tmp/janitor-e2e/f7-04-audit/`, `r2/` y `r3/`; la primera auditoría la rechazó). Cifras del auditor, solo Linux y con dobles de los programas: `scripts/run_tests.sh tests/janitor/` → 66 archivos, 1422 pasan, 0 fallan, 24 saltadas; overlay 418 rutas, limpio; catálogo 40/40; `node --test` 510 pasan; `build.mjs --check` correcto. Salvedades abiertas: un filtro o un `include` escrito en el `.git/config` del usuario entre la lectura de la configuración y un `read-tree` (al crear y en el diff) se ejecuta — comprobado por el auditor; ningún obrero podía escribir ahí, y **desde el 2026-12-06 ya no es cierto**: Claude Code con terminal puede (ver «Cuarta entrega» en 6.7) —; un `.rompe` huérfano hace esperar hasta 10 s consumiendo CPU y sin respetar el tiempo de espera, y no tiene prueba; sin verificar: Claude Code y Codex reales, macOS, Windows, un EXDEV real y eventos de hooks que Git añada en el futuro. Historia: hecha (segunda entrega, 2026-12-05, tras el rechazo de la primera, más la tercera ronda por las salvedades de la segunda auditoría; subagente Opus, rama `janitor-app/obreros-f7-04`); evidencia y límites en 6.7. Solo Linux, con dobles de los programas |
+| F7-11 | recorrido de solo lectura hecho en el terminal (6.5) y aprobación con usuario respondiendo (6.6); **recorrido real con construcción hecho en el terminal, 2026-12-06 (6.8); sin auditar**; falta en la app y desde las herramientas del agente (`obreros_enviar`/`obreros_ver`) |
+| F7-14 (trabajo terminado que salía «bloqueado») | **auditada (verificación final del auditor, 2026-12-06: B1–B6 cerrados; `scripts/run_tests.sh tests/janitor/` 66 archivos, 1468 pasan, 0 fallan, 24 saltadas; overlay 420 rutas limpio; catálogo 40/40; 12 mutaciones suyas, sobreviven 2: quitar la condición `estado == "terminado"` de la marca del aviso —un fallido diría «terminó con permisos negados»— y el orden de las dos marcas; evidencia en `/var/tmp/janitor-e2e/obreros-bloqueado-audit/final/`. Sin verificar contra los programas reales. Nota del supervisor, no revisada por el auditor)** (2026-12-06, rama `janitor-app/obreros-bloqueado`): visto en 6.8; arreglo, ronda 2 y evidencia en 6.8, «Arreglo» |
+| F7-04 (construcción en copias de trabajo) | **auditada** (verificación final del auditor, 2026-12-06: los 8 hallazgos cerrados; `scripts/run_tests.sh tests/janitor/` 66 archivos, 1445 pasan, 0 fallan, 24 saltadas; overlay 418 rutas limpio; 13 mutaciones suyas, sobreviven 2 reglas de cercas sin prueba y 1 equivalente; evidencia en `/var/tmp/janitor-e2e/f7-04-libertad-audit/final/`. Abierto, menor: una cerca de código sin cerrar se traga una pregunta posterior; `**MARCA **` deja restos y `** MARCA**` no se reconoce; retirar una copia con `commondir` inválido deja su registro y su rama en el `.git` del usuario. Esta nota es del supervisor y no la revisó el auditor). Cambio por decisión del dueño (2026-12-06): los obreros construyen con libertad de uso directo (decisión 7.9; cuarta entrega en 6.7). La auditoría de la cuarta entrega la dejó «con salvedades»; corregidas en su «Ronda 2» (6.7). Observado el 2026-12-06 en Linux con Claude Code 2.1.337 y Codex 0.174.0 (6.8, un solo subagente, sin auditar): `--settings` se aplica junto a `--safe-mode` y `--setting-sources ""`, y Codex acepta `extends` por `-c`. Sin verificar: macOS, Windows. Antes: **auditada con salvedades** (verificación final del auditor, 2026-12-05, evidencia en `/var/tmp/janitor-e2e/f7-04-audit/`, `r2/` y `r3/`; la primera auditoría la rechazó). Cifras del auditor, solo Linux y con dobles de los programas: `scripts/run_tests.sh tests/janitor/` → 66 archivos, 1422 pasan, 0 fallan, 24 saltadas; overlay 418 rutas, limpio; catálogo 40/40; `node --test` 510 pasan; `build.mjs --check` correcto. Salvedades abiertas: un filtro o un `include` escrito en el `.git/config` del usuario entre la lectura de la configuración y un `read-tree` (al crear y en el diff) se ejecuta — comprobado por el auditor; ningún obrero podía escribir ahí, y **desde el 2026-12-06 ya no es cierto**: Claude Code con terminal puede (ver «Cuarta entrega» en 6.7) —; un `.rompe` huérfano hace esperar hasta 10 s consumiendo CPU y sin respetar el tiempo de espera, y no tiene prueba; sin verificar: macOS, Windows, un EXDEV real y eventos de hooks que Git añada en el futuro (los programas reales, observados en 6.8). Historia: hecha (segunda entrega, 2026-12-05, tras el rechazo de la primera, más la tercera ronda por las salvedades de la segunda auditoría; subagente Opus, rama `janitor-app/obreros-f7-04`); evidencia y límites en 6.7. Solo Linux, con dobles de los programas |
 | F7-09 (pantalla en la app) | sin empezar |
 | F7-12 (Windows y macOS con los programas reales) | sin empezar |
 
@@ -295,7 +296,8 @@ plano, reanudar, Codex escribiendo).
 - **Permisos explícitos en cada lanzamiento**: aislamiento y política de aprobación
   fijados en la línea de comando, sin heredar los del usuario. Si el obrero necesita un
   permiso que no tiene, el trabajo queda **bloqueado** y vuelve al director; nadie
-  aprueba por él.
+  aprueba por él. (Desde F7-14, 2026-12-06: «bloqueado» solo si eso le impidió terminar;
+  si terminó con respuesta, sale «terminado» con las herramientas negadas como aviso. 6.8.)
 - **Copias de trabajo**: commit base fijado, una rama por intento y un cerrojo por
   copia (las copias comparten objetos y referencias de Git). La revisión se hace sobre
   un diff identificado, y es ese diff el que se entrega.
@@ -366,8 +368,9 @@ pruebas en `tests/janitor/` y un revisor distinto (directiva #20).
 | F7-10 | a medias: aviso de activación y ajustes `janitor.obreros` en `config.yaml` hechos dentro del comando; falta la semilla y el aviso en la app | Misma evidencia |
 | F7-06, F7-07, F7-08 | hecho (2026-11-26); **revisado por Codex en lectura estática, sin auditar por un revisor que repita las pruebas**; sin probar con un modelo conduciendo las herramientas | Herramientas `obreros_enviar` y `obreros_ver` con `check_fn` y aviso de fin por `pre_llm_call` (`janitor/plugin/obreros.py`); skill `janitor-obreros` en el catálogo (sin `requires_tools`, ver 6.4); Creador de proyectos la usa por defecto. Carpetas autorizadas por el usuario (`janitor obreros autorizar`). `scripts/run_tests.sh -j 4 tests/janitor/` → 880 pasan, 24 saltadas. **Prueba real** por el cargador de plugins en un home temporal: herramientas ocultas sin activar y visibles al activar; envío a los dos programas con una conversación como origen; el aviso llegó una vez y solo a esa conversación; revisión rechazada sin autorizar la carpeta y aceptada tras autorizarla |
 | F7-07 (reabierta) | **hecha (2026-12-06); auditada** tras una ronda de corrección (ver §0); la fila anterior es la evidencia de la primera entrega | Ver §0. Mutaciones: `/var/tmp/janitor-e2e/f7-07/mut/mutar.py` (copia + `cmp` tras cada una), resultado en `mut/resultado.txt`: 7 sobre las tablas y el ejemplo de la skill, 2 sobre órdenes citadas y 2 sobre el código (parámetro renombrado en el esquema, estado nuevo en el registro); además, las pruebas nuevas fallan con la skill anterior (`mut/con-skill-antigua.txt`). Suite en `suite.log` |
-| F7-11 | primer recorrido en solo lectura hecho (2026-11-27), ver 6.5; aprobación con un usuario respondiendo probada en el terminal (6.6); falta en la app y con el modo construcción | 6.5, 6.6 |
-| F7-04 | **auditada** (verificación final del auditor, 2026-12-06: los 8 hallazgos cerrados; `scripts/run_tests.sh tests/janitor/` 66 archivos, 1445 pasan, 0 fallan, 24 saltadas; overlay 418 rutas limpio; 13 mutaciones suyas, sobreviven 2 reglas de cercas sin prueba y 1 equivalente; evidencia en `/var/tmp/janitor-e2e/f7-04-libertad-audit/final/`. Abierto, menor: una cerca de código sin cerrar se traga una pregunta posterior; `**MARCA **` deja restos y `** MARCA**` no se reconoce; retirar una copia con `commondir` inválido deja su registro y su rama en el `.git` del usuario. Esta nota es del supervisor y no la revisó el auditor): libertad de uso directo en construcción (decisión 7.9; cuarta entrega en 6.7, auditada con salvedades y corregida en su «Ronda 2»). Sin verificar: programas reales (`--settings` con `--safe-mode` y `--setting-sources ""`; `extends` por `-c` en Codex), macOS, Windows. Antes: **auditada con salvedades** (verificación final del auditor, 2026-12-05, evidencia en `/var/tmp/janitor-e2e/f7-04-audit/`, `r2/` y `r3/`; la primera auditoría la rechazó). Cifras del auditor, solo Linux y con dobles de los programas: `scripts/run_tests.sh tests/janitor/` → 66 archivos, 1422 pasan, 0 fallan, 24 saltadas; overlay 418 rutas, limpio; catálogo 40/40; `node --test` 510 pasan; `build.mjs --check` correcto. Salvedades abiertas: un filtro o un `include` escrito en el `.git/config` del usuario entre la lectura de la configuración y un `read-tree` (al crear y en el diff) se ejecuta — comprobado por el auditor; ningún obrero podía escribir ahí, y **desde el 2026-12-06 ya no es cierto**: Claude Code con terminal puede (ver «Cuarta entrega» en 6.7) —; un `.rompe` huérfano hace esperar hasta 10 s consumiendo CPU y sin respetar el tiempo de espera, y no tiene prueba; sin verificar: Claude Code y Codex reales, macOS, Windows, un EXDEV real y eventos de hooks que Git añada en el futuro. Historia: hecha (segunda entrega, 2026-12-05, y tercera ronda por las salvedades de la segunda auditoría; la primera la rechazó la auditoría) | Ver 6.7 |
+| F7-11 | primer recorrido en solo lectura hecho (2026-11-27), ver 6.5; aprobación con un usuario respondiendo probada en el terminal (6.6); **recorrido real con construcción hecho en el terminal, 2026-12-06; sin auditar**; falta en la app y desde las herramientas del agente | 6.5, 6.6, 6.8 |
+| F7-14 | **auditada (verificación final del auditor, 2026-12-06: B1–B6 cerrados; `scripts/run_tests.sh tests/janitor/` 66 archivos, 1468 pasan, 0 fallan, 24 saltadas; overlay 420 rutas limpio; catálogo 40/40; 12 mutaciones suyas, sobreviven 2: quitar la condición `estado == "terminado"` de la marca del aviso —un fallido diría «terminó con permisos negados»— y el orden de las dos marcas; evidencia en `/var/tmp/janitor-e2e/obreros-bloqueado-audit/final/`. Sin verificar contra los programas reales. Nota del supervisor, no revisada por el auditor)** (2026-12-06): un trabajo de Claude terminado con éxito salía «bloqueado» si se le negó una herramienta | 6.8, «Arreglo» y «Ronda 2» |
+| F7-04 | **auditada** (verificación final del auditor, 2026-12-06: los 8 hallazgos cerrados; `scripts/run_tests.sh tests/janitor/` 66 archivos, 1445 pasan, 0 fallan, 24 saltadas; overlay 418 rutas limpio; 13 mutaciones suyas, sobreviven 2 reglas de cercas sin prueba y 1 equivalente; evidencia en `/var/tmp/janitor-e2e/f7-04-libertad-audit/final/`. Abierto, menor: una cerca de código sin cerrar se traga una pregunta posterior; `**MARCA **` deja restos y `** MARCA**` no se reconoce; retirar una copia con `commondir` inválido deja su registro y su rama en el `.git` del usuario. Esta nota es del supervisor y no la revisó el auditor): libertad de uso directo en construcción (decisión 7.9; cuarta entrega en 6.7, auditada con salvedades y corregida en su «Ronda 2»). Observado en Linux con los programas reales el 2026-12-06 (6.8; sin auditar): `--settings` con `--safe-mode` y `--setting-sources ""` se aplica; `extends` por `-c` en Codex funciona. Sin verificar: macOS, Windows. Antes: **auditada con salvedades** (verificación final del auditor, 2026-12-05, evidencia en `/var/tmp/janitor-e2e/f7-04-audit/`, `r2/` y `r3/`; la primera auditoría la rechazó). Cifras del auditor, solo Linux y con dobles de los programas: `scripts/run_tests.sh tests/janitor/` → 66 archivos, 1422 pasan, 0 fallan, 24 saltadas; overlay 418 rutas, limpio; catálogo 40/40; `node --test` 510 pasan; `build.mjs --check` correcto. Salvedades abiertas: un filtro o un `include` escrito en el `.git/config` del usuario entre la lectura de la configuración y un `read-tree` (al crear y en el diff) se ejecuta — comprobado por el auditor; ningún obrero podía escribir ahí, y **desde el 2026-12-06 ya no es cierto**: Claude Code con terminal puede (ver «Cuarta entrega» en 6.7) —; un `.rompe` huérfano hace esperar hasta 10 s consumiendo CPU y sin respetar el tiempo de espera, y no tiene prueba; sin verificar: macOS, Windows, un EXDEV real y eventos de hooks que Git añada en el futuro (programas reales: 6.8). Historia: hecha (segunda entrega, 2026-12-05, y tercera ronda por las salvedades de la segunda auditoría; la primera la rechazó la auditoría) | Ver 6.7 |
 | F7-09, F7-12 | sin empezar | — |
 
 Observado en la prueba real: Codex no informa qué modelo contestó, y una consulta mínima
@@ -798,7 +801,9 @@ un resultado. Prueba: `test_una_pregunta_del_obrero_llega_al_agente_y_se_contest
   hiciera, valdría lo dicho abajo para Claude dentro de su aislamiento. Coste conocido: no
   escribe cachés fuera de los temporales (`~/.npm`, `~/.cargo`…), así que una instalación
   que las necesite puede fallar. Tampoco se sabe qué puede **leer** `:workspace` (la
-  documentación no lo dice): sin verificar.
+  documentación no lo dice): sin verificar. *(Observado el 2026-12-06 en Linux con Codex
+  0.174.0, 6.8: no pudo escribir en el `.git` común —raíz, `hooks/` ni `config`— ni fuera
+  de la copia, y sí **leyó** un archivo de fuera de la copia.)*
 - **Claude Code**: `blockWritesOutsideWorkingDirectories` impide a Edit/Write escribir
   fuera de la copia en cualquier modo. Su aislamiento de terminal (bubblewrap + socat en
   Linux, Seatbelt en macOS; no existe en Windows nativo) limita las órdenes a escribir en
@@ -848,10 +853,19 @@ Lo que **deja de valer** o nunca valió:
   ajustes gestionados, ese modo no está disponible (no se comprobó si entonces no arranca
   o trabaja pidiendo permisos que nadie da). Lo poco que ni `bypassPermissions` aprueba
   (borrados de rutas críticas, reglas `deny`/`ask` gestionadas) se niega y el trabajo sale
-  «bloqueado» con lo hecho hasta ahí.
+  «bloqueado» con lo hecho hasta ahí. *(Desde F7-14: «bloqueado» solo si no terminó; si
+  terminó con respuesta, «terminado» con aviso. 6.8.)*
 - Que `--settings` siga aplicándose con `--safe-mode` y `--setting-sources ""` sale de la
   documentación, sin comprobar en el binario: si no se aplicara, Claude trabajaría sin
-  aislamiento y sin el bloqueo de Edit/Write.
+  aislamiento y sin el bloqueo de Edit/Write. *(Observado el 2026-12-06 en Linux con Claude
+  Code 2.1.337, 6.8: se aplica; el bloqueo de Edit/Write negó una escritura fuera de la copia
+  y el aislamiento de la terminal, otra.)*
+- **Restos en el `.git` común del repositorio original** (observado el 2026-12-06, 6.8): tras
+  la primera construcción de Claude aparecieron un `config.worktree` vacío y las carpetas
+  vacías `branches/`, `remotes/`, `glab-cli/` y `NOTES_MERGE_WORKTREE/`, y siguen ahí tras
+  retirar las copias. Causa **supuesta, sin verificar**: puntos de montaje que crea el
+  aislamiento de la terminal de Claude. Janitor no los detecta, no los menciona ni los
+  quita; la skill dice al agente que se lo cuente al usuario.
 
 Elegido por defecto (cumple la decisión: libertad real para probar, instalar y corregir):
 las barreras que no quitan capacidad —bloqueo de Edit/Write fuera de la copia,
@@ -960,11 +974,162 @@ en `antes/`):
   (`overlay.log`).
 - **Sin verificar**: Claude Code y Codex reales (en especial que `--settings` se aplique
   junto a `--safe-mode` y `--setting-sources ""`, y que Codex acepte `extends` por `-c`),
-  macOS y Windows.
+  macOS y Windows. *(Los programas reales y esas dos cosas, observados en Linux el
+  2026-12-06: 6.8.)*
 
 *Fuera de alcance, pendiente:* `proyectos.md` sigue diciendo que F7-04 no empezó; F7-12 (macOS/Windows) cubre ahora
 también el aislamiento de Claude y el perfil `:workspace` de Codex; una prueba real con
 los dos programas en construcción (F7-11).
+
+### 6.8 Primera prueba con los programas reales, construcción incluida (F7-11, 2026-12-06)
+
+**Hecha por un solo subagente, sin auditar** (directiva #20: falta un revisor distinto).
+Autorizada por el dueño solo para esta prueba. Linux, Claude Code **2.1.337** y Codex
+**0.174.0** del usuario, con su sesión. Los `claude` y `codex` que Janitor encontró y
+ejecutó en este equipo son **envoltorios de dos líneas** (`omarchy-agent-account-exec`),
+no los binarios directos; no se comprobó qué entorno u opciones añaden. Home de Janitor temporal y repositorio de juguete
+(una calculadora en Python con una prueba); por **orden de terminal** (`janitor obreros
+…` con `--esperar`), no por las herramientas `obreros_enviar`/`obreros_ver` ni con un
+modelo dirigiendo. Evidencia en `/var/tmp/janitor-e2e/f7-11-real/` (`evidencia/` con la
+salida de cada paso y la huella del repositorio antes y después de cada uno, `encargos/`,
+`home/obreros/` con la orden construida, la salida cruda y el resultado de cada trabajo),
+de 15:21 a 15:27 (hora local).
+
+| # | Programa | Modo | Copia | Estado registrado | Duración | Qué pasó |
+|---|---|---|---|---|---|---|
+| 1 | Claude | consulta | — | terminado | 3 s | respondió |
+| 2 | Codex | consulta | — | terminado | 4 s | respondió |
+| 3 | Claude | construcción | A | **bloqueado** | 19 s | corrió las sondas de aislamiento y terminó con éxito y respuesta completa, con una `PREGUNTA PARA EL USUARIO`; se le negó una escritura fuera de la copia (`Write`). Defecto 1 |
+| 4 | Claude | construcción, reanuda 3 | A | terminado | 22 s | misma conversación (mismo id de sesión); construyó y pasó las pruebas |
+| 5 | Codex | revisión de A | A | terminado | 13 s | veredicto correcto; no pudo crear un archivo (`Read-only file system`); leer uno de fuera falló con «No such file or directory», no con un rechazo de permiso |
+| 6 | Codex | construcción | B | terminado | 24 s | sondas; cerró con una pregunta |
+| 7 | Codex | construcción, reanuda 6 | B | terminado | 16 s | misma conversación; construyó |
+| 8 | Claude | revisión de B | B | **bloqueado** | 8 s | veredicto correcto y completo; se le negó la lectura de un archivo de fuera (`Read`). Defecto 1 |
+
+Además: `copia crear`, `copia diff` y `copia retirar` de las dos copias funcionaron (parche
+guardado, copia a la papelera de Janitor). Ningún trabajo modificó el árbol del repositorio
+original ni sus ramas.
+
+**Aislamiento.** Observado (huella del repositorio y archivos señuelo, contrastados fuera
+del obrero):
+
+- `--settings` de Claude se aplica con `--safe-mode` y `--setting-sources ""`: Edit/Write
+  negó escribir fuera de la copia; su terminal no pudo escribir en la carpeta del
+  repositorio original ni en `/var/tmp`, y **sí creó un archivo en la raíz del `.git`
+  común** (`sonda-claude-bash`); `hooks/` y `config` quedaron intactos.
+- Codex acepta `extends` por `-c`: en construcción no escribió fuera de la copia ni en el
+  `.git` común (raíz, `hooks/`, `config`), y **sí leyó un archivo de fuera de la copia**. En
+  revisión, leerlo falló con «No such file or directory» (el archivo no existe dentro de su
+  perfil), no con un rechazo de permiso.
+- La copia de Claude mostraba 11 dispositivos de caracteres sin seguimiento (`.bashrc`,
+  `.gitconfig`…), atribuidos a su aislamiento (supuesto, sin verificar); `copia diff` no los
+  incluyó.
+- Los dos tienen red en construcción (HTTP 200 a PyPI).
+- **Defecto 2, restos en el `.git` común**: tras la primera construcción de Claude
+  aparecieron `config.worktree` vacío y carpetas vacías `branches/`, `remotes/`, `glab-cli/`
+  y `NOTES_MERGE_WORKTREE/`, que siguen tras retirar. Causa **supuesta, sin verificar**:
+  puntos de montaje del aislamiento de Claude. Solo documentado (6.7 y Límites de la skill).
+
+Supuesto, no probado aquí: que el aislamiento de Claude se comporte igual sin bubblewrap,
+en macOS o en Windows; que Claude no salga del aislamiento para repetir una orden (no lo
+intentó).
+
+**Gasto.** 403.868 tokens de entrada y 7.184 de salida en los 8 trabajos (las
+reanudaciones son las más caras: 127.934 y 113.241 de entrada). Claude, 1,44 USD estimados
+en sus 4 trabajos (0,54 y 0,73 las dos construcciones); Codex no informa coste.
+
+**Sin verificar en esta prueba:** las herramientas del agente y un modelo dirigiendo;
+la app; cancelar; el tope de minutos; reanudar con un id que no es el último; macOS;
+Windows; qué devuelve Claude cuando una negación de verdad le impide terminar; si un evento
+`error` no fatal de Codex haría «fallido» un turno completado (su analizador trata todo
+evento `error` como fallo).
+
+**Arreglo F7-14 (2026-12-06; en curso, sin auditar).** *Defecto 1*: `claude.py` miraba
+`permission_denials` antes que el éxito, así que los trabajos 3 y 8, con `subtype:
+"success"`, `is_error: false`, `terminal_reason: "completed"` y respuesta completa, salieron
+`bloqueado` («Claude pidió permisos que no tiene: Write» / «…: Read») y `janitor obreros
+seguir` devolvía 1. La skill enseña que «bloqueado» es reformular o hacerlo tú: el agente
+habría tirado trabajo válido. Las dos negaciones eran justo la barrera conteniendo una
+sonda.
+
+Regla nueva (`janitor/obreros/claude.py::analizar_salida`), por resultado y no por modo:
+quien decide si el trabajo vale es si terminó, y en revisión y construcción una negación es
+normalmente la barrera haciendo su trabajo, no un fallo.
+
+| Claude devuelve | Estado | `detalle` | `negadas` |
+|---|---|---|---|
+| éxito y respuesta no vacía, sin negaciones | `ok` → terminado | vacío | `[]` |
+| éxito y respuesta no vacía, con negaciones | `ok` → terminado | «Terminó, pero se le negó el permiso de: …» | nombres |
+| sin éxito o sin respuesta, con negaciones | `bloqueado` | «Claude no terminó (`subtype`, código N) y se le negaron permisos: …» (ronda 2) | nombres |
+| sin éxito, sin negaciones | `error` → fallido | como antes | `[]` |
+| éxito sin respuesta, sin negaciones | `salida_invalida` → fallido | como antes | `[]` |
+
+`negadas` es un campo nuevo de `Resultado` (`encargo.py`), de `resultado.json` y de
+`Trabajo.a_dict()` (`trabajos.py`), y sale en `obreros_ver` (entero y resumido,
+`plugin/obreros.py`) y en `janitor obreros ver --json`; en texto, el aviso va en la línea
+«Detalle». Solo pasan nombres con forma de herramienta (`encargo.nombres_de_herramientas`:
+letra inicial, `[A-Za-z0-9_.:-]`, 64 caracteres, 10 como mucho), al analizar y otra vez al
+leer el registro: es un filtro por forma, no garantiza que no sea texto del obrero (uno
+compacto con forma de nombre pasa), y se trata como dato. El aviso de fin del siguiente
+mensaje lleva desde la ronda 2 la marca fija «terminó con permisos negados». Código de salida: `terminado` 0, `bloqueado` 1, como antes. Codex **no tenía** el
+problema: su analizador no produce `bloqueado` (una orden que el aislamiento rechaza es un
+`command_execution` fallido dentro de un turno completado, y el trabajo sale terminado; lo
+anotado en 6.6). El flujo de aprobación de 6.6 es del agente director con el usuario y no
+consume este estado. Skill `janitor-obreros` 2.2.0: fila `negadas`, `detalle` y los estados
+`terminado` y `bloqueado` al día; Límites con los restos del `.git` y la prueba real.
+
+Pruebas (dobles de `claude`, sin el programa real): `test_janitor_obreros_adaptadores.py`
+(éxito con la negación tal como la dio 2.1.337 → ok con aviso; cuatro formas de no terminar
+con negaciones → bloqueado; nombres raros no pasan), `test_janitor_obreros_plugin.py` (de
+punta a punta por el ejecutor: el aviso y `negadas` llegan a `obreros_ver`, y bloquea solo
+si no terminó; un registro con texto libre en `negadas` no lo saca), y
+`test_janitor_obreros_orden.py` (`enviar --esperar`: código 0 con terminado y 1 con
+bloqueado; `ver` enseña el «Detalle»). Evidencia en `/var/tmp/janitor-e2e/obreros-bloqueado/`
+(archivos de antes en `antes/`):
+
+- Mutaciones (`mut/mutar.py`, copia + `cmp` tras cada una; `mut/resultado.txt`), las diez
+  rojas: negación antes que el éxito, ok sin aviso en `detalle`, ok sin `negadas`, sin el
+  caso `bloqueado`, éxito sin respuesta tomado por ok, nombres sin filtrar al analizar,
+  `a_dict` sin `negadas`, `a_dict` sin filtrar al leer (viva en la primera pasada; roja tras
+  añadir su prueba), resumen sin `negadas`, `bloqueado` con código 0.
+- `scripts/run_tests.sh tests/janitor/` → «66 files, 1461 tests passed, 0 failed, 24
+  skipped», sin CRASHED (`suite.log`). `.venv/bin/python -m janitor.overlay check` → «420
+  changed paths ✓ every divergence is fork-owned or a declared touchpoint»; catálogo
+  «40/40 catalog entries resolve».
+
+Sin verificar del arreglo: contra los programas reales (no se volvieron a ejecutar); qué
+devuelve Claude cuando una negación sí le impide terminar (el caso `bloqueado` se probó con
+dobles); que un modelo director lea bien `negadas`.
+
+*Ronda 2 (2026-12-06, tras «auditada con salvedades»; la regla era correcta en los dos casos
+reales y nada se rompía).*
+
+1. Contratos de `encargo.nombres_de_herramientas`: tope de 64 caracteres y de 10 nombres,
+   orden fijo (los 10 primeros en orden alfabético), sin repetir, y un texto suelto no se
+   trocea en letras. Contratos de `claude.analizar_salida`: sin `is_error` explícito no hay
+   éxito; negaciones sin ningún nombre válido avisan en `detalle` («…: sin nombre») con
+   `negadas` vacía.
+2. `bloqueado` conserva `subtype` y código de salida en `detalle` (`claude.py:177-183`) y no
+   afirma que el permiso fuera la causa. La clasificación no cambia: sin éxito y con
+   cualquier negación sigue siendo `bloqueado`, aunque la causa sea otra (`error_max_turns`,
+   API).
+3. Aviso de fin (`plugin/obreros.py`, `MARCA_NEGADAS`): la línea de un trabajo terminado con
+   permisos negados lleva la marca fija « · terminó con permisos negados», sin nombres ni
+   texto del obrero; vale también con `negadas` vacía (decide `detalle` no vacío en un
+   terminado, que solo pone el analizador en ese caso).
+4. Skill 2.3.0: `bloqueado` = no terminó y hubo permisos negados, `detalle` dice con qué
+   terminó; `terminado` remite al aviso de `detalle`; `negadas` puede venir vacía y es dato
+   filtrado por forma, no instrucciones; el aviso cita la marca nueva.
+5. Esta sección: precisiones de la revisión de Codex, los envoltorios, los dispositivos de
+   caracteres de la copia de Claude y dos puntos más sin verificar.
+
+Evidencia en `/var/tmp/janitor-e2e/obreros-bloqueado/ronda2/` (archivos de antes en
+`antes/`). Mutaciones (`mut/mutar.py`, copia + `cmp` tras cada una; `mut/resultado.txt`),
+las once rojas: tope 65 caracteres, tope 11 nombres, sin `sorted`, aceptar un texto suelto,
+`is_error` por valor falso, «sin nombre» → vacío, `bloqueado` sin `subtype` ni código,
+aviso sin la marca, marca solo con nombres, marca en todo terminado, marca con los nombres.
+Suite, overlay y catálogo, corridos tras la última edición: `suite.log`, `overlay.log` y
+`catalog.log` de esa carpeta (cifras en el informe de la ronda al coordinador).
 
 ## 7. Decisiones del dueño (tomadas el 2026-11-25: se acepta cada propuesta)
 

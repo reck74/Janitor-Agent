@@ -187,6 +187,7 @@ def _resumen(trabajo: trabajos.Trabajo) -> dict:
         "creado": vista["creado"],
         "fin": vista["fin"],
         "detalle": vista["detalle"],
+        "negadas": vista["negadas"],
         "respuesta": _recortar(vista["respuesta"], _RECORTE_LISTA),
         "pregunta": _recortar(vista["pregunta"], _RECORTE_LISTA),
         "avisado": vista["avisado"],
@@ -280,12 +281,19 @@ def ver(args: dict, session_id: str | None = None) -> str:
 # ── Aviso de fin (pre_llm_call) ────────────────────────────────────────────
 
 
+MARCA_NEGADAS = " · terminó con permisos negados"
+
+
 def _linea_aviso(trabajo: trabajos.Trabajo) -> str:
     # Solo datos que controla Janitor: ni la respuesta ni el detalle (que puede traer
     # texto del obrero) entran en el mensaje del usuario.
     vista = trabajo.a_dict()
     linea = f"- {vista['id']} · {vista['programa']} · {vista['modo']} · {vista['estado']}"
-    # Una marca, no el texto: la pregunta se lee con obreros_ver como el resto de la salida.
+    # Marcas fijas, nunca el texto: la pregunta y lo negado se leen con obreros_ver. Un
+    # terminado solo lleva «detalle» cuando se le negaron permisos, aunque ningún nombre
+    # pasara el filtro y ``negadas`` venga vacía.
+    if vista["estado"] == "terminado" and (vista["negadas"] or vista["detalle"]):
+        linea += MARCA_NEGADAS
     return linea + (" · pide una decisión del usuario" if vista["pregunta"] else "")
 
 
