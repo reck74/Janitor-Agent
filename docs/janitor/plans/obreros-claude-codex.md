@@ -1368,6 +1368,39 @@ un trabajo de cada programa en cada modo en macOS y en Windows con el señuelo f
 carpeta (lo que se hizo en Linux en 6.6 y 6.8); en Windows, saber qué modo de aislamiento
 usa Codex en su equipo; Claude en construcción en Windows nativo; y la app instalada.
 
+#### CI, primer intento en Windows (PR 123, HEAD `6592cbbeb9`)
+
+**Qué falló.** «Janitor tests on windows-latest»: 2 failed, 1206 passed, 331 skipped. Las dos
+de `test_janitor_obreros_sistemas.py` que detectan a través de un doble `.cmd` **guardado en
+una carpeta con acentos**: `test_se_encuentra_en_la_carpeta_local_del_usuario_…` (`…\Usuario
+José\.local\bin\claude.CMD` → «su estado de sesión no se pudo interpretar», `version=None`) y
+`test_npm_fuera_del_path_lanza_el_cmd_…` (`…\Roaming de José\npm\codex.CMD` → «sin sesión»,
+`version=None`). La ruta encontrada era la esperada en las dos (la primera aserción pasó): lo
+que falló fue ejecutar el doble, y falló en las tres órdenes (`--version` sin versión, ni JSON
+de Claude ni línea «Logged in» de Codex con código ≠ 0).
+
+**Causa (deducida del registro y del código; no se pudo ejecutar en Windows).** Del doble, no
+del producto. El `.cmd` del doble llevaba escrita la ruta absoluta del guion en UTF-8, y
+cmd.exe lee un archivo por lotes en la página de códigos de la consola (la OEM, 437 en un Windows
+en inglés), no en UTF-8: «José» llega como otros caracteres, Python no encuentra el guion y sale con
+código 2. Lo apoyan: las demás pruebas con el mismo doble y argumentos o carpetas de trabajo
+con acentos (`test_rutas_con_espacios_parentesis_y_acentos_llegan_intactas`, con el `.cmd` en
+`mis programas (x86)`) pasaron en Windows, porque los argumentos viajan por la línea de órdenes
+en Unicode; solo fallan las dos que ponen el `.cmd` en una carpeta con acentos. Los
+lanzadores reales no tienen el problema: los de npm nombran su paquete desde su propia carpeta
+(`%~dp0`), sin rutas absolutas dentro, y el de Claude nativo es un `.exe`.
+
+**Arreglo.** Los dobles se escriben como los de npm: `@"<python>" "%~dp0<guion>.py" %*`, en
+ASCII (si la ruta del Python del runner no lo fuera, falla al crear el doble y no a mitad de
+prueba) — `lanzador` en `test_janitor_obreros_sistemas.py` y `programa_falso` en
+`test_janitor_obreros_trabajos.py`. Las dos pruebas usan ahora `detectar_anotando`, el
+ejecutor real que guarda argv, código, stdout y stderr de cada orden y los pone en el mensaje
+si la aserción falla. Lo que comprueban no cambia.
+
+**Sin verificar:** que el siguiente CI de Windows pase (si vuelve a fallar, el mensaje trae la
+salida del doble); que `%~dp0` se expanda bien con acentos en una consola de verdad (es como
+funcionan los de npm, pero aquí no se ha visto); el CI de macOS de este PR no se ha mirado.
+
 ## 7. Decisiones del dueño (tomadas el 2026-11-25: se acepta cada propuesta)
 
 1. **Nombre** de la función y del comando. Propuesta: «obreros» (`janitor obreros`).

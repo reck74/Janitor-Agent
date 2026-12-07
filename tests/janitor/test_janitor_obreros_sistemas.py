@@ -20,7 +20,7 @@ import psutil
 import pytest
 
 from janitor.obreros import claude, codex, copias, procesos, registro, trabajos
-from janitor.obreros.deteccion import buscar_programa, detectar, lanzable
+from janitor.obreros.deteccion import buscar_programa, detectar, ejecutar_programa, lanzable
 from tests.janitor.test_janitor_obreros_trabajos import (  # noqa: F401 (home es un fixture)
     ENCARGO,
     ESPERA,
@@ -70,7 +70,10 @@ def lanzador(carpeta: Path, nombre: str, cuerpo: str, *, por_lotes: bool = False
         script = carpeta / f"{nombre}.py"
         script.write_text(codigo, encoding="utf-8")
         ruta = carpeta / f"{nombre}.cmd"
-        ruta.write_text(f'@"{sys.executable}" "{script}" %*\r\n', encoding="utf-8")
+        # Como los de npm: el guion se nombra desde la carpeta del propio .cmd (%~dp0). cmd.exe
+        # lee el archivo en la página de códigos de la consola, no en UTF-8: una ruta con
+        # acentos escrita dentro llegaría rota (F7-12, primer CI en Windows, plan §6.9).
+        ruta.write_text(f'@"{sys.executable}" "%~dp0{script.name}" %*\r\n', encoding="ascii")
         return ruta
     ruta = carpeta / (f"{nombre}.cmd" if por_lotes else nombre)
     ruta.write_text(f"#!{sys.executable}\n{codigo}", encoding="utf-8")
@@ -82,6 +85,19 @@ def llamadas(ruta: Path) -> list[list[str]]:
     """Los argumentos de cada vez que corrió el doble (cada uno los anota junto a sí)."""
     return [json.loads(linea) for marca in sorted(ruta.parent.glob("*.ejecutado"))
             for linea in marca.read_text(encoding="utf-8").splitlines()]
+
+
+def detectar_anotando(nombre: str) -> tuple:
+    """``detectar`` con el ejecutor real, guardando lo que respondió cada orden: si falla, el
+    mensaje dice qué ruta se lanzó y con qué código y salida, no solo el veredicto."""
+    respuestas = []
+
+    def ejecutar(argv, timeout):
+        resultado = ejecutar_programa(argv, timeout)
+        respuestas.append((argv, *resultado))
+        return resultado
+
+    return detectar(nombre, ejecutar=ejecutar), respuestas
 
 
 def _existe_en(hay: set[str]):
@@ -170,10 +186,10 @@ def test_se_encuentra_en_la_carpeta_local_del_usuario_aunque_no_este_en_el_path(
     monkeypatch.chdir(vacia)  # en Windows, `which` mira antes la carpeta actual
 
     encontrado = buscar_programa("claude")
-    programa = detectar("claude")
+    programa, respuestas = detectar_anotando("claude")
 
     assert encontrado is not None and Path(encontrado) == esperado
-    assert programa.disponible and programa.version == "2.1.332", programa.detalle
+    assert programa.disponible and programa.version == "2.1.332", (programa.detalle, respuestas)
 
 
 def test_la_deteccion_no_pasa_por_cmd_una_ruta_que_lo_partiria(tmp_path):
@@ -495,7 +511,7 @@ def test_npm_fuera_del_path_lanza_el_cmd_y_no_el_guion_sin_extension(tmp_path, m
     monkeypatch.chdir(vacia)
 
     encontrado = buscar_programa("codex")
-    programa = detectar("codex")
+    programa, respuestas = detectar_anotando("codex")
 
     assert encontrado is not None and Path(encontrado) == esperado
-    assert programa.disponible and programa.version == "0.172.0", programa.detalle
+    assert programa.disponible and programa.version == "0.172.0", (programa.detalle, respuestas)

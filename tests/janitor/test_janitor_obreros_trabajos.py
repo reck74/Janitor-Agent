@@ -64,7 +64,8 @@ def programa_falso(carpeta: Path, cuerpo: str) -> str:
         script = carpeta / "falso.py"
         script.write_text(codigo, encoding="utf-8")
         lanzador = carpeta / "falso.cmd"
-        lanzador.write_text(f'@"{sys.executable}" "{script}" %*\r\n', encoding="utf-8")
+        # %~dp0 y ASCII: cmd.exe no lee el .cmd en UTF-8 (ver `lanzador` en test_janitor_obreros_sistemas).
+        lanzador.write_text(f'@"{sys.executable}" "%~dp0{script.name}" %*\r\n', encoding="ascii")
         return str(lanzador)
     lanzador = carpeta / "falso"
     lanzador.write_text(f"#!{sys.executable}\n{codigo}", encoding="utf-8")
