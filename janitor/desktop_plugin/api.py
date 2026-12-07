@@ -1,5 +1,7 @@
 """Backend of the Janitor desktop plugin: the "Servicios" screen, plus the
-"Skills" and "Agentes" routes of :mod:`janitor.desktop_plugin.perfiles`.
+"Skills" and "Agentes" routes of :mod:`janitor.desktop_plugin.perfiles`, the
+"Proyectos" routes of :mod:`janitor.desktop_plugin.proyectos` and the "Obreros"
+routes of :mod:`janitor.desktop_plugin.obreros`.
 
 Mounted by Hermes at ``/api/plugins/janitor/`` through the shim
 ``assets/plugins/janitor/dashboard/plugin_api.py`` (seeded into the home by
@@ -356,5 +358,45 @@ def build_router(runner: Runner = subprocess.run, root: Path = services.SERVICES
         cuerpo = _objeto(payload)
         return _proyectos(proyectos.guardar_ficha, nombre, cuerpo.get("ficha"), cuerpo.get("huella_edicion"),
                           cuerpo.get("vista"), cuerpo.get("confirmar"))
+
+    # --- Obreros (F7-09) ------------------------------------------------------
+
+    from janitor.desktop_plugin import obreros
+
+    def _obreros(fn, *args) -> dict:
+        try:
+            return fn(*args)
+        except perfiles.UnknownProfile:
+            raise HTTPException(status_code=404, detail="Ese agente ya no existe") from None
+        except obreros.ErrorDeObreros as exc:
+            raise HTTPException(status_code=exc.codigo, detail=exc.mensaje) from None
+
+    def _home_de(perfil: str) -> Path:
+        return perfiles.resolve_profile(perfil)[1]
+
+    @router.get("/obreros/programas")
+    def get_workers_programs() -> dict:
+        return obreros.programas()
+
+    @router.post("/obreros/programas")
+    def check_workers_programs() -> dict:
+        return obreros.programas(forzar=True)
+
+    @router.get("/perfiles/{perfil}/obreros")
+    def get_workers(perfil: str) -> dict:
+        return _obreros(lambda: {"perfil": perfil, "perfiles": perfiles.profiles_view(),
+                                 **obreros.estado(_home_de(perfil))})
+
+    @router.get("/perfiles/{perfil}/obreros/trabajos/{trabajo}")
+    def get_worker_job(perfil: str, trabajo: str) -> dict:
+        return _obreros(lambda: obreros.ver(_home_de(perfil), trabajo))
+
+    @router.post("/perfiles/{perfil}/obreros/activar")
+    def activate_workers(perfil: str, payload=Body(None)) -> dict:
+        return _obreros(lambda: obreros.activar(perfil, _home_de(perfil), _objeto(payload)))
+
+    @router.post("/perfiles/{perfil}/obreros/desactivar")
+    def deactivate_workers(perfil: str) -> dict:
+        return _obreros(lambda: obreros.desactivar(_home_de(perfil)))
 
     return router

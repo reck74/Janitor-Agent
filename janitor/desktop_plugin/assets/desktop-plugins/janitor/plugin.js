@@ -21,6 +21,11 @@
  *   (backend: janitor/desktop_plugin/proyectos.py). The folder picker opens on
  *   the app's machine and the backend reads its own disk, so the tab only
  *   works against a backend on this computer and says so otherwise.
+ * - Obreros (backend: janitor/desktop_plugin/obreros.py) shows whether the
+ *   user's Claude Code and Codex can be used, switches the function on or off
+ *   per agent after showing the notice of `janitor obreros activar`, and lists
+ *   the jobs with their result (read-only). Only against a local backend, like
+ *   Proyectos: the programs are the ones of the machine Janitor runs on.
  *
  * The pure helpers are named exports so they can be tested outside the app
  * (apps/desktop-janitor/scripts/servicios-plugin.test.mjs and
@@ -3423,14 +3428,662 @@ function makeProyectoPage(ctx) {
   }
 }
 
+// --- Obreros (F7-09) -----------------------------------------------------------
+
+export const OBREROS_PATH = '/obreros'
+const OBREROS_QUERY = ['plugin:janitor', 'obreros']
+const PROGRAMS_QUERY = ['plugin:janitor', 'obreros-programas']
+const JOB_QUERY = ['plugin:janitor', 'obreros-trabajo']
+
+/** Mirror of janitor.obreros.registro._ID (the backend checks it again). */
+const JOB_ID_RE = /^\d{8}-\d{6}-[0-9a-f]{8}$/
+
+export function isValidJobId(id) {
+  return typeof id === 'string' && JOB_ID_RE.test(id)
+}
+
+/** REST path of one agent's obreros. Throws on a name that could leave the namespace. */
+export function obrerosPath(profile) {
+  if (!isValidProfileName(profile)) {
+    throw new Error('perfil no válido')
+  }
+
+  return `/perfiles/${profile}/obreros`
+}
+
+/** REST path of one job. Throws on an id that could leave the namespace. */
+export function jobPath(profile, id) {
+  if (!isValidJobId(id)) {
+    throw new Error('trabajo no válido')
+  }
+
+  return `${obrerosPath(profile)}/trabajos/${id}`
+}
+
+/** The programs keep their own names: the feature is «Obreros», never a brand. */
+export const PROGRAM_NAMES = { claude: 'Claude Code', codex: 'Codex' }
+
+export function programLabel(name) {
+  return PROGRAM_NAMES[name] ?? String(name ?? '')
+}
+
+/** Badge of one program from the detection (`janitor obreros estado`). */
+export function programBadge(program) {
+  if (program?.disponible) {
+    return { label: 'Se puede usar', variant: 'success' }
+  }
+
+  if (!program?.instalado) {
+    return { label: 'No instalado', variant: 'outline' }
+  }
+
+  return program.sesion === false ? { label: 'Sin sesión', variant: 'warn' } : { label: 'Sin comprobar la sesión', variant: 'warn' }
+}
+
+const JOB_STATES = {
+  en_cola: { label: 'En cola', variant: 'outline' },
+  en_curso: { label: 'En curso', variant: 'warn' },
+  terminado: { label: 'Terminado', variant: 'success' },
+  fallido: { label: 'Falló', variant: 'destructive' },
+  bloqueado: { label: 'Bloqueado', variant: 'destructive' },
+  cancelado: { label: 'Cancelado', variant: 'outline' },
+  caducado: { label: 'Se pasó de tiempo', variant: 'destructive' },
+  perdido: { label: 'Perdido', variant: 'destructive' }
+}
+
+export function jobStateView(state) {
+  return JOB_STATES[state] ?? { label: 'Desconocido', variant: 'outline' }
+}
+
+const MODES = { consulta: 'Consulta', revision: 'Revisión', construccion: 'Construcción' }
+
+export function modeLabel(mode) {
+  return MODES[mode] ?? 'Modo desconocido'
+}
+
+/** Seconds since the epoch of an ISO timestamp from the job record, or null. */
+export function isoSeconds(text) {
+  const ms = typeof text === 'string' ? Date.parse(text) : NaN
+
+  return Number.isFinite(ms) ? ms / 1000 : null
+}
+
+/** "4 min 05 s"; '' when it cannot be told. A job still running counts until now. */
+export function durationText(job, nowSeconds) {
+  const start = isoSeconds(job?.inicio) ?? isoSeconds(job?.creado)
+  const end = isoSeconds(job?.fin) ?? (job?.estado === 'en_curso' || job?.estado === 'en_cola' ? nowSeconds : null)
+
+  if (start === null || end === null) {
+    return ''
+  }
+
+  const total = Math.max(0, Math.round(end - start))
+  const h = Math.floor(total / 3600)
+  const m = Math.floor((total % 3600) / 60)
+  const s = total % 60
+
+  if (h > 0) {
+    return `${h} h ${String(m).padStart(2, '0')} min`
+  }
+
+  return m > 0 ? `${m} min ${String(s).padStart(2, '0')} s` : `${s} s`
+}
+
+/** One line under a job: program, mode, when and how long. */
+export function jobMeta(job, nowSeconds) {
+  const parts = [programLabel(job?.programa), modeLabel(job?.modo)]
+  const when = relativeTime(isoSeconds(job?.creado), nowSeconds)
+  const took = durationText(job, nowSeconds)
+
+  if (when) {
+    parts.push(when)
+  }
+
+  if (took) {
+    parts.push(job?.fin ? `duró ${took}` : `lleva ${took}`)
+  }
+
+  return parts.join(' · ')
+}
+
+/** The daily token cap typed by the user: a positive whole number, or null. */
+export function parseTokenCap(text) {
+  const clean = String(text ?? '').trim()
+
+  if (!/^\d{1,12}$/.test(clean)) {
+    return null
+  }
+
+  const value = Number(clean)
+
+  return value > 0 ? value : null
+}
+
+export function limitsText(topes) {
+  if (!topes) {
+    return ''
+  }
+
+  const cap = Number.isInteger(topes.tope_tokens_dia) ? `${topes.tope_tokens_dia} tokens al día` : 'sin tope de tokens fijado'
+
+  return (
+    `${topes.trabajos_a_la_vez} trabajos a la vez, ${topes.minutos_por_trabajo} minutos por trabajo, ${cap} ` +
+    `(${topes.tokens_ultimas_24h ?? 0} usados en las últimas 24 horas).`
+  )
+}
+
+const OBREROS_ERRORS = {
+  404: 'Ese agente o ese trabajo ya no existe.',
+  unreachable: 'No se pudo contactar con el motor de Janitor.'
+}
+
+/** The backend's own Spanish message when it gave one; a fixed one otherwise. */
+export function obrerosErrorText(error) {
+  return restDetail(error) || OBREROS_ERRORS[restStatus(error)] || OBREROS_ERRORS.unreachable
+}
+
+function ProgramRow({ program }) {
+  const badge = programBadge(program)
+
+  return jsxs('div', {
+    style: S.row,
+    'aria-label': programLabel(program.nombre),
+    children: [
+      jsxs('div', {
+        style: S.head,
+        children: [
+          jsx('span', { style: S.name, children: programLabel(program.nombre) }),
+          jsx(Badge, { variant: badge.variant, children: badge.label }),
+          program.version ? jsx('span', { style: S.meta, children: `versión ${program.version}` }) : null
+        ]
+      }),
+      // The detection's own Spanish sentence, with the reason and the fix when it cannot be used.
+      jsx('p', { style: S.text, children: program.detalle })
+    ]
+  })
+}
+
+function ObrerosPrograms({ ctx, enabled }) {
+  const queryClient = useQueryClient()
+  const [checking, setChecking] = useState(false)
+  const [error, setError] = useState('')
+
+  // Detecting runs the user's programs: once when the screen asks (the backend keeps the
+  // answer for five minutes) and again only on the button. Never on a timer.
+  const query = useQuery({
+    queryKey: PROGRAMS_QUERY,
+    queryFn: () => ctx.rest('/obreros/programas', { timeoutMs: LIST_TIMEOUT_MS }),
+    enabled,
+    retry: false,
+    staleTime: Infinity
+  })
+
+  const check = async () => {
+    setChecking(true)
+    setError('')
+
+    try {
+      const result = await ctx.rest('/obreros/programas', { method: 'POST', timeoutMs: LIST_TIMEOUT_MS })
+
+      queryClient.setQueryData(PROGRAMS_QUERY, result)
+      // The engine could not be told: the screen is right, a new chat may not be until a restart.
+      setError(typeof result?.aviso === 'string' ? result.aviso : '')
+    } catch (failure) {
+      setError(obrerosErrorText(failure))
+    } finally {
+      setChecking(false)
+    }
+  }
+
+  const programs = Array.isArray(query.data?.programas) ? query.data.programas : []
+  let body
+
+  if (query.isPending) {
+    body = jsx('p', { style: S.help, children: 'Comprobando Claude Code y Codex en este equipo…' })
+  } else if (query.isError && !query.data) {
+    body = jsx('p', { style: S.error, children: obrerosErrorText(query.error) })
+  } else {
+    body = jsx('div', { style: S.list, children: programs.map(p => jsx(ProgramRow, { program: p }, p.nombre)) })
+  }
+
+  return jsxs('section', {
+    style: D.section,
+    'aria-label': 'Programas',
+    children: [
+      jsx('h2', { style: S.group, children: 'Programas' }),
+      body,
+      jsxs('div', {
+        style: S.actions,
+        children: [
+          jsx(Button, {
+            disabled: checking || !enabled,
+            loading: checking,
+            onClick: () => void check(),
+            size: 'sm',
+            variant: 'secondary',
+            children: 'Comprobar de nuevo'
+          }),
+          query.data?.comprobado
+            ? jsx('span', { style: S.meta, children: `Comprobado ${relativeTime(isoSeconds(query.data.comprobado), Date.now() / 1000)}.` })
+            : null
+        ]
+      }),
+      error ? jsx('p', { role: 'alert', style: S.error, children: error }) : null,
+      jsx('p', {
+        style: S.help,
+        children: 'Para comprobarlos, Janitor ejecuta cada programa (su versión y si tienes la sesión iniciada). Nunca lee tus credenciales.'
+      })
+    ]
+  })
+}
+
+function ObrerosActivation({ ctx, profile, payload, onChanged }) {
+  const [capText, setCapText] = useState('')
+  const [preview, setPreview] = useState(null) // { profile, aviso, tope_tokens_dia, vista } while the notice is on screen
+  const [pending, setPending] = useState(false)
+  const [error, setError] = useState('')
+  const shown = preview && preview.profile === profile ? preview : null
+  const current = payload?.topes?.tope_tokens_dia
+
+  const call = async (path, body) => {
+    setPending(true)
+    setError('')
+
+    try {
+      return await ctx.rest(path, { method: 'POST', body })
+    } catch (failure) {
+      setError(obrerosErrorText(failure))
+
+      return null
+    } finally {
+      setPending(false)
+    }
+  }
+
+  // Step 1: the backend sends the notice of `janitor obreros activar` and its fingerprint.
+  const ask = async () => {
+    const typed = capText.trim() ? parseTokenCap(capText) : null
+
+    if (capText.trim() && typed === null) {
+      setError('El tope de tokens tiene que ser un número entero mayor que 0.')
+
+      return
+    }
+
+    if (typed === null && !Number.isInteger(current)) {
+      setError('Escribe el tope de tokens al día antes de activar.')
+
+      return
+    }
+
+    const result = await call(`${obrerosPath(profile)}/activar`, typed === null ? {} : { tope_tokens_dia: typed })
+
+    if (result?.vista) {
+      setPreview({ profile, aviso: result.aviso, tope_tokens_dia: result.tope_tokens_dia, vista: result.vista })
+    }
+  }
+
+  // Step 2: only what was shown is activated (same notice, same cap).
+  const confirm = async () => {
+    const result = await call(`${obrerosPath(profile)}/activar`, {
+      tope_tokens_dia: shown.tope_tokens_dia,
+      vista: shown.vista,
+      confirmar: true
+    })
+
+    setPreview(null)
+
+    if (result?.activado) {
+      onChanged(result)
+    }
+  }
+
+  const deactivate = async () => {
+    const result = await call(`${obrerosPath(profile)}/desactivar`, undefined)
+
+    if (result) {
+      onChanged(result)
+    }
+  }
+
+  const children = [
+    jsxs('div', {
+      style: S.head,
+      children: [
+        jsx('h2', { style: { ...S.group, margin: 0 }, children: 'Función' }),
+        jsx(Badge, { variant: payload?.activo ? 'success' : 'outline', children: payload?.activo ? 'Activada' : 'Desactivada' })
+      ]
+    }),
+    jsx('p', { style: S.meta, children: limitsText(payload?.topes) })
+  ]
+
+  if (payload?.activo) {
+    children.push(
+      jsx('p', {
+        style: S.text,
+        children:
+          'Este agente puede encargar trabajo a Claude Code y a Codex. Desactivar no detiene los trabajos en curso: siguen hasta ' +
+          'terminar o hasta que los canceles en la terminal.'
+      }),
+      jsx('div', {
+        style: S.actions,
+        children: jsx(Button, { disabled: pending, loading: pending, onClick: () => void deactivate(), size: 'sm', variant: 'secondary', children: 'Desactivar' })
+      })
+    )
+  } else if (shown) {
+    children.push(
+      jsx('pre', { style: D.quote, children: shown.aviso }),
+      jsx('p', { style: S.text, children: `Tope: ${shown.tope_tokens_dia} tokens (entrada + salida) en 24 horas.` }),
+      jsxs('div', {
+        style: S.actions,
+        children: [
+          jsx(Button, { disabled: pending, loading: pending, onClick: () => void confirm(), size: 'sm', variant: 'default', children: 'He leído el aviso: activar' }),
+          jsx(Button, { disabled: pending, onClick: () => setPreview(null), size: 'sm', variant: 'ghost', children: 'Cancelar' })
+        ]
+      })
+    )
+  } else {
+    children.push(
+      jsx('p', {
+        style: S.text,
+        children: 'Desactivada: este agente no puede encargar nada a los obreros. Antes de activarla verás el aviso de lo que implica.'
+      }),
+      jsxs('div', {
+        style: S.actions,
+        children: [
+          jsx('span', { style: S.label, children: 'Tope de tokens al día' }),
+          jsx(Input, {
+            'aria-label': 'Tope de tokens al día',
+            disabled: pending,
+            inputMode: 'numeric',
+            onChange: event => {
+              setCapText(event.target.value)
+              setError('')
+            },
+            placeholder: Number.isInteger(current) ? String(current) : 'por ejemplo, 200000',
+            style: S.input,
+            value: capText
+          }),
+          jsx(Button, { disabled: pending, loading: pending, onClick: () => void ask(), size: 'sm', variant: 'default', children: 'Activar…' })
+        ]
+      })
+    )
+  }
+
+  if (error) {
+    children.push(jsx('p', { role: 'alert', style: S.error, children: error }))
+  }
+
+  children.push(
+    jsx('p', {
+      style: S.help,
+      children: 'El cambio se aplica en la próxima conversación de este agente; la que tengas abierta sigue igual.'
+    })
+  )
+
+  return jsx('section', { style: D.section, 'aria-label': 'Función', children })
+}
+
+function JobRow({ ctx, profile, job, now }) {
+  const [open, setOpen] = useState(false)
+  const view = jobStateView(job.estado)
+  const valid = isValidJobId(job.id)
+
+  // Read-only: the record of the job, never its program. Asked only while it is open.
+  const detail = useQuery({
+    queryKey: [...JOB_QUERY, profile, valid ? job.id : ''],
+    queryFn: () => ctx.rest(jobPath(profile, job.id)),
+    enabled: open && valid,
+    retry: false
+  })
+  const full = detail.data
+  const negadas = Array.isArray(job.negadas) ? job.negadas.filter(n => typeof n === 'string') : []
+
+  let result = null
+
+  if (open) {
+    if (detail.isPending) {
+      result = jsx('p', { style: S.help, children: 'Leyendo el resultado…' })
+    } else if (detail.isError) {
+      result = jsx('p', { style: S.error, children: obrerosErrorText(detail.error) })
+    } else {
+      result = jsxs('div', {
+        style: S.list,
+        children: [
+          // What the worker wrote is someone else's text: shown as plain text, never as markup.
+          jsx('pre', { style: D.pre, children: typeof full?.respuesta === 'string' && full.respuesta ? full.respuesta : '(sin respuesta)' }),
+          Number.isInteger(full?.tokens_entrada) || Number.isInteger(full?.tokens_salida)
+            ? jsx('p', {
+                style: S.meta,
+                children:
+                  `Tokens: ${full.tokens_entrada ?? 0} de entrada, ${full.tokens_salida ?? 0} de salida` +
+                  (typeof full.coste_usd === 'number' ? ` · coste estimado ${full.coste_usd.toFixed(2)} USD` : '') +
+                  '.'
+              })
+            : null,
+          typeof full?.carpeta === 'string' && full.modo !== 'consulta' ? jsx('p', { style: S.meta, children: `Carpeta: ${full.carpeta}` }) : null
+        ]
+      })
+    }
+  }
+
+  return jsxs('section', {
+    style: S.row,
+    'aria-label': `Trabajo ${job.id}`,
+    children: [
+      jsxs('div', {
+        style: S.head,
+        children: [
+          jsx('span', { style: S.name, children: job.id }),
+          jsx(Badge, { variant: view.variant, children: view.label }),
+          job.pregunta ? jsx(Badge, { variant: 'warn', children: 'Pide una decisión tuya' }) : null
+        ]
+      }),
+      jsx('p', { style: S.meta, children: jobMeta(job, now) }),
+      job.copia ? jsx('p', { style: S.meta, children: `Copia de trabajo: ${job.copia}` }) : null,
+      job.anterior ? jsx('p', { style: S.meta, children: `Sigue la conversación del trabajo ${job.anterior}` }) : null,
+      job.detalle ? jsx('p', { style: S.text, children: job.detalle }) : null,
+      negadas.length ? jsx('p', { style: S.note, children: `Se le negaron permisos: ${negadas.join(', ')}.` }) : null,
+      job.pregunta
+        ? jsx('p', {
+            style: S.note,
+            children:
+              'El obrero se detuvo porque necesita una decisión tuya: es la pregunta del final de su respuesta. Si lo encargó ' +
+              `Janitor en un chat, contéstale allí; si lo enviaste tú desde la terminal, con janitor obreros reanudar ${job.id} --encargo ARCHIVO.json.`
+          })
+        : null,
+      valid
+        ? jsx('div', {
+            style: S.actions,
+            children: jsx(Button, {
+              onClick: () => setOpen(!open),
+              size: 'sm',
+              variant: 'ghost',
+              children: open ? 'Ocultar el resultado' : 'Ver el resultado'
+            })
+          })
+        : null,
+      result
+    ]
+  })
+}
+
+function ObrerosJobs({ ctx, profile, payload }) {
+  const jobs = Array.isArray(payload?.trabajos) ? payload.trabajos : []
+  const total = Number.isInteger(payload?.total_trabajos) ? payload.total_trabajos : jobs.length
+  const now = Date.now() / 1000
+
+  return jsxs('section', {
+    style: D.section,
+    'aria-label': 'Trabajos',
+    children: [
+      jsx('h2', { style: S.group, children: 'Trabajos' }),
+      jobs.length
+        ? jsx('div', { style: S.list, children: jobs.map(job => jsx(JobRow, { ctx, job, now, profile }, job.id)) })
+        : jsx('p', { style: S.help, children: 'Este agente todavía no ha encargado ningún trabajo.' }),
+      total > jobs.length
+        ? jsx('p', { style: S.help, children: `Se muestran los ${jobs.length} más recientes de ${total}. Todos: janitor obreros lista.` })
+        : null
+    ]
+  })
+}
+
+function ObrerosPlaces({ payload }) {
+  const folders = Array.isArray(payload?.carpetas) ? payload.carpetas.filter(c => typeof c === 'string') : []
+  const copies = Array.isArray(payload?.copias) ? payload.copias : []
+
+  return jsxs('section', {
+    style: D.section,
+    'aria-label': 'Carpetas y copias',
+    children: [
+      jsx('h2', { style: S.group, children: 'Carpetas autorizadas para revisión' }),
+      folders.length
+        ? jsx('div', { style: S.list, children: folders.map(c => jsx('p', { style: S.meta, children: c }, c)) })
+        : jsx('p', { style: S.help, children: 'Ninguna. Se autorizan en la terminal: janitor obreros autorizar CARPETA.' }),
+      jsx('h2', { style: S.group, children: 'Copias de trabajo' }),
+      copies.length
+        ? jsx('div', {
+            style: S.list,
+            children: copies.map(c =>
+              jsxs(
+                'div',
+                {
+                  style: S.row,
+                  children: [
+                    jsx('span', { style: S.name, children: c.id }),
+                    jsx('p', { style: S.meta, children: `Proyecto: ${c.origen}` }),
+                    jsx('p', {
+                      style: S.meta,
+                      children: `Commit base ${String(c.base ?? '').slice(0, 12)} · rama ${c.rama}` + (c.programa ? ` · la usa ${programLabel(c.programa)}` : '')
+                    }),
+                    jsx('p', { style: S.meta, children: `Copia en: ${c.arbol}` })
+                  ]
+                },
+                c.id
+              )
+            )
+          })
+        : jsx('p', { style: S.help, children: 'Ninguna. Se crean en la terminal: janitor obreros copia crear CARPETA.' })
+    ]
+  })
+}
+
+function makeObrerosPage(ctx) {
+  return function ObrerosPage() {
+    const queryClient = useQueryClient()
+    const appProfile = useValue(host.state.profile)
+    const connectionId = useValue(host.state.connectionId)
+    const [chosenProfile, setChosenProfile] = useState(null)
+    const profile = chosenProfile ?? (isValidProfileName(appProfile) ? appProfile : MAIN_PROFILE)
+
+    const connection = useQuery({
+      queryKey: [...CONNECTION_QUERY, connectionId ?? '', appProfile ?? ''],
+      queryFn: () => resolveActiveConnection(globalThis.hermesDesktop, connectionId, appProfile || undefined),
+      retry: false,
+      staleTime: 60_000
+    })
+    const remote = isRemoteConnection(connection.data)
+    const local = connection.isSuccess === true && !remote
+
+    // Reading the record runs no program, so the list may follow running jobs.
+    const query = useQuery({
+      queryKey: [...OBREROS_QUERY, profile],
+      queryFn: () => ctx.rest(obrerosPath(profile), { timeoutMs: LIST_TIMEOUT_MS }),
+      enabled: local,
+      refetchInterval: REFRESH_MS,
+      refetchIntervalInBackground: false,
+      retry: false
+    })
+    const payload = query.data
+    const profiles = Array.isArray(payload?.perfiles) ? payload.perfiles : [{ nombre: profile, principal: profile === MAIN_PROFILE }]
+
+    let body
+
+    if (connection.isError) {
+      body = jsx('p', { style: S.error, children: OBREROS_ERRORS.unreachable })
+    } else if (!connection.isSuccess) {
+      body = jsx('p', { style: S.help, children: 'Conectando con el motor de Janitor…' })
+    } else if (remote) {
+      body = jsx('p', {
+        style: S.note,
+        children:
+          'Obreros solo funciona cuando Janitor corre en este mismo equipo. Ahora la app está conectada a un Janitor de otra ' +
+          'máquina: los programas de esa máquina no son los tuyos.'
+      })
+    } else if (query.isPending) {
+      body = jsx('p', { style: S.help, children: 'Leyendo los obreros de este agente…' })
+    } else if (query.isError && !payload) {
+      body = jsxs('div', {
+        style: S.list,
+        children: [
+          jsx('p', { style: S.error, children: obrerosErrorText(query.error) }),
+          jsx('div', {
+            style: S.actions,
+            children: jsx(Button, {
+              onClick: () => {
+                setChosenProfile(MAIN_PROFILE)
+                void queryClient.invalidateQueries({ queryKey: OBREROS_QUERY })
+              },
+              size: 'sm',
+              variant: 'secondary',
+              children: 'Volver al principal'
+            })
+          })
+        ]
+      })
+    } else {
+      body = jsxs('div', {
+        style: S.list,
+        children: [
+          jsx(ProfileSelect, { lockedText: '', onChange: setChosenProfile, profiles, value: profile }),
+          jsx(ObrerosActivation, {
+            ctx,
+            onChanged: result => queryClient.setQueryData([...OBREROS_QUERY, profile], { ...payload, ...result }),
+            payload,
+            profile
+          }),
+          jsx(ObrerosJobs, { ctx, payload, profile }),
+          jsx(ObrerosPlaces, { payload })
+        ]
+      })
+    }
+
+    return jsx('div', {
+      style: S.scroll,
+      children: jsxs('div', {
+        style: S.page,
+        children: [
+          jsx('h1', { style: S.title, children: 'Obreros' }),
+          jsx('p', {
+            style: S.lead,
+            children:
+              'Claude Code y Codex, los programas de código que ya tienes instalados y con tu sesión. Un agente de Janitor puede ' +
+              'encargarles consultas, revisiones y construcciones en copias de trabajo. Aquí ves si se pueden usar, si la función ' +
+              'está activada en cada agente y qué trabajos hicieron.'
+          }),
+          local ? jsx(ObrerosPrograms, { ctx, enabled: local }) : null,
+          body,
+          jsx('p', {
+            style: S.help,
+            children:
+              'Los trabajos los encarga el agente desde el chat. Cancelar uno, autorizar carpetas y crear o retirar copias de ' +
+              'trabajo se hace en la terminal con janitor obreros.'
+          })
+        ]
+      })
+    })
+  }
+}
+
 export default {
   id: PLUGIN_ID,
   name: 'Janitor',
-  description: 'Pantallas Servicios, Skills y Agentes, y pestaña Proyectos de Janitor.',
+  description: 'Pantallas Servicios, Skills, Agentes y Obreros, y pestaña Proyectos de Janitor.',
   register(ctx) {
     const ServiciosPage = makeServiciosPage(ctx)
     const SkillsPage = makeSkillsPage(ctx)
     const AgentsPage = makeAgentsPage(ctx)
+    const ObrerosPage = makeObrerosPage(ctx)
     const ProyectosPane = makeProyectosPane(ctx)
     const ProyectoPage = makeProyectoPage(ctx)
 
@@ -3525,6 +4178,28 @@ export default {
           label: 'Abrir Agentes',
           keywords: ['agentes', 'plantillas', 'especialista', 'investigador', 'perfil'],
           run: () => host.navigate(AGENTS_PATH)
+        }
+      },
+      {
+        id: 'obreros-page',
+        area: ROUTES_AREA,
+        data: { path: OBREROS_PATH },
+        render: () => jsx(ObrerosPage, {})
+      },
+      {
+        id: 'obreros-nav',
+        area: SIDEBAR_NAV_AREA,
+        order: 63,
+        data: { codicon: 'tools', label: 'Obreros', path: OBREROS_PATH }
+      },
+      {
+        id: 'obreros-open',
+        area: PALETTE_AREA,
+        data: {
+          id: 'janitor.obreros.open',
+          label: 'Abrir Obreros',
+          keywords: ['obreros', 'claude code', 'codex', 'trabajos', 'programas'],
+          run: () => host.navigate(OBREROS_PATH)
         }
       }
     ])
