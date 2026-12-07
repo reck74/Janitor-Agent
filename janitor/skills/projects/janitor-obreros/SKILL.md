@@ -1,7 +1,7 @@
 ---
 name: janitor-obreros
 description: "Dirige a los obreros: planes, revisiones y construcción."
-version: 2.3.0
+version: 2.3.1
 author: Janitor Agent
 license: MIT
 platforms: [linux, macos, windows]
@@ -223,6 +223,9 @@ para que no defienda lo suyo); avisa de que no hay segunda opinión independient
   (revisar, cualquiera); para el otro, el usuario crea otra copia.
 - `.git` de la copia modificado o copia ya no registrada: no se lanza nada en ella; enséñale
   el cambio con `janitor obreros copia diff ID` si aún sale, y que cree otra.
+- «Lanzador por lotes de Windows… cmd.exe interpretaría»: el programa se instaló con npm y
+  una ruta (proyecto, copia o el propio programa) lleva `& % ! ^ | < >` o un salto de línea. No se creó nada;
+  pasa al usuario el remedio del mensaje (renombrar o instalar el `.exe`).
 - «Un obrero no puede encargar trabajo a otro obrero»: no estás donde crees; para.
 
 **Lo que no se tolera:**

@@ -584,22 +584,29 @@ def _enviar(
             _comprobar_autorizada(carpeta_proyecto, ajustes)
         reconciliar(home)
         _comprobar_topes(ajustes, home)
-        cambio = None
         if la_copia is not None:
             # Releída con el cerrojo tomado: pudo retirarse o perder la autorización.
             la_copia = copias.para_envio(la_copia.id, home, ajustes)
-            cambio = copias.reservar(la_copia, programa, modo, home)
         id_trabajo = nuevo_id()
         ruta = base / id_trabajo
-        ruta.mkdir()
-        if carpeta_proyecto is None:
+        consulta = carpeta_proyecto is None
+        if consulta:
             carpeta_proyecto = ruta / CARPETA_CONSULTA
-            carpeta_proyecto.mkdir()
         adaptador = ADAPTADORES[programa]
         argv = adaptador.construir_argv(
             detectado.ruta, modo=modo, carpeta=str(carpeta_proyecto), modelo=modelo, sesion=sesion,
             **adaptador.preparar(detectado.ruta),
         )
+        # Antes de reservar la copia y de crear nada: un lanzador por lotes de Windows con un
+        # argumento que cmd.exe interpretaría se rechaza aquí, sin trabajo ni copia ligada.
+        try:
+            procesos.comprobar_lanzador(argv)
+        except ValueError as exc:
+            raise Rechazo(str(exc)) from exc
+        cambio = None if la_copia is None else copias.reservar(la_copia, programa, modo, home)
+        ruta.mkdir()
+        if consulta:
+            carpeta_proyecto.mkdir()
         diff = None if cambio is None else Cambio(
             cambio.huella, cambio.base, cambio.parche.decode("utf-8", errors="replace"),
         )

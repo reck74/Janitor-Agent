@@ -36,7 +36,7 @@ no está hecha**:
 | F7-14 (trabajo terminado que salía «bloqueado») | **auditada (verificación final del auditor, 2026-12-06: B1–B6 cerrados; `scripts/run_tests.sh tests/janitor/` 66 archivos, 1468 pasan, 0 fallan, 24 saltadas; overlay 420 rutas limpio; catálogo 40/40; 12 mutaciones suyas, sobreviven 2: quitar la condición `estado == "terminado"` de la marca del aviso —un fallido diría «terminó con permisos negados»— y el orden de las dos marcas; evidencia en `/var/tmp/janitor-e2e/obreros-bloqueado-audit/final/`. Sin verificar contra los programas reales. Nota del supervisor, no revisada por el auditor)** (2026-12-06, rama `janitor-app/obreros-bloqueado`): visto en 6.8; arreglo, ronda 2 y evidencia en 6.8, «Arreglo» |
 | F7-04 (construcción en copias de trabajo) | **auditada** (verificación final del auditor, 2026-12-06: los 8 hallazgos cerrados; `scripts/run_tests.sh tests/janitor/` 66 archivos, 1445 pasan, 0 fallan, 24 saltadas; overlay 418 rutas limpio; 13 mutaciones suyas, sobreviven 2 reglas de cercas sin prueba y 1 equivalente; evidencia en `/var/tmp/janitor-e2e/f7-04-libertad-audit/final/`. Abierto, menor: una cerca de código sin cerrar se traga una pregunta posterior; `**MARCA **` deja restos y `** MARCA**` no se reconoce; retirar una copia con `commondir` inválido deja su registro y su rama en el `.git` del usuario. Esta nota es del supervisor y no la revisó el auditor). Cambio por decisión del dueño (2026-12-06): los obreros construyen con libertad de uso directo (decisión 7.9; cuarta entrega en 6.7). La auditoría de la cuarta entrega la dejó «con salvedades»; corregidas en su «Ronda 2» (6.7). Observado el 2026-12-06 en Linux con Claude Code 2.1.337 y Codex 0.174.0 (6.8, un solo subagente, sin auditar): `--settings` se aplica junto a `--safe-mode` y `--setting-sources ""`, y Codex acepta `extends` por `-c`. Sin verificar: macOS, Windows. Antes: **auditada con salvedades** (verificación final del auditor, 2026-12-05, evidencia en `/var/tmp/janitor-e2e/f7-04-audit/`, `r2/` y `r3/`; la primera auditoría la rechazó). Cifras del auditor, solo Linux y con dobles de los programas: `scripts/run_tests.sh tests/janitor/` → 66 archivos, 1422 pasan, 0 fallan, 24 saltadas; overlay 418 rutas, limpio; catálogo 40/40; `node --test` 510 pasan; `build.mjs --check` correcto. Salvedades abiertas: un filtro o un `include` escrito en el `.git/config` del usuario entre la lectura de la configuración y un `read-tree` (al crear y en el diff) se ejecuta — comprobado por el auditor; ningún obrero podía escribir ahí, y **desde el 2026-12-06 ya no es cierto**: Claude Code con terminal puede (ver «Cuarta entrega» en 6.7) —; un `.rompe` huérfano hace esperar hasta 10 s consumiendo CPU y sin respetar el tiempo de espera, y no tiene prueba; sin verificar: macOS, Windows, un EXDEV real y eventos de hooks que Git añada en el futuro (los programas reales, observados en 6.8). Historia: hecha (segunda entrega, 2026-12-05, tras el rechazo de la primera, más la tercera ronda por las salvedades de la segunda auditoría; subagente Opus, rama `janitor-app/obreros-f7-04`); evidencia y límites en 6.7. Solo Linux, con dobles de los programas |
 | F7-09 (pantalla en la app) | sin empezar |
-| F7-12 (Windows y macOS con los programas reales) | sin empezar |
+| F7-12 (Windows y macOS con los programas reales) | **en curso; parte local (Linux) auditada — verificación final del auditor, 2026-12-06: A1–A7 cerrados; 67 archivos, 1512 pasan, 0 fallan, 27 saltadas; overlay 420; catálogo 40/40; 8 mutaciones suyas, ninguna sobrevive. Sin ejecutar: todo macOS y Windows y los programas reales. Nota del supervisor, no revisada por el auditor** (2026-12-06, rama `janitor-app/obreros-f7-12`; subagente Opus) — 2 defectos de Windows corregidos (inyección por lanzador `.cmd`, guion de npm sin extensión), 47 pruebas nuevas (3 solo de macOS/Windows, sin ejecutar), investigación del aislamiento real en CI; ver 6.9. Falta: CI de macOS/Windows, programas reales en esos equipos, decisión del dueño sobre probar en CI con los programas |
 
 **Sin verificar, dicho sin rodeos:**
 
@@ -371,7 +371,8 @@ pruebas en `tests/janitor/` y un revisor distinto (directiva #20).
 | F7-11 | primer recorrido en solo lectura hecho (2026-11-27), ver 6.5; aprobación con un usuario respondiendo probada en el terminal (6.6); **recorrido real con construcción hecho en el terminal, 2026-12-06; sin auditar**; falta en la app y desde las herramientas del agente | 6.5, 6.6, 6.8 |
 | F7-14 | **auditada (verificación final del auditor, 2026-12-06: B1–B6 cerrados; `scripts/run_tests.sh tests/janitor/` 66 archivos, 1468 pasan, 0 fallan, 24 saltadas; overlay 420 rutas limpio; catálogo 40/40; 12 mutaciones suyas, sobreviven 2: quitar la condición `estado == "terminado"` de la marca del aviso —un fallido diría «terminó con permisos negados»— y el orden de las dos marcas; evidencia en `/var/tmp/janitor-e2e/obreros-bloqueado-audit/final/`. Sin verificar contra los programas reales. Nota del supervisor, no revisada por el auditor)** (2026-12-06): un trabajo de Claude terminado con éxito salía «bloqueado» si se le negó una herramienta | 6.8, «Arreglo» y «Ronda 2» |
 | F7-04 | **auditada** (verificación final del auditor, 2026-12-06: los 8 hallazgos cerrados; `scripts/run_tests.sh tests/janitor/` 66 archivos, 1445 pasan, 0 fallan, 24 saltadas; overlay 418 rutas limpio; 13 mutaciones suyas, sobreviven 2 reglas de cercas sin prueba y 1 equivalente; evidencia en `/var/tmp/janitor-e2e/f7-04-libertad-audit/final/`. Abierto, menor: una cerca de código sin cerrar se traga una pregunta posterior; `**MARCA **` deja restos y `** MARCA**` no se reconoce; retirar una copia con `commondir` inválido deja su registro y su rama en el `.git` del usuario. Esta nota es del supervisor y no la revisó el auditor): libertad de uso directo en construcción (decisión 7.9; cuarta entrega en 6.7, auditada con salvedades y corregida en su «Ronda 2»). Observado en Linux con los programas reales el 2026-12-06 (6.8; sin auditar): `--settings` con `--safe-mode` y `--setting-sources ""` se aplica; `extends` por `-c` en Codex funciona. Sin verificar: macOS, Windows. Antes: **auditada con salvedades** (verificación final del auditor, 2026-12-05, evidencia en `/var/tmp/janitor-e2e/f7-04-audit/`, `r2/` y `r3/`; la primera auditoría la rechazó). Cifras del auditor, solo Linux y con dobles de los programas: `scripts/run_tests.sh tests/janitor/` → 66 archivos, 1422 pasan, 0 fallan, 24 saltadas; overlay 418 rutas, limpio; catálogo 40/40; `node --test` 510 pasan; `build.mjs --check` correcto. Salvedades abiertas: un filtro o un `include` escrito en el `.git/config` del usuario entre la lectura de la configuración y un `read-tree` (al crear y en el diff) se ejecuta — comprobado por el auditor; ningún obrero podía escribir ahí, y **desde el 2026-12-06 ya no es cierto**: Claude Code con terminal puede (ver «Cuarta entrega» en 6.7) —; un `.rompe` huérfano hace esperar hasta 10 s consumiendo CPU y sin respetar el tiempo de espera, y no tiene prueba; sin verificar: macOS, Windows, un EXDEV real y eventos de hooks que Git añada en el futuro (programas reales: 6.8). Historia: hecha (segunda entrega, 2026-12-05, y tercera ronda por las salvedades de la segunda auditoría; la primera la rechazó la auditoría) | Ver 6.7 |
-| F7-09, F7-12 | sin empezar | — |
+| F7-09 | sin empezar | — |
+| F7-12 | **en curso; parte local (Linux) auditada — verificación final del auditor, 2026-12-06: A1–A7 cerrados; 67 archivos, 1512 pasan, 0 fallan, 27 saltadas; overlay 420; catálogo 40/40; 8 mutaciones suyas, ninguna sobrevive. Sin ejecutar: todo macOS y Windows y los programas reales. Nota del supervisor, no revisada por el auditor** (2026-12-06, rama `janitor-app/obreros-f7-12`) | 6.9 |
 
 Observado en la prueba real: Codex no informa qué modelo contestó, y una consulta mínima
 le cuesta unos 16.000 tokens de entrada (32.000 acumulados al reanudar); a Claude, unos
@@ -1130,6 +1131,288 @@ las once rojas: tope 65 caracteres, tope 11 nombres, sin `sorted`, aceptar un te
 aviso sin la marca, marca solo con nombres, marca en todo terminado, marca con los nombres.
 Suite, overlay y catálogo, corridos tras la última edición: `suite.log`, `overlay.log` y
 `catalog.log` de esa carpeta (cifras en el informe de la ronda al coordinador).
+
+### 6.9 F7-12: macOS y Windows — lo que se puede hacer sin esos equipos (2026-12-06; parte local auditada tras una ronda de corrección; macOS y Windows sin ejecutar)
+
+Hecho en Linux por un subagente Opus, rama `janitor-app/obreros-f7-12`, sin ejecutar nunca
+`claude` ni `codex` reales. **F7-12 no está cerrada**: las pruebas marcadas para macOS y
+Windows no se han ejecutado (se verán en CI, carril `os-compat`), y falta todo lo que exige
+los programas reales en esos sistemas.
+
+**Qué había ya.** El carril `os-compat` de `janitor-ci.yml` corre `tests/janitor/` entero
+en macOS y Windows. En la corrida 47695692122 (commit `73c93612b4`) pasaron allí, con un
+doble `.cmd` en Windows, la cancelación del árbol (ejecutor → `cmd.exe` → Python → nieto),
+el tope de tiempo y la revisión de Codex en una carpeta con espacios (Windows: 1148 pasan,
+327 saltadas; macOS: 1126 pasan, 349 saltadas). No había nada sobre cómo se encuentra el
+ejecutable fuera del PATH, ni sobre lo que `cmd.exe` hace con los argumentos de un `.cmd`.
+
+**Defectos encontrados y corregidos** (en `janitor/obreros/`):
+
+1. **Inyección de órdenes por un lanzador `.cmd`/`.bat` (Windows).** npm instala `codex` y
+   `claude` como `%APPDATA%\npm\<programa>.cmd`; Windows ejecuta un `.cmd` a través de
+   `cmd.exe`, que vuelve a interpretar la línea, y Python no entrecomilla para `cmd.exe`.
+   Una carpeta de proyecto como `C:\Proyectos\R&D` (sin espacios, sin comillas) pasada a
+   Codex con `-C` partía la línea en dos órdenes; `%VAR%`, `^`, `|`, `<`, `>`, `!` también
+   se interpretan. Ahora `procesos.comprobar_lanzador` rechaza esos caracteres en cualquier
+   argumento (y en la ruta del propio lanzador) cuando el ejecutable acaba en `.cmd`/`.bat`.
+   Se aplica al **enviar**, con la línea ya construida y antes de reservar la copia y de
+   crear el trabajo: el agente recibe un `Rechazo` inmediato con el motivo y el remedio, no
+   se crea carpeta de trabajo y la copia no queda ligada (ronda 2). También en la
+   **detección**, sobre la ruta del lanzador: el programa sale «no se puede usar» con el
+   mismo motivo y no se ejecuta. Windows ignora los puntos y espacios finales de un nombre,
+   así que `codex.cmd.` cuenta como `.cmd`. Las comillas no se rechazan: una ruta de Windows
+   no puede llevarlas y las de los JSON fijos de los adaptadores no rodean ningún carácter
+   peligroso. Una prueba de contrato comprueba que las líneas reales de los dos adaptadores,
+   en los tres modos, con una carpeta con espacios, paréntesis y acentos, pasan la regla.
+   Claude no recibe la carpeta por argumento (es su directorio de trabajo): con Claude una
+   carpeta `R&D` funciona **siempre que la ruta del propio lanzador esté limpia**.
+   *Consecuencia:* un usuario de Windows cuyo nombre (y por tanto `%APPDATA%`) lleve `& % ! ^`
+   no puede usar ningún programa instalado con npm: ni Claude (se rechaza la ruta del propio
+   lanzador) ni Codex (además por `-C` y por las rutas legibles). Tiene que instalar el `.exe`
+   nativo. El mensaje lo dice.
+2. **npm fuera del PATH (Windows).** Si `%APPDATA%\npm` no está en el PATH de la app, el
+   localizador de upstream (`hermes_platform.resolver.locate_command`) lo busca entre las
+   carpetas conocidas y se queda con el primer archivo que existe; en Windows `os.access`
+   da por ejecutable cualquier archivo, y npm deja ahí, junto a `codex.cmd`, un guion `codex`
+   sin extensión para shells POSIX. Lanzarlo falla. Ahora `deteccion.lanzable` cambia una ruta
+   sin extensión de PATHEXT por su hermana con extensión (en el orden de PATHEXT: `.exe` antes
+   que `.cmd`) o la descarta (`.ps1` no arranca), y `buscar_programa` normaliza la ruta
+   (las carpetas conocidas mezclan «/» y «\»). No se tocó upstream: el localizador sigue
+   igual para el resto de Hermes (anotado aquí; candidato a avisar a upstream).
+
+`ejecutor.py` queda como en `main`: la comprobación de la primera ronda en el ejecutor se
+quitó en la segunda (ver «Auditoría, ronda 1», A2).
+
+**Pruebas nuevas** — `tests/janitor/test_janitor_obreros_sistemas.py`, 47 (44 corren en Linux):
+
+- Sin marcar (corren en los tres sistemas): la regla por lotes (9 caracteres, `\r` incluido,
+  × `.cmd`/`.BAT`; la ruta del propio lanzador; puntos y espacios finales del nombre); contrato adaptadores ↔ regla (2 programas × 3 modos);
+  `lanzable` con la plataforma como dato (Windows: hermano con extensión, orden de PATHEXT,
+  sin hermano → nada; fuera de Windows no toca la ruta); **resolución real** del programa en
+  `~/.local/bin` (`%USERPROFILE%\.local\bin` en Windows) con PATH vacío y carpeta personal
+  con espacios y acentos, y detección de punta a punta con el doble; la detección no ejecuta un
+  lanzador por lotes en `R&D` y dice la causa y el remedio; **rutas con espacios, paréntesis y acentos** (home de Janitor,
+  carpeta del ejecutable `mis programas (x86)`, proyecto `Proyectos de José/mi app (v2)`) por
+  el ejecutor real, con Claude y con Codex: cada argumento llega idéntico al guardado (JSON
+  con comillas y el argumento vacío de `--setting-sources` incluidos), el directorio y el
+  encargo con acentos también; enviar a Codex con lanzador `.cmd` y carpeta `R&D` da un
+  `Rechazo` inmediato sin crear trabajo; con un home de Janitor con `&`, Codex se rechaza en
+  construcción sin ligar la copia y Claude construye después en ella; un trabajo caducado no
+  se reintenta; `matar_arbol` mata tres generaciones vivas y no toca un proceso ajeno, y una
+  segunda llamada ya no encuentra nada; un proceso que ignora SIGTERM y no encabeza grupo
+  muere igual (el `kill()` final); `codex._instalacion` de un `codex.cmd`
+  de npm deja leer `%APPDATA%\npm` (donde está el paquete).
+- `linux_only` + `macos_only` (misma función, una prueba por sistema): la cancelación alcanza
+  por el grupo de procesos a un nieto **huérfano** (su padre salió) que ya no cuelga de la
+  raíz; y con Node de Homebrew (`bin/codex` enlace a `codex.js`) la carpeta legible incluye
+  el binario nativo de `vendor/`.
+- `windows_only`: con `%APPDATA%\npm` fuera del PATH y los tres archivos de npm
+  (`codex`, `codex.cmd`, `codex.ps1`), se encuentra y se ejecuta el `.cmd`.
+
+**Sin ejecutar; se verán en CI:** las 2 `macos_only` y la `windows_only`, y en Windows y
+macOS todas las sin marcar. Puntos que el primer CI puede tumbar y que no se pudieron
+comprobar aquí: que `cmd.exe` pase intactos por `%*` los argumentos con acentos, paréntesis
+fuera de comillas y JSON con `\"` (la prueba de rutas lo dirá). (`claude.CMD` frente a
+`claude.cmd` no es duda: `PureWindowsPath` compara sin distinguir mayúsculas.)
+
+**Límites conocidos, sin corregir (grandes o de otro alcance):**
+
+- En Windows un nieto huérfano (su padre salió antes de cancelar) no se mata: no hay grupo
+  que lo alcance y `psutil` solo ve descendientes vivos. Lo arreglaría un Job Object; no se
+  hizo. Tampoco se mata en ningún sistema lo que el programa deja en segundo plano al
+  terminar bien.
+- `shutil.which` de Python 3.11 en Windows busca primero en la carpeta actual del proceso
+  de Janitor: un `codex.cmd` en esa carpeta ganaría al del PATH. Es de la biblioteca estándar
+  y de cómo arranca la app; sin prueba.
+- En Linux, `codex.preparar` ejecuta el lanzador (`codex sandbox … readlink`) sin pasar por la
+  regla de lotes; en Linux no hay `.cmd`, y en macOS y Windows ese sondeo no se hace. El
+  sondeo corre antes de la regla al enviar (ya pasaba dentro del cerrojo).
+- Residuo de la regla: un `.exe` que a su vez lanza un `.cmd` (los *shims* de scoop, por
+  ejemplo) no pasa por ella: Janitor solo ve el `.exe`. Sin corregir ni probar.
+- Sin prueba: la señal SIGTERM al grupo (`_senal_grupos(grupos, SIGTERM)`). No hay contrato
+  determinista que verla: el SIGKILL al grupo llega en cuanto mueren los procesos listados,
+  y un huérfano con manejador de SIGTERM puede no haberlo ejecutado aún.
+- Cancelar y reintentar: quitar `MARCA_CANCELAR` de la condición de salida del reintento es
+  equivalente en la práctica: `_lanzar` vuelve a mirar la marca antes de lanzar y no lanza
+  nada (solo cambia una pausa de 3 s), y `cancelar` mata además al ejecutor. Sin prueba.
+
+**Mutaciones** (`/var/tmp/janitor-e2e/f7-12/mut/mutar.py` y `mutar_m12.py`, copia + `cmp`
+tras cada una; resultado en `mut/resultado.txt`), sobre las pruebas que corren en Linux:
+rojas M1 sin regla por lotes (19 fallan), M2 sin mirar el propio lanzador, M3 sin `%`, M4 el
+ejecutor no comprueba, M5 la detección no comprueba, M6 `lanzable` no filtra, M7 PATHEXT al
+revés, M8 sin señal al grupo (huérfano), M10 `_instalacion` siempre la carpeta del lanzador,
+M11 el ejecutor pierde los argumentos vacíos, M12 solo la raíz y sin grupo. **Sobrevive en
+Linux** M9 (no recorrer los hijos): la señal al grupo los alcanza igual; en Windows, donde no
+hay grupo, la prueba de tres generaciones debería ponerse roja (sin comprobar). Sin mutación
+demostrable aquí: la normalización de la ruta y el cambio a `lanzable` dentro de
+`buscar_programa` (solo cambian algo en Windows; las cubre la prueba `windows_only`).
+
+(De la primera ronda; M4 ya no aplica: la comprobación del ejecutor se quitó en la segunda.)
+
+**Evidencia, primera ronda:** `scripts/run_tests.sh tests/janitor/` → «67 files, 1503 tests passed, 0 failed,
+27 skipped» (`/var/tmp/janitor-e2e/f7-12/suite.log`); `.venv/bin/python -m janitor.overlay
+check` → «420 changed paths ✓ every divergence is fork-owned or a declared touchpoint»
+(`overlay.log`). Registros del CI anterior en `/var/tmp/janitor-e2e/f7-12/ci/`. En la primera
+ronda la skill no cambió; en la segunda, ver abajo.
+
+#### Auditoría, ronda 1 (auditor distinto: «auditada con salvedades») y qué se hizo
+
+- **A1 (media)** La detección convertía el rechazo en «no se pudo ejecutar». Ahora
+  `detectar` comprueba la ruta del lanzador antes de ejecutar nada y devuelve «Instalado,
+  pero no se puede usar: <motivo y remedio>»; se quitó la comprobación de
+  `ejecutar_programa` (ya no podía dispararse). Prueba cambiada.
+- **A2 (media)** El rechazo llegaba tarde (en el ejecutor, tras `copias.reservar` y tras
+  lanzar el ejecutor). Ahora `_enviar` construye la línea y la comprueba antes de reservar
+  la copia y de crear la carpeta del trabajo: `Rechazo` inmediato. La comprobación del
+  ejecutor **se quitó**: el `argv` de `trabajo.json` solo lo escribe `_enviar` tras
+  comprobarlo, y reanudar pasa por `_enviar`; solo dispararía con un `trabajo.json` editado
+  a mano, y quien escribe en el home ya puede hacer cosas peores. `ejecutor.py` vuelve a ser
+  el de `main`. Pruebas: rechazo inmediato sin carpeta de trabajo; la copia sigue libre y el
+  otro programa construye en ella. Skill 2.3.1: el rechazo, en la lista de «Errores
+  comunes».
+- **A3 (doc)** Usuario con `& % ! ^` en el nombre y matiz de Claude con `R&D`: añadidos arriba.
+- **A4** `codex.cmd.` y `codex.cmd ` (Windows ignora puntos y espacios finales): la regla los
+  ve ahora, con prueba. El `.exe` que lanza un `.cmd` (scoop) queda declarado como residuo.
+- **A5** Prueba nueva: un trabajo caducado no se reintenta (tope de 3 s, sin carreras: el
+  estado final se escribe después del bucle). Reintentar tras cancelar: declarado equivalente
+  (arriba), sin prueba. La frase sobre `_intentar` ya no aplica (se deshizo ese cambio).
+- **A6** `\r` añadido a las pruebas de la regla; prueba nueva del `kill()` final (un proceso
+  que ignora SIGTERM y no encabeza grupo). SIGTERM al grupo: declarado sin prueba (arriba).
+- **A7 (doc)** Quitada la duda de `claude.CMD`; la cita de macOS atribuida a la página de
+  perfiles; el rechazo de *unelevated* pasa a doc; anotada la redirección de las URL.
+
+Mutaciones de la segunda ronda (`/var/tmp/janitor-e2e/f7-12/ronda2/mut/mutar.py`, copia +
+`cmp`; resultado en `ronda2/mut/resultado.txt`): las siete rojas — R1 sin `\r` en la lista (2 fallan), R2 sin quitar puntos y espacios
+finales (4), R3 la detección no comprueba (1), R4 el envío no comprueba (2), R5 comprobar
+después de reservar la copia (1: la copia queda ligada), R6 reintentar tras caducar (1), R7
+sin el `kill()` final (1).
+
+Evidencia de la segunda ronda: `scripts/run_tests.sh tests/janitor/` → «67 files, 1512 tests passed,
+0 failed, 27 skipped», sin CRASHED (`/var/tmp/janitor-e2e/f7-12/ronda2/suite.log`, incluye
+`test_janitor_obreros_skill.py`); overlay «420 changed paths ✓» (`overlay.log`); catálogo
+«40/40 catalog entries resolve» (`catalog.log`).
+
+#### Mitad B: ¿se puede comprobar el aislamiento real en un runner de CI sin cuenta?
+
+Investigación en la documentación, sin ejecutar los programas. «Doc» = lo dice la fuente;
+«suposición» = no lo dice. Las URL de `developers.openai.com/codex/…` redirigen (308) a
+`learn.chatgpt.com/docs/…`, que es donde se leyeron.
+
+**Codex.**
+
+- Mecanismo (doc, [Sandboxing](https://developers.openai.com/codex/concepts/sandboxing)):
+  macOS con Seatbelt, «out of the box»; Linux y WSL2 con bubblewrap; Windows nativo con su
+  propio aislamiento. Permisos (doc, [Profiles](https://developers.openai.com/codex/permissions)):
+  `default_permissions`, `[permissions.<nombre>]`, `extends` de `:read-only`/`:workspace`,
+  `:minimal` y `:workspace_roots`, valores `read`/`write`/`deny`, `network.enabled` (por
+  defecto `false`). En macOS, si la plataforma no puede aplicar la política, Codex «se niega a
+  ejecutar» en vez de correr sin aislamiento (doc, en la página de perfiles de permisos, no en
+  la de sandboxing). No se ve en la documentación si Seatbelt
+  aplica de verdad una **lectura restringida** como la del perfil de revisión (solo `:minimal`,
+  la carpeta y la instalación): la página no lo niega ni lo confirma.
+- Windows (doc, [Windows sandbox](https://developers.openai.com/codex/windows/windows-sandbox)):
+  tres modos. MXC (recomendado; aislamiento nativo sin administrador, solo en ciertas
+  compilaciones de Windows 11), *elevated* (exige una preparación aprobada por un
+  administrador: usuarios de aislamiento, ACL, cortafuegos) y *unelevated* (token restringido
+  y ACL; «no admite rutas de lectura denegadas», y la página de perfiles dice que las
+  políticas que no puede aplicar se rechazan, «unsupported policies are refused»: doc). Es
+  decir: en Windows el perfil de revisión **depende del modo**. Que el perfil concreto de
+  Janitor caiga en lo que *unelevated* rechaza es suposición; si cae, el trabajo falla, no
+  queda abierto (doc).
+- Hay una orden para ejecutar un comando bajo un perfil: `codex sandbox`. La documentación de
+  Windows da como sonda (Codex ≥ 0.162.0)
+  `codex -c windows.sandbox=mxc sandbox --include-managed-config --permission-profile :workspace -- cmd.exe /d /c echo MXC_OK`.
+  En macOS existió `codex sandbox macos` (alias antiguo `codex debug seatbelt`) según fuentes
+  de terceros ([mintlify](https://www.mintlify.com/openai/codex/cli/sandbox)); la oficial no lo
+  confirma. Janitor ya usa `codex sandbox -c … -- readlink` en Linux (`codex.preparar`).
+  **Que `codex sandbox` funcione sin sesión iniciada es suposición** (es una orden local, no
+  habla con el modelo); hay que comprobarlo en el runner. Si funciona, se puede probar el
+  **perfil de Janitor tal cual** (los mismos `-c default_permissions=…`, `-c permissions…`)
+  con un comando que intente leer un señuelo fuera de la carpeta, escribir fuera y abrir la
+  red.
+- **Qué se podría probar en CI, instalando `@openai/codex` con versión fijada, sin cuenta:**
+  en `macos-latest`, el perfil de revisión y el de construcción con `codex sandbox` (lectura
+  de un señuelo en `$HOME`, escritura fuera de la carpeta, escritura en el `.git` de la copia,
+  red) — si la orden no pide sesión. En `windows-latest`, lo mismo, pero el resultado dirá
+  solo qué hace el modo que el runner admita (los runners son Windows Server: MXC exige
+  Windows 11, así que probablemente caería en *unelevated* o *elevated*; suposición) y puede
+  no representar el equipo del usuario.
+- **Qué no:** un trabajo real (`codex exec`) necesita sesión o clave de API; que el modelo
+  respete el encargo; el comportamiento con el modo de Windows que tenga el usuario.
+
+**Claude Code.**
+
+- Doc ([Sandboxing](https://code.claude.com/docs/en/sandboxing)): el aislamiento de la
+  terminal existe en macOS (Seatbelt), Linux y WSL2 (bubblewrap). **En Windows nativo no hay:
+  «Claude Code runs commands unsandboxed».** Con `failIfUnavailable: false` (lo que pone
+  Janitor en construcción) corre sin aislamiento; con `true`, sale al arrancar. Solo cubre la
+  terminal: Read, Edit y Write siguen las reglas de permisos (`--restricted`,
+  `blockWritesOutsideWorkingDirectories`), que son de Claude Code y no del sistema. Por
+  defecto deja leer casi todo el equipo; restringe la escritura.
+- Consecuencia para Windows nativo (doc + código): en construcción las órdenes de la terminal
+  de Claude no tienen la red contra escribir fuera de la copia (por ejemplo en el `.git`
+  compartido del repositorio original). La skill ya lo dice («no lo hace en Windows nativo»);
+  decidir si en Windows se pide `failIfUnavailable: true` (sin construcción con Claude) o se
+  acepta, es del dueño.
+- **Qué se podría probar en CI sin cuenta:** el motor de aislamiento que usa Claude Code se
+  publica aparte, `@anthropic-ai/sandbox-runtime` (orden `srt`, «early preview»; Windows en
+  alfa) ([README](https://cdn.jsdelivr.net/gh/anthropics/sandbox-runtime/README.md),
+  [repo](https://github.com/anthropic-experimental/sandbox-runtime)). Con él se podría
+  comprobar en `macos-latest` que Seatbelt contiene la escritura fuera de una carpeta. Pero
+  eso prueba el motor, **no** que Claude Code aplique los `--settings` que le pasa Janitor:
+  esa parte exige arrancar `claude -p`, que necesita sesión o clave.
+- **Qué no:** nada de Claude Code de punta a punta sin cuenta.
+
+**Qué exige un equipo real del dueño (o una cuenta de pruebas en CI, decisión suya):**
+un trabajo de cada programa en cada modo en macOS y en Windows con el señuelo fuera de la
+carpeta (lo que se hizo en Linux en 6.6 y 6.8); en Windows, saber qué modo de aislamiento
+usa Codex en su equipo; Claude en construcción en Windows nativo; y la app instalada.
+
+#### CI, primer intento en Windows (PR 123, HEAD `6592cbbeb9`)
+
+**Qué falló.** «Janitor tests on windows-latest»: 2 failed, 1206 passed, 331 skipped. Las dos
+de `test_janitor_obreros_sistemas.py` que detectan a través de un doble `.cmd` **guardado en
+una carpeta con acentos**: `test_se_encuentra_en_la_carpeta_local_del_usuario_…` (`…\Usuario
+José\.local\bin\claude.CMD` → «su estado de sesión no se pudo interpretar», `version=None`) y
+`test_npm_fuera_del_path_lanza_el_cmd_…` (`…\Roaming de José\npm\codex.CMD` → «sin sesión»,
+`version=None`). La ruta encontrada era la esperada en las dos (la primera aserción pasó): lo
+que falló fue ejecutar el doble, y falló en las tres órdenes (`--version` sin versión, ni JSON
+de Claude ni línea «Logged in» de Codex con código ≠ 0).
+
+**Causa (deducida del registro y del código; no se pudo ejecutar en Windows).** Del doble, no
+del producto. El `.cmd` del doble llevaba escrita la ruta absoluta del guion en UTF-8, y
+cmd.exe lee un archivo por lotes en la página de códigos de la consola (la OEM, 437 en un Windows
+en inglés), no en UTF-8: «José» llega como otros caracteres, Python no encuentra el guion y sale con
+código 2. Lo apoyan: las demás pruebas con el mismo doble y argumentos o carpetas de trabajo
+con acentos (`test_rutas_con_espacios_parentesis_y_acentos_llegan_intactas`, con el `.cmd` en
+`mis programas (x86)`) pasaron en Windows, porque los argumentos viajan por la línea de órdenes
+en Unicode; solo fallan las dos que ponen el `.cmd` en una carpeta con acentos. Los
+lanzadores reales no tienen el problema: los de npm nombran su paquete desde su propia carpeta
+(`%~dp0`), sin rutas absolutas dentro, y el de Claude nativo es un `.exe`.
+
+**Arreglo.** Los dobles se escriben como los de npm: `@"<python>" "%~dp0<guion>.py" %*`, en
+ASCII (si la ruta del Python del runner no lo fuera, falla al crear el doble y no a mitad de
+prueba) — `lanzador` en `test_janitor_obreros_sistemas.py` y `programa_falso` en
+`test_janitor_obreros_trabajos.py`. Las dos pruebas usan ahora `detectar_anotando`, el
+ejecutor real que guarda argv, código, stdout y stderr de cada orden y los pone en el mensaje
+si la aserción falla. Lo que comprueban no cambia.
+
+**Sin verificar:** que el siguiente CI de Windows pase (si vuelve a fallar, el mensaje trae la
+salida del doble); que `%~dp0` se expanda bien con acentos en una consola de verdad (es como
+funcionan los de npm, pero aquí no se ha visto); el CI de macOS de este PR no se ha mirado.
+
+**Fallo ajeno encontrado en el segundo intento (HEAD `a200a66095`).** Las dos de obreros ya
+pasan; falló `test_janitor_proyectos.py::test_escrituras_simultaneas_no_se_pisan` (1 failed,
+1207 passed, 331 skipped): faltaba `/p/1` porque un hilo murió con `PermissionError: [Errno
+13]` en `os.write(fd, b"\0")` de `janitor/proyectos/estado.py::_bloqueo`. Defecto de
+Proyectos (F8-01), anterior a este PR e intermitente: si el `.lock` está vacío, dos hilos lo
+ven vacío, uno escribe el byte y lo bloquea, y la escritura del otro cae en un rango
+bloqueado, que Windows niega en lugar de esperar. **Arreglo:** no se escribe nada; se bloquea
+el byte 0 aunque el archivo esté vacío, porque `_locking` («It's possible to lock bytes past
+end of file») y `LockFile` lo admiten. El contrato no cambia: la espera de ~10 s de
+`LK_LOCK` y `EstadoOcupado`. Es el único sitio de `janitor/` con `msvcrt.locking`. **Sin
+verificar:** no se ha ejecutado en Windows (lo dirá el siguiente CI, con la misma prueba como
+contrato); no hay prueba en Linux porque ejercer `msvcrt` exigiría fingir el sistema.
 
 ## 7. Decisiones del dueño (tomadas el 2026-11-25: se acepta cada propuesta)
 

@@ -134,8 +134,9 @@ def _bloqueo(ruta: Path) -> Iterator[None]:
         if windows:
             import msvcrt
 
-            if os.fstat(fd).st_size == 0:  # msvcrt bloquea un rango de bytes: tiene que existir
-                os.write(fd, b"\0")
+            # Se bloquea el byte 0 sin escribirlo: `_locking`/`LockFile` admiten bloquear más
+            # allá del final. Escribirlo antes era una carrera: si otro ya lo tenía bloqueado,
+            # Windows niega la escritura (PermissionError) en vez de esperar (CI Windows, F7-12).
             os.lseek(fd, 0, os.SEEK_SET)
             try:
                 msvcrt.locking(fd, msvcrt.LK_LOCK, 1)  # reintenta unos 10 s y lanza
