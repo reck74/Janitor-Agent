@@ -1,6 +1,7 @@
 """Comando ``janitor proyectos``: la pestaña Proyectos, en el terminal.
 
-``carpeta``, ``lista``, ``ver``, ``adoptar`` y ``retirar``; todas aceptan ``--json``.
+``carpeta``, ``lista``, ``ver``, ``adoptar``, ``retirar`` y ``obreros`` (preferencias de
+obreros del proyecto, F8-18); todas aceptan ``--json``.
 Los datos salen de las mismas vistas que sirve la API del plugin de escritorio
 (:mod:`janitor.desktop_plugin.proyectos`): con ``--json`` el terminal y la app ven la
 misma forma, y el estado sale de la raíz de Janitor sea cual sea el agente activo.
@@ -57,6 +58,22 @@ def setup_parser(parser) -> None:
     adoptar.add_argument("--huella", help="La huella de la ficha revisada con «ver --json»; adopta esa ficha")
     con_json(sub.add_parser("retirar", help="Deshace la adopción de un proyecto; no borra nada")).add_argument(
         "nombre")
+    obreros = con_json(sub.add_parser(
+        "obreros", help="Preferencias de obreros de un proyecto adoptado: obrero, instrucciones y topes"))
+    obreros.add_argument("nombre")
+    obreros.add_argument("--obrero", choices=("claude", "codex", "ninguno"),
+                         help="Programa que se usa si el encargo no nombra ninguno")
+    instrucciones = obreros.add_mutually_exclusive_group()
+    instrucciones.add_argument("--instrucciones", metavar="TEXTO",
+                               help="Texto tuyo que se antepone a cada encargo del proyecto")
+    instrucciones.add_argument("--sin-instrucciones", action="store_true", help="Quita las instrucciones")
+    for opcion, ayuda in (
+        ("--a-la-vez", "Trabajos a la vez en el proyecto, sumando los agentes de su equipo"),
+        ("--minutos", "Minutos como mucho por trabajo"),
+        ("--tope-tokens-dia", "Tokens en 24 horas en el proyecto, sumando los agentes de su equipo"),
+    ):
+        obreros.add_argument(opcion, metavar="N|ninguno", help=ayuda + "; «ninguno» lo quita")
+    obreros.add_argument("--si", action="store_true", help="Confirma sin preguntar")
 
 
 class _Contexto:
@@ -320,12 +337,138 @@ def _retirar(ctx: _Contexto) -> int:
     return 0
 
 
+# ── obreros ───────────────────────────────────────────────────────────────
+
+_ETIQUETAS_PREF = (
+    ("obrero", "Obrero preferido"),
+    ("trabajos_a_la_vez", "Trabajos a la vez (todo el equipo)"),
+    ("minutos_por_trabajo", "Minutos por trabajo"),
+    ("tope_tokens_dia", "Tokens en 24 horas (todo el equipo)"),
+)
+
+
+def _numero(valor: str | None, campo: str, decimal: bool = False):
+    """``N`` → número; ``ninguno`` → quitar (None); sin opción → no se cambia (``...``)."""
+    if valor is None:
+        return ...
+    if valor.strip().lower() == "ninguno":
+        return None
+    try:
+        numero = float(valor) if decimal else int(valor)
+    except ValueError:
+        raise Rechazo(f"{campo}: un número mayor que 0, o «ninguno» para quitarlo") from None
+    if numero <= 0 or numero != numero or numero == float("inf"):
+        raise Rechazo(f"{campo}: un número mayor que 0, o «ninguno» para quitarlo")
+    return numero
+
+
+def _cambios_pedidos(a) -> dict:
+    cambios = {}
+    if a.obrero is not None:
+        cambios["obrero"] = None if a.obrero == "ninguno" else a.obrero
+    if a.sin_instrucciones:
+        cambios["instrucciones"] = None
+    elif a.instrucciones is not None:
+        cambios["instrucciones"] = a.instrucciones
+    for campo, valor, decimal in (
+        ("trabajos_a_la_vez", a.a_la_vez, False),
+        ("minutos_por_trabajo", a.minutos, True),
+        ("tope_tokens_dia", a.tope_tokens_dia, False),
+    ):
+        numero = _numero(valor, campo, decimal)
+        if numero is not ...:
+            cambios[campo] = numero
+    return cambios
+
+
+def _uso(nombre: str) -> dict:
+    """Gasto y trabajos en marcha del proyecto, sumando los agentes de su equipo. Solo lee."""
+    from janitor.obreros import trabajos
+    from janitor.proyectos import adopcion, equipo, estado, preferencias
+
+    est = estado.leer()
+    ruta = adopcion.examinar(nombre).ruta
+    entrada = est.proyectos.get(ruta)
+    id_proyecto = preferencias.id_de(entrada)
+    raiz = estado.raiz_janitor()
+    homes = [raiz if m.agente == "default" else raiz / "profiles" / m.agente for m in equipo.leer(entrada)]
+    if id_proyecto is None:
+        return {"en_marcha": 0, "tokens_ultimas_24h": 0, "sin_leer": []}
+    uso = trabajos.uso_del_proyecto(id_proyecto, homes)
+    return {"en_marcha": uso.en_marcha, "tokens_ultimas_24h": uso.tokens_ultimas_24h, "sin_leer": list(uso.sin_leer)}
+
+
+def _pintar_preferencias(ctx: _Contexto, nombre: str, pref: dict, uso: dict | None = None) -> None:
+    ctx.out(f"Obreros del proyecto «{_l(nombre)}» (estado local de Janitor; la ficha no los cambia):")
+    for clave, etiqueta in _ETIQUETAS_PREF:
+        valor = pref.get(clave)
+        if isinstance(valor, float):
+            valor = f"{valor:g}"  # 600.0 → «600», como en «janitor obreros estado»
+        ctx.out(f"  {etiqueta}: {_l(valor) if valor is not None else 'sin fijar'}")
+    if pref.get("instrucciones"):
+        ctx.out("  Instrucciones que se anteponen a cada encargo:")
+        for linea in pref["instrucciones"].splitlines():
+            ctx.out(f"    {_l(linea)}")
+    else:
+        ctx.out("  Instrucciones que se anteponen a cada encargo: ninguna")
+    if uso is not None:
+        ctx.out(f"  En marcha ahora: {uso['en_marcha']}; tokens en 24 h: {uso['tokens_ultimas_24h']} "
+                "(sumando los agentes del equipo)")
+        if uso["sin_leer"]:
+            ctx.out("  No se pudo leer el registro de: " + ", ".join(_l(a) for a in uso["sin_leer"]))
+    ctx.out("Cada agente aplica el menor entre estos topes y los suyos (janitor obreros estado).")
+    ctx.out("Tope y uso son los del equipo: un agente que no está en él gasta aparte, con sus propios topes.")
+
+
+def _obreros(ctx: _Contexto) -> int:
+    from janitor.proyectos import preferencias
+
+    a = ctx.args
+    cambios = _cambios_pedidos(a)
+    try:
+        actuales = preferencias.de_proyecto(a.nombre)
+        if not cambios:
+            datos = {"proyecto": a.nombre, "preferencias": actuales.a_dict(), "uso": _uso(a.nombre)}
+            if ctx.json:
+                ctx.emitir(datos)
+            else:
+                _pintar_preferencias(ctx, a.nombre, datos["preferencias"], datos["uso"])
+            return 0
+        # Validados antes de enseñarlos y de preguntar: no se confirma algo que no se guardaría.
+        preferencias.validar_cambios(cambios)
+        nuevas = {**actuales.a_dict(), **{k: (v if v is not None else ("" if k == "instrucciones" else None))
+                                          for k, v in cambios.items()}}
+        if not a.si:
+            if ctx.json or ctx.preguntar is None:
+                raise Rechazo("Sin terminal para confirmar: repite con --si")
+            ctx.out("Quedarán así:")
+            _pintar_preferencias(ctx, a.nombre, nuevas)
+            try:
+                respuesta = ctx.preguntar("¿Guardar estas preferencias? Escribe «si» para confirmar: ")
+            except EOFError:
+                ctx.out("")
+                respuesta = ""
+            if respuesta.strip().lower() not in ("si", "sí"):
+                ctx.out("No se cambió nada.")
+                return 1
+        guardadas = preferencias.fijar(a.nombre, cambios)
+    except preferencias.PreferenciaInvalida as exc:
+        raise Rechazo(str(exc)) from exc
+    if ctx.json:
+        ctx.emitir({"proyecto": a.nombre, "preferencias": guardadas.a_dict()})
+    else:
+        ctx.out("Preferencias guardadas.")
+        _pintar_preferencias(ctx, a.nombre, guardadas.a_dict())
+    return 0
+
+
 _ORDENES = {
     "carpeta": _carpeta,
     "lista": _lista,
     "ver": _ver,
     "adoptar": _adoptar,
     "retirar": _retirar,
+    "obreros": _obreros,
 }
 
 

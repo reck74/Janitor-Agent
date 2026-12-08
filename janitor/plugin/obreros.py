@@ -109,7 +109,11 @@ ESQUEMA_ENVIAR = {
     "parameters": {
         "type": "object",
         "properties": {
-            "programa": {"type": "string", "enum": list(deteccion.PROGRAMAS)},
+            "programa": {
+                "type": "string",
+                "enum": list(deteccion.PROGRAMAS),
+                "description": "Sin él, el obrero preferido del proyecto, si lo tiene.",
+            },
             "modo": {"type": "string", "enum": list(MODOS)},
             "encargo": {
                 "type": "object",
@@ -118,6 +122,14 @@ ESQUEMA_ENVIAR = {
                     "contexto": {"type": "string"},
                     "entregables": _TEXTOS,
                     "restricciones": _TEXTOS,
+                    "archivos": {
+                        **_TEXTOS,
+                        "description": "Rutas relativas a las que se ciñe el obrero; vacío, toda la carpeta.",
+                    },
+                    "aceptacion": {
+                        "type": "string",
+                        "description": "Cómo se comprobará que está hecho; obligatorio en un proyecto.",
+                    },
                 },
                 "required": ["objetivo", "contexto", "entregables", "restricciones"],
             },
@@ -151,7 +163,13 @@ ESQUEMA_VER = {
     "description": "Un trabajo de obrero con su respuesta; sin id, los más recientes resumidos.",
     "parameters": {
         "type": "object",
-        "properties": {"id": {"type": "string"}},
+        "properties": {
+            "id": {"type": "string"},
+            "proyecto": {
+                "type": "string",
+                "description": "Sin id: solo los de ese proyecto (nombre de su carpeta).",
+            },
+        },
         "required": [],
     },
 }
@@ -182,6 +200,7 @@ def _resumen(trabajo: trabajos.Trabajo) -> dict:
         "id": vista["id"],
         "programa": vista["programa"],
         "modo": vista["modo"],
+        "proyecto": vista["proyecto"],
         "copia": vista["copia"],
         "estado": vista["estado"],
         "creado": vista["creado"],
@@ -232,8 +251,8 @@ def enviar(args: dict, session_id: str | None = None) -> str:
         else:
             programa = _texto_opcional(args, "programa")
             modo = _texto_opcional(args, "modo")
-            if programa is None or modo is None:
-                raise Rechazo("Faltan «programa» y «modo» (o «reanuda» con el id de un trabajo anterior)")
+            if modo is None:
+                raise Rechazo("Falta «modo» (o «reanuda» con el id de un trabajo anterior)")
             trabajo = trabajos.enviar(
                 programa=programa, modo=modo, encargo=args.get("encargo"),
                 carpeta=_texto_opcional(args, "carpeta"), modelo=modelo, origen=origen,
@@ -252,10 +271,15 @@ def ver(args: dict, session_id: str | None = None) -> str:
     try:
         # Desactivada, no se lista ni se lee nada, igual que no se envía nada.
         trabajos.comprobar_activo()
-        id_trabajo = _texto_opcional(args if isinstance(args, dict) else {}, "id")
+        argumentos = args if isinstance(args, dict) else {}
+        id_trabajo = _texto_opcional(argumentos, "id")
+        proyecto = _texto_opcional(argumentos, "proyecto")
         trabajos.reconciliar()
         if id_trabajo is None:
-            recientes = trabajos.listar()[-_RECIENTES:]
+            lista = trabajos.listar()
+            if proyecto is not None:
+                lista = trabajos.filtrar_por_proyecto(lista, proyecto)
+            recientes = lista[-_RECIENTES:]
             return _json({"trabajos": [_resumen(t) for t in reversed(recientes)]})
         trabajo = trabajos.leer(id_trabajo)
         origen = _origen(session_id)

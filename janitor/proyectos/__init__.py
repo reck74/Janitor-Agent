@@ -17,6 +17,7 @@ Módulos:
 - ``reflejo``: un proyecto adoptado anotado también en la lista de proyectos de upstream del agente.
 - ``tareas``: la lista de tareas de un proyecto adoptado; se guarda fuera del kanban y nadie la ejecuta.
 - ``skills``: las skills del repositorio de un proyecto adoptado, servidas desde una copia aprobada.
+- ``preferencias``: obrero preferido, instrucciones y topes de obreros de un proyecto adoptado.
 - ``texto``: qué caracteres de un proyecto ajeno se pueden enseñar.
 - ``archivos``: lectura acotada de lo que hay dentro de un proyecto (ni enlaces ni FIFO).
 """

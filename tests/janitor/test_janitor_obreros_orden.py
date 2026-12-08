@@ -116,7 +116,8 @@ def test_analizador_acepta_cada_orden():
 
 
 @pytest.mark.parametrize("argv", [
-    ["enviar", "--modo", "consulta", "--encargo", "-"],
+    # Sin --programa ya no es un error de uso: en un proyecto vale su obrero preferido (F8-18);
+    # fuera de proyecto lo rechaza el motor (test_sin_programa_fuera_de_proyecto_se_rechaza).
     ["enviar", "--programa", "claude", "--modo", "escritura", "--encargo", "-"],
     ["copia", "crear"],
     ["copia", "diff"],
@@ -278,6 +279,13 @@ def test_lista_ver_seguir_y_cancelar(home):
 def test_lista_vacia(home):
     codigo, consola = correr(home, ["lista"])
     assert codigo == 0 and consola.lineas == ["No hay trabajos."]
+
+
+def test_sin_programa_fuera_de_proyecto_se_rechaza(home):
+    codigo, consola = correr(home, ["enviar", "--modo", "consulta", "--encargo", "-", "--json"],
+                             entrada=io.StringIO(json.dumps(ENCARGO)))
+    assert codigo == 1 and "Falta el programa" in consola.json()["error"]
+    assert trabajos.listar(home) == []
 
 
 # ── Plugin ─────────────────────────────────────────────────────────────────

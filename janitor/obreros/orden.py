@@ -47,22 +47,27 @@ def setup_parser(parser) -> None:
     con_json(sub.add_parser("carpetas", help="Carpetas autorizadas para el modo revisión"))
     autorizar = con_json(sub.add_parser("autorizar", help="Autoriza una carpeta de proyecto para el modo revisión"))
     autorizar.add_argument("carpeta", help="Ruta absoluta de la carpeta del proyecto")
+    autorizar.add_argument("--si", action="store_true",
+                           help="Confirma sin preguntar si la carpeta autoriza todos los proyectos a la vez")
     retirar = con_json(sub.add_parser("retirar", help="Retira la autorización de una carpeta"))
     retirar.add_argument("carpeta", help="Ruta absoluta de la carpeta autorizada")
 
     enviar = con_json(sub.add_parser("enviar", help="Encarga un trabajo a un obrero, en segundo plano"))
-    enviar.add_argument("--programa", required=True, choices=PROGRAMAS)
+    enviar.add_argument("--programa", choices=PROGRAMAS,
+                        help="Obligatorio salvo en un proyecto con obrero preferido (janitor proyectos obreros NOMBRE)")
     enviar.add_argument("--modo", required=True, choices=MODOS)
     enviar.add_argument("--carpeta", help="Carpeta del proyecto (solo en modo revisión), ruta absoluta")
     enviar.add_argument("--copia", metavar="ID",
                         help="Copia de trabajo: obligatoria en construcción; en revisión, revisa su cambio")
     enviar.add_argument("--encargo", required=True, metavar="ARCHIVO.json|-",
-                        help="Encargo en JSON (objetivo, contexto, entregables, restricciones); «-» lo lee de la entrada")
+                        help="Encargo en JSON (objetivo, contexto, entregables, restricciones; y archivos y "
+                             "aceptacion, obligatoria en un proyecto); «-» lo lee de la entrada")
     enviar.add_argument("--modelo")
     enviar.add_argument("--origen", help="Quién lo pidió (conversación o perfil), para el aviso de fin")
     enviar.add_argument("--esperar", action="store_true", help="Espera a que termine")
 
-    con_json(sub.add_parser("lista", help="Lista los trabajos"))
+    lista = con_json(sub.add_parser("lista", help="Lista los trabajos"))
+    lista.add_argument("--proyecto", metavar="NOMBRE", help="Solo los de ese proyecto de la carpeta de proyectos")
     con_json(sub.add_parser("ver", help="Muestra un trabajo y su resultado")).add_argument("id")
     seguir = con_json(sub.add_parser("seguir", help="Espera a que un trabajo termine"))
     seguir.add_argument("id")
@@ -127,7 +132,8 @@ def _leer_encargo(origen: str, entrada) -> dict:
 
 def _linea(t: trabajos.Trabajo) -> str:
     d = t.a_dict()
-    return f"{d['id']}  {d['programa']:<6} {d['modo']:<9} {d['estado']:<10} {d['origen'] or ''}"
+    proyecto = f"  [{a_la_vista(d['proyecto'])}]" if d["proyecto"] else ""
+    return f"{d['id']}  {d['programa']:<6} {d['modo']:<9} {d['estado']:<10} {d['origen'] or ''}{proyecto}"
 
 
 def _mostrar(ctx: _Contexto, t: trabajos.Trabajo) -> None:
@@ -137,7 +143,7 @@ def _mostrar(ctx: _Contexto, t: trabajos.Trabajo) -> None:
     d = t.a_dict()
     ctx.out(f"Trabajo {d['id']}: {d['estado']}")
     for etiqueta, clave in (
-        ("Programa", "programa"), ("Modo", "modo"), ("Carpeta", "carpeta"), ("Copia", "copia"),
+        ("Programa", "programa"), ("Modo", "modo"), ("Proyecto", "proyecto"), ("Carpeta", "carpeta"), ("Copia", "copia"),
         ("Diff revisado", "diff"), ("Modelo", "modelo"),
         ("Origen", "origen"), ("Reanuda", "anterior"), ("Creado", "creado"), ("Fin", "fin"),
         ("Sesión", "sesion"), ("Tokens de entrada", "tokens_entrada"),
@@ -249,7 +255,60 @@ def _carpetas(ctx: _Contexto) -> int:
     return 0
 
 
+AVISO_TODOS = """\
+Atención: «{carpeta}» es tu carpeta de proyectos o la contiene ({proyectos}).
+Autorizarla autoriza para revisión TODOS tus proyectos de una vez, también los que
+añadas después, para este agente: cualquier obrero que envíe podrá leerlos y su
+contenido saldrá hacia el proveedor del obrero. Lo normal es autorizar solo el
+proyecto que hace falta: janitor obreros autorizar <carpeta del proyecto>"""
+
+
+AVISO_ILEGIBLE = """\
+Atención: no se puede leer tu estado de proyectos ({motivo}).
+Así que no se sabe si «{carpeta}» es tu carpeta de proyectos o la contiene: si lo
+es, autorizarla autoriza para revisión TODOS tus proyectos de una vez, también los
+que añadas después, para este agente. Autorízala solo si sabes que no es así, o
+arregla antes ese archivo."""
+
+
+def _confirmar_autorizar(ctx: _Contexto, carpeta: str, riesgo) -> bool:
+    """El aviso de autorizar (o quizá autorizar) todos los proyectos de una vez, y la
+    confirmación explícita.
+
+    Sin terminal o con ``--json`` no se pregunta (no se queda esperando ni ensucia el JSON):
+    hay que repetir con ``--si``.
+    """
+    if ctx.args.si:
+        return True
+    if ctx.json or ctx.preguntar is None:
+        if riesgo.ilegible is not None:
+            raise Rechazo(
+                f"No se puede leer tu estado de proyectos ({riesgo.ilegible}): no se sabe si «{carpeta}» "
+                "autoriza todos tus proyectos de una vez. Sin terminal para confirmar: si de verdad es "
+                "lo que quieres, repite con --si"
+            )
+        raise Rechazo(
+            f"«{carpeta}» es tu carpeta de proyectos o la contiene: autorizarla autoriza todos tus "
+            "proyectos de una vez. Sin terminal para confirmar: si de verdad es lo que quieres, repite con --si"
+        )
+    if riesgo.ilegible is not None:
+        ctx.out(AVISO_ILEGIBLE.format(motivo=a_la_vista(riesgo.ilegible), carpeta=a_la_vista(carpeta)))
+        pregunta = "¿Autorizarla igualmente? Escribe «si» para confirmar: "
+    else:
+        ctx.out(AVISO_TODOS.format(carpeta=a_la_vista(carpeta), proyectos=a_la_vista(riesgo.proyectos)))
+        pregunta = "¿Autorizar TODOS tus proyectos? Escribe «si» para confirmar: "
+    try:
+        respuesta = ctx.preguntar(pregunta)
+    except EOFError:
+        respuesta = ""
+    return respuesta.strip().lower() in ("si", "sí")
+
+
 def _autorizar(ctx: _Contexto) -> int:
+    riesgo = trabajos.riesgo_al_autorizar(ctx.args.carpeta, ctx.home)
+    if riesgo is not None and not _confirmar_autorizar(ctx, ctx.args.carpeta, riesgo):
+        ctx.out("No se autorizó nada.")
+        return 1
     lista = trabajos.autorizar(ctx.args.carpeta, ctx.home)
     if not ctx.json:
         ctx.out("Carpeta autorizada. Los obreros podrán leerla (solo lectura) en el modo revisión, "
@@ -299,10 +358,13 @@ def _reanudar(ctx: _Contexto) -> int:
 
 def _lista(ctx: _Contexto) -> int:
     lista = trabajos.listar(ctx.home)
+    proyecto = getattr(ctx.args, "proyecto", None)
+    if proyecto is not None:
+        lista = trabajos.filtrar_por_proyecto(lista, proyecto, ctx.home)
     if ctx.json:
         ctx.emitir([t.a_dict() for t in lista])
     elif not lista:
-        ctx.out("No hay trabajos.")
+        ctx.out("No hay trabajos de ese proyecto." if proyecto is not None else "No hay trabajos.")
     else:
         for t in lista:
             ctx.out(_linea(t))
