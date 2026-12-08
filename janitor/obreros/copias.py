@@ -708,6 +708,19 @@ def reservar(copia: Copia, programa: str, modo: str, home: Path) -> Entrega | No
     return entrega
 
 
+
+def desligar(copia: Copia, programa: str, home: Path) -> None:
+    """Deshace el ligado que acaba de escribir ``reservar`` en construcción, cuando el envío
+    se rechaza después. Solo quita ``programa`` si la copia sigue ligada a ese programa y
+    sin trabajo en marcha; quien llama solo lo pide si la copia no tenía programa antes."""
+    with _cerrojo(copia):
+        actual = _cargar(copia.ruta)
+        if actual is None or actual.programa != programa or ocupante(actual, home) is not None:
+            return
+        datos = dict(actual.datos)
+        datos.pop("programa", None)
+        escribir_json(actual.ruta / DATOS, datos)
+
 # ── Retirar ────────────────────────────────────────────────────────────────
 
 

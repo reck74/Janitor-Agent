@@ -1,7 +1,7 @@
 ---
 name: janitor-obreros
 description: "Dirige a los obreros: planes, revisiones y construcción."
-version: 2.3.1
+version: 2.4.0
 author: Janitor Agent
 license: MIT
 platforms: [linux, macos, windows]
@@ -40,7 +40,12 @@ usuario (solo arrancar, Codex gasta unos 16.000) y tarda minutos; una construcci
     y gasta su plan; fija el tope de tokens). Las herramientas llegan en la sesión siguiente;
   - autorizar la carpeta del proyecto: `janitor obreros autorizar <carpeta>` (lista con
     `janitor obreros carpetas --json`, quita con `janitor obreros retirar <carpeta>`). Una
-    subcarpeta de una autorizada vale para revisar; una copia exige la **raíz** del repo Git;
+    subcarpeta de una autorizada vale para revisar; una copia exige la **raíz** del repo Git.
+    Pide siempre la del proyecto: si es la carpeta de proyectos o una de encima, la orden avisa
+    de que autoriza **todos** sus proyectos y pide confirmación;
+  - fijar las preferencias de obreros de un proyecto adoptado:
+    `janitor proyectos obreros <nombre> [--obrero codex] [--instrucciones TEXTO] [--a-la-vez N] [--minutos N] [--tope-tokens-dia N]`
+    (`--obrero` es `claude` o `codex`; «ninguno» quita un valor; ve cómo quedan y escribe «si»);
   - crear la copia: `janitor obreros copia crear <carpeta> [--base REV]`. Ve el plan
     (proyecto, commit base, rama `janitor-obrero/<id>`, destino, lo que podrá hacer el
     obrero) y escribe «si»: crearla es su aprobación;
@@ -61,10 +66,35 @@ modo, estado y, si tocan, las marcas «pide una decisión del usuario» y «term
 negados»), sin la respuesta: léela con `obreros_ver`. Si la nota dice que no habrá aviso, o tras comprimir o reiniciar, mira tú.
 
 Por `terminal`: `janitor obreros estado --json` (programas, topes, gasto de 24 h),
-`janitor obreros lista --json`, `janitor obreros ver ID`, `janitor obreros copia lista --json`
+`janitor obreros lista --json` (de un proyecto: `janitor obreros lista --proyecto <nombre> --json`),
+`janitor obreros ver ID`, `janitor proyectos obreros <nombre> --json` (preferencias, gasto y trabajos
+en marcha del proyecto sumando su equipo), `janitor obreros copia lista --json`
 (el id de la copia), `janitor obreros copia diff ID --json`. `janitor obreros seguir ID`
 bloquea hasta el final: solo si el usuario quiere esperar. **Cancelar** no tiene herramienta:
 es decisión del usuario, y solo si te lo pide ejecutas `janitor obreros cancelar ID`.
+
+## Proyectos
+
+Un trabajo cuya carpeta (o la de origen de su copia) cae en un proyecto **adoptado** de la
+carpeta de proyectos es de ese proyecto: lo decide Janitor y lo apunta en `proyecto`. Entonces:
+
+- El encargo lleva **`aceptacion`** (cómo se comprobará que está hecho, hasta 2.000 caracteres;
+  sin ella se rechaza, salvo al reanudar, que vale la del trabajo anterior) y, si toca,
+  **`archivos`** (rutas relativas a las que se ciñe). Janitor antepone el alcance que fija él
+  (carpeta exacta, revisión de referencia, permisos, minutos y destino del resultado) y las
+  instrucciones del usuario; lo tuyo (objetivo, archivos, criterio) va después, en una sección
+  aparte y citada que no cambia ese alcance; si la ficha está vigente, su contexto técnico
+  también va citado. No lo repites tú.
+- Sin `programa`, va el **obrero preferido** del proyecto; es un valor por defecto: la revisión
+  cruzada usa el otro.
+- Valen los topes del proyecto recortados a los tuyos, y su gasto y sus trabajos en marcha se
+  suman entre **todos los agentes de su equipo**. Míralos antes de encargar con
+  `janitor proyectos obreros <nombre> --json`. El tope del proyecto vale para el equipo: un
+  agente que no está en el equipo puede enviar al proyecto con su carpeta autorizada y gasta
+  aparte, con sus propios topes; sacar a un agente del equipo saca su gasto de la suma
+  (decisión del dueño, 2026-12-07).
+- La ficha solo sugiere: no elige obrero, no sube topes ni autoriza nada. Si quedó «por
+  revisar», siguen valiendo las preferencias y los topes del usuario, pero su ficha no entra.
 
 ## Referencia rápida
 
@@ -72,9 +102,9 @@ es decisión del usuario, y solo si te lo pide ejecutas `janitor obreros cancela
 
 | Parámetro | Uso |
 |---|---|
-| `programa` | `claude` o `codex` |
+| `programa` | `claude` o `codex`; en un proyecto con obrero preferido, puede faltar |
 | `modo` | tabla «Modos» |
-| `encargo` | los cuatro campos (paso 1); obligatorio siempre, también al reanudar |
+| `encargo` | los cuatro campos (paso 1), más `aceptacion` y `archivos` en un proyecto; obligatorio siempre, también al reanudar |
 | `carpeta` | solo en `revision` de un proyecto: ruta absoluta autorizada |
 | `copia` | id de una copia: obligatoria en `construccion`; en `revision`, revisa su cambio. Nunca con `carpeta` ni en `consulta` |
 | `modelo` | opcional; vacío salvo que el usuario pida uno |
@@ -85,6 +115,7 @@ es decisión del usuario, y solo si te lo pide ejecutas `janitor obreros cancela
 | Parámetro | Uso |
 |---|---|
 | `id` | el trabajo; sin él, los recientes |
+| `proyecto` | sin `id`: solo los recientes de ese proyecto (nombre de su carpeta) |
 
 ### Campos del trabajo
 
@@ -93,6 +124,7 @@ es decisión del usuario, y solo si te lo pide ejecutas `janitor obreros cancela
 | `id` | para `reanuda`, `obreros_ver` y cancelar |
 | `programa`, `modo` | quién y cómo |
 | `copia` | la copia en que trabaja, si hay |
+| `proyecto` | el proyecto adoptado en que trabaja, o vacío (consulta, fuera de proyecto, o un trabajo antiguo) |
 | `diff` | huella del cambio que se dio a revisar |
 | `estado` | tabla «Estados» |
 | `detalle` | el motivo de un final que no es `terminado`; en uno `terminado`, el aviso de permisos negados |
@@ -162,7 +194,9 @@ secretos, `.env` ni credenciales: todo sale hacia su proveedor.
 }
 ```
 
-Los cuatro campos, ni uno más; `contexto` puede ir vacío, `entregables` necesita al menos uno.
+Los cuatro campos; `contexto` puede ir vacío, `entregables` necesita al menos uno. En un
+proyecto añade `"aceptacion": "Cómo se comprueba que está hecho"` y, si quieres acotarlo,
+`"archivos": ["src/pagos", "README.md"]` (relativas a la carpeta del trabajo, sin `..`).
 
 **2. Planes.** Mismo encargo a `claude` y a `codex` por separado, en `consulta` (o `revision`
 con la carpeta autorizada si ya hay código). Crítica cruzada: a cada uno el plan del otro con
@@ -212,7 +246,9 @@ para que no defienda lo suyo); avisa de que no hay segunda opinión independient
 **Rechazos** (`error`, en español): léelo y actúa sin forzar ni buscar rodeos.
 
 - Desactivados, sin tope de tokens, tope del día o demasiados trabajos: díselo; activar,
-  subir topes o cancelar es decisión suya.
+  subir topes o cancelar es decisión suya. Lo mismo con los del **proyecto** («sumando los agentes
+  de su equipo»): los cambia él con `janitor proyectos obreros <nombre>`.
+- «el encargo lleva «aceptacion»»: es un trabajo de proyecto; añádela y repite.
 - Carpeta no autorizada (trae el comando) o rechazada (raíz, carpeta personal, credenciales):
   pide la del proyecto, nunca una más amplia. «No es un repositorio Git» o «no es su raíz»:
   la copia necesita la raíz.
@@ -237,6 +273,7 @@ para que no defienda lo suyo); avisa de que no hay segunda opinión independient
 - Contestar tú la `pregunta`, o escribir un encargo que dice «como hablamos antes».
 - Dar por buena una construcción porque el obrero dice que las pruebas pasan, sin mirarlo.
 - Hacer por el usuario lo que es suyo (Requisitos); leer o copiar `~/.claude` o `~/.codex`.
+  Tampoco escribes sus preferencias de proyecto ni repites una orden con `--si`.
 - Integrar, subir o borrar algo sin su confirmación: nada se integra solo.
 
 **Límites:** probado una sola vez con Claude Code y Codex reales, en Linux y desde la
@@ -244,9 +281,10 @@ terminal: no con estas herramientas, ni en macOS ni en Windows. Según su docume
 Claude aísla su terminal en Linux y macOS y no lo hace en Windows nativo. Tras construir con
 Claude pueden quedar en el `.git` del repositorio original un `config.worktree` vacío y
 carpetas vacías (`branches/`, `remotes/`…): Janitor no los detecta ni los quita; díselo al
-usuario al entregar, y tú no los borras. No se sabe qué pasa al reanudar con un id que no es el último. No hay obreros
-por proyecto: valen la activación, los topes y las carpetas de tu agente; la ficha puede
-sugerir un obrero (`janitor proyectos ver NOMBRE`), sin activar ni autorizar nada.
+usuario al entregar, y tú no los borras. No se sabe qué pasa al reanudar con un id que no es el último. La activación y las carpetas
+siguen siendo de tu agente; los topes del proyecto solo restan, y son del equipo, no de
+cualquier agente que envíe al proyecto. Una revisión de la carpeta de
+proyectos entera no es de ningún proyecto: no suma a sus topes (por eso no se autoriza).
 
 ## Verificación
 

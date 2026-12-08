@@ -3479,6 +3479,67 @@ function AgentWorkers({ ctx, member, profiles, projectFolder, now }) {
   })
 }
 
+const positive = value => (typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : null)
+
+/**
+ * The project's own obreros preferences and its 24-hour spend, read-only (F8-18). They live
+ * in Janitor's local state and only the user changes them, in the terminal; each agent
+ * applies the lower of the project's limits and its own, and the spend adds up the team.
+ */
+export function projectWorkersPrefsLines(name, data) {
+  const pref = data && typeof data.preferencias === 'object' && data.preferencias ? data.preferencias : {}
+  const use = data && typeof data.uso === 'object' && data.uso ? data.uso : {}
+  const lines = [
+    `Preferencias de este proyecto, solo para leer: las cambia el usuario con janitor proyectos obreros ${shellQuote(name)}. La ficha no las cambia.`
+  ]
+  const worker = pref.obrero === 'claude' || pref.obrero === 'codex' ? programLabel(pref.obrero) : null
+
+  lines.push(worker ? `Obrero preferido: ${worker}.` : 'Obrero preferido: ninguno; el agente elige en cada encargo.')
+  lines.push(
+    typeof pref.instrucciones === 'string' && pref.instrucciones.trim()
+      ? `Instrucciones que se anteponen a cada encargo: ${pref.instrucciones.trim()}`
+      : 'Instrucciones que se anteponen a cada encargo: ninguna.'
+  )
+  const limits = []
+  const atOnce = positive(pref.trabajos_a_la_vez)
+  const minutes = positive(pref.minutos_por_trabajo)
+  const tokens = positive(pref.tope_tokens_dia)
+
+  if (atOnce) {
+    limits.push(`${atOnce} a la vez`)
+  }
+
+  if (minutes) {
+    limits.push(`${minutes} minutos por trabajo`)
+  }
+
+  if (tokens) {
+    limits.push(`${tokens} tokens en 24 horas`)
+  }
+
+  lines.push(
+    limits.length
+      ? `Topes del proyecto: ${limits.join(', ')}. Cada agente aplica el menor entre estos y los suyos.`
+      : 'Sin topes propios: valen los de cada agente.'
+  )
+  const spent = Number.isInteger(use.tokens_ultimas_24h) ? use.tokens_ultimas_24h : null
+  const running = Number.isInteger(use.en_marcha) ? use.en_marcha : null
+
+  if (spent !== null && running !== null) {
+    lines.push(
+      `Gasto del proyecto en 24 horas, sumando los agentes del equipo: ${spent} tokens${tokens ? ` de ${tokens}` : ''}; en marcha: ${running}.`
+    )
+  }
+
+  const unread = Array.isArray(use.sin_leer) ? use.sin_leer.filter(a => typeof a === 'string') : []
+
+  if (unread.length) {
+    lines.push(`No se pudo leer el registro de obreros de: ${unread.join(', ')}; su gasto no está en la suma.`)
+  }
+
+  return lines
+}
+
 function ProjectWorkers({ ctx, detail, name, profiles }) {
   const appProfile = useValue(host.state.profile)
   const connectionId = useValue(host.state.connectionId)
@@ -3520,11 +3581,17 @@ function ProjectWorkers({ ctx, detail, name, profiles }) {
   } else if (query.isError && !data) {
     body = jsx('p', { style: S.error, children: obrerosErrorText(query.error) })
   } else {
-    body = jsx('div', {
+    body = jsxs('div', {
       style: S.list,
-      children: members.map(member =>
-        jsx(AgentWorkers, { ctx, member, now, profiles, projectFolder: data.ruta ?? detail.ruta }, `obreros:${member.agente}`)
-      )
+      children: [
+        jsx('div', {
+          'aria-label': 'Preferencias de obreros del proyecto',
+          children: projectWorkersPrefsLines(name, data).map((line, index) => jsx('p', { style: S.help, children: line }, `pref:${index}`))
+        }),
+        ...members.map(member =>
+          jsx(AgentWorkers, { ctx, member, now, profiles, projectFolder: data.ruta ?? detail.ruta }, `obreros:${member.agente}`)
+        )
+      ]
     })
   }
 
@@ -3544,8 +3611,9 @@ function ProjectWorkers({ ctx, detail, name, profiles }) {
         ? jsx('p', {
             style: S.help,
             children:
-              'Un trabajo cuenta como de este proyecto si el obrero revisó esta carpeta o trabajó en una copia de trabajo ' +
-              'que sale de ella. Las consultas no usan ninguna carpeta: están solo en la pantalla Obreros.'
+              'Un trabajo cuenta como de este proyecto si Janitor lo apuntó en él al enviarlo; los anteriores, si el obrero ' +
+              'revisó esta carpeta o trabajó en una copia de trabajo que sale de ella. Las consultas no usan ninguna ' +
+              'carpeta: están solo en la pantalla Obreros.'
           })
         : null,
       body

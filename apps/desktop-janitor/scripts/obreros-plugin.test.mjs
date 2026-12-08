@@ -898,3 +898,42 @@ test('nothing the block can show says Hermes or is left in English', () => {
   assert.match(views[6].all, /Este agente no tiene trabajos en este proyecto/)
   assert.match(views[6].all, /Ninguna copia de trabajo sale de este proyecto/)
 })
+
+// --- F8-18: the project's own preferences, read-only --------------------------------
+
+test('the project block shows its preferences and its spend, and nothing to change them', () => {
+  const data = {
+    ...WORKERS,
+    preferencias: { obrero: 'codex', instrucciones: 'Sin dependencias nuevas', trabajos_a_la_vez: 1, minutos_por_trabajo: 15, tope_tokens_dia: 9000 },
+    uso: { en_marcha: 1, tokens_ultimas_24h: 500, sin_leer: ['obra'] }
+  }
+  const view = projectScreen({ workers: { data, isSuccess: true } })
+
+  for (const expected of [
+    "las cambia el usuario con janitor proyectos obreros 'tienda'",
+    'Obrero preferido: Codex.',
+    'Instrucciones que se anteponen a cada encargo: Sin dependencias nuevas',
+    'Topes del proyecto: 1 a la vez, 15 minutos por trabajo, 9000 tokens en 24 horas. Cada agente aplica el menor entre estos y los suyos.',
+    'Gasto del proyecto en 24 horas, sumando los agentes del equipo: 500 tokens de 9000; en marcha: 1.',
+    'No se pudo leer el registro de obreros de: obra; su gasto no está en la suma.'
+  ]) {
+    assert.ok(view.all.includes(expected), expected)
+  }
+
+  const labels = [...new Set(view.buttons.map(b => b.children))].sort()
+  assert.deepEqual(labels, ['Abrir Obreros', 'Abrir Obreros para activarlos', 'Ver el resultado'].sort())
+  assert.deepEqual(view.inputs, [])
+  assert.doesNotMatch(view.all, /hermes|undefined|null|NaN/i)
+})
+
+test('a backend without project preferences still draws the block, with nothing set', () => {
+  const lines = plugin.projectWorkersPrefsLines("o'brien", { preferencias: { obrero: 'gemini', tope_tokens_dia: -3, minutos_por_trabajo: 'x' } })
+
+  assert.ok(lines[0].includes("janitor proyectos obreros 'o'\\''brien'"))
+  assert.ok(lines.includes('Obrero preferido: ninguno; el agente elige en cada encargo.'))
+  assert.ok(lines.includes('Sin topes propios: valen los de cada agente.'))
+  assert.equal(lines.some(l => l.startsWith('Gasto')), false)
+
+  const old = projectScreen()
+  assert.ok(old.all.includes('Instrucciones que se anteponen a cada encargo: ninguna.'))
+})

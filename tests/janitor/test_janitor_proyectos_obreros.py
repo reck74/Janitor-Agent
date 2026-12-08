@@ -252,7 +252,9 @@ def _detectar(programa):
 def _veredicto_del_motor(home: Path, proyecto: Path) -> tuple[bool, str | None]:
     """Lo que dice ``trabajos.enviar`` en revisión, sin lanzar nada: se para al buscar el programa."""
     try:
-        trabajos.enviar(programa="claude", modo="revision", carpeta=str(proyecto), encargo=ENCARGO,
+        # Un trabajo de proyecto lleva criterio de aceptación (F8-18); sin él se rechazaría antes.
+        trabajos.enviar(programa="claude", modo="revision", carpeta=str(proyecto),
+                        encargo={**ENCARGO, "aceptacion": "Cada hallazgo con su ruta"},
                         home=home, detectar=_detectar)
     except _Detectado:
         return True, None

@@ -143,6 +143,7 @@ def _fila(t: trabajos.Trabajo) -> dict:
         "fin": _cadena(d["fin"]),
         "copia": _cadena(d["copia"]),
         "anterior": _cadena(d["anterior"]),
+        "proyecto": _cadena(d["proyecto"]),
         "detalle": _texto(d["detalle"], herramientas._RECORTE_LISTA) or "",
         # Ya filtradas por forma de nombre de herramienta (``encargo.nombres_de_herramientas``).
         "negadas": d["negadas"],
@@ -300,45 +301,17 @@ NO_SE_LEE_REGISTRO = ("No se pudo leer el registro de obreros de este agente (su
 _FALLOS_DE_LECTURA = (OSError, ValueError, RuntimeError)
 
 
-def _guardada(valor) -> Path | None:
-    """Una ruta guardada por el motor, tal cual: sin seguir enlaces que hoy apunten a otro
-    sitio. El motor ya la guardó resuelta; aquí solo se quitan «.» y «..» por escrito."""
-    if not isinstance(valor, str) or not valor or "\x00" in valor or not os.path.isabs(valor):
-        return None
-    return Path(os.path.normpath(valor))
-
-
-def _bajo(ruta: Path, base: Path) -> bool:
-    return ruta == base or ruta.is_relative_to(base)
-
-
 def trabajo_del_proyecto(trabajo: trabajos.Trabajo, proyecto: Path, copias_del_proyecto: frozenset[str],
-                         vistos: dict | None = None) -> bool:
-    """Si ``trabajo`` es de ``proyecto`` (ruta resuelta).
+                         vistos: dict | None = None, id_proyecto: str | None = None) -> bool:
+    """Si ``trabajo`` es de ``proyecto`` (ruta resuelta, de id ``id_proyecto``).
 
-    Los trabajos todavía no guardan a qué proyecto pertenecen (llegará con F8-18, que
-    sustituirá esta función por ese campo). Hasta entonces se deduce de dónde trabajó el
-    obrero: en una copia de trabajo que sale del proyecto (``copias_del_proyecto``), o, en
-    revisión, en la carpeta del proyecto o dentro de ella, comparando la ruta que guardó el
-    motor sin volver a seguir enlaces (uno creado después no cambia dónde se trabajó). Una
-    consulta no ve ninguna carpeta, y un trabajo cuya copia ya se retiró no se puede
-    atribuir: no son de ninguno. ``vistos`` guarda la respuesta por carpeta en una lectura.
+    Un trabajo enviado desde F8-18 lleva el campo ``proyecto`` y manda su id: uno retirado y
+    vuelto a adoptar con el mismo nombre es otro proyecto. Uno anterior se sigue deduciendo de
+    dónde trabajó el obrero (``trabajos.es_del_proyecto``): una copia que sale del proyecto,
+    o, en revisión, la carpeta del proyecto o una de dentro, por la ruta guardada y sin seguir
+    enlaces de hoy. ``vistos`` guarda la respuesta por carpeta en una lectura.
     """
-    copia = trabajo.datos.get("copia")
-    if copia is not None:
-        return isinstance(copia, str) and copia in copias_del_proyecto
-    if trabajo.datos.get("modo") != "revision":
-        return False
-    carpeta = trabajo.datos.get("carpeta")
-    if not isinstance(carpeta, str):
-        return False
-    if vistos is not None and carpeta in vistos:
-        return vistos[carpeta]
-    ruta = _guardada(carpeta)
-    suyo = ruta is not None and _bajo(ruta, proyecto)
-    if vistos is not None:
-        vistos[carpeta] = suyo
-    return suyo
+    return trabajos.es_del_proyecto(trabajo, id_proyecto, proyecto, copias_del_proyecto, vistos)
 
 
 def sin_confirmar(trabajo: trabajos.Trabajo) -> bool:
@@ -404,7 +377,8 @@ def _autorizacion(proyecto: Path, carpeta_proyectos: Path, conf: ajustes_mod.Aju
     }
 
 
-def _agente_en_proyecto(agente: str, rol: str, proyecto: Path, carpeta_proyectos: Path) -> dict:
+def _agente_en_proyecto(agente: str, rol: str, proyecto: Path, carpeta_proyectos: Path,
+                        id_proyecto: str | None = None) -> dict:
     from janitor.desktop_plugin import perfiles
 
     base = {"agente": agente, "rol": rol}
@@ -420,7 +394,7 @@ def _agente_en_proyecto(agente: str, rol: str, proyecto: Path, carpeta_proyectos
     except _FALLOS_DE_LECTURA:
         return {**base, "existe": True, "error": NO_SE_LEE}
     try:
-        registro_del_agente = _obreros_de(home, proyecto)
+        registro_del_agente = _obreros_de(home, proyecto, id_proyecto)
     except _FALLOS_DE_LECTURA:
         return {**base, "existe": True, "error": NO_SE_LEE_REGISTRO}
     return {
@@ -433,16 +407,12 @@ def _agente_en_proyecto(agente: str, rol: str, proyecto: Path, carpeta_proyectos
     }
 
 
-def _obreros_de(home: Path, proyecto: Path) -> dict:
+def _obreros_de(home: Path, proyecto: Path, id_proyecto: str | None = None) -> dict:
     """Copias y trabajos de ``proyecto`` en el registro de un agente (los dañados se omiten)."""
-    copias_suyas = []
-    for c in copias.listar(home):
-        origen = _guardada(c.origen)
-        if origen is not None and _bajo(origen, proyecto):
-            copias_suyas.append(c)
+    copias_suyas = [c for c in copias.listar(home) if trabajos.bajo(trabajos.ruta_guardada(c.origen), proyecto)]
     ids = frozenset(c.id for c in copias_suyas)
     vistos: dict = {}
-    suyos = [t for t in trabajos.listar(home) if trabajo_del_proyecto(t, proyecto, ids, vistos)]
+    suyos = [t for t in trabajos.listar(home) if trabajo_del_proyecto(t, proyecto, ids, vistos, id_proyecto)]
     return {
         "copias": [c.a_dict() for c in reversed(copias_suyas[-TOPE_COPIAS_PROYECTO:])],
         "total_copias": len(copias_suyas),
@@ -458,7 +428,7 @@ def de_proyecto(nombre: str) -> dict:
     Solo de un proyecto adoptado o «por revisar»: los dos tienen equipo, el que enseña la
     sección Equipo. Uno sin adoptar no tiene equipo (``ProyectoSinAdoptar``, 409).
     """
-    from janitor.proyectos import adopcion, equipo, estado
+    from janitor.proyectos import adopcion, equipo, estado, preferencias
 
     examen = adopcion.examinar(nombre)  # valida el nombre contra el disco
     est = estado.leer()
@@ -468,12 +438,32 @@ def de_proyecto(nombre: str) -> dict:
         raise equipo.ProyectoSinAdoptar(SIN_ADOPTAR)
     proyecto = Path(examen.ruta).resolve()
     carpeta_proyectos = Path(est.carpeta).resolve()
+    id_proyecto = preferencias.id_de(entrada)
     return {
         "proyecto": examen.nombre,
         "ruta": examen.ruta,
         "situacion": examen.situacion,
         "carpeta_proyectos": est.carpeta,
+        "preferencias": preferencias.leer(entrada).a_dict(),
+        "uso": _uso_del_proyecto(id_proyecto, entrada, estado.raiz_janitor()),
         "agentes": [
-            _agente_en_proyecto(m.agente, m.rol, proyecto, carpeta_proyectos) for m in equipo.leer(entrada)
+            _agente_en_proyecto(m.agente, m.rol, proyecto, carpeta_proyectos, id_proyecto)
+            for m in equipo.leer(entrada)
         ],
     }
+
+
+def _uso_del_proyecto(id_proyecto: str | None, entrada: dict, raiz: Path) -> dict:
+    """Trabajos en marcha y tokens de 24 h del proyecto, sumando los agentes del equipo (el
+    mismo cálculo que el tope del proyecto al enviar). Solo lee; un registro ilegible se cuenta
+    aparte, sin romper la vista."""
+    from janitor.proyectos import equipo
+
+    if id_proyecto is None:  # ningún trabajo lo ha apuntado todavía
+        return {"en_marcha": 0, "tokens_ultimas_24h": 0, "sin_leer": []}
+    homes = [raiz if m.agente == equipo.PRINCIPAL else raiz / "profiles" / m.agente for m in equipo.leer(entrada)]
+    try:
+        uso = trabajos.uso_del_proyecto(id_proyecto, homes)
+    except _FALLOS_DE_LECTURA:
+        return {"en_marcha": None, "tokens_ultimas_24h": None, "sin_leer": [m.agente for m in equipo.leer(entrada)]}
+    return {"en_marcha": uso.en_marcha, "tokens_ultimas_24h": uso.tokens_ultimas_24h, "sin_leer": list(uso.sin_leer)}
