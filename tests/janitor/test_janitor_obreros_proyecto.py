@@ -507,7 +507,7 @@ def test_las_preferencias_las_escribe_el_usuario_con_confirmacion(raiz, carpeta)
     codigo, consola = proyectos(["obreros", "tienda", "--json"])
     datos = json.loads(consola.texto)
     assert codigo == 0 and datos["preferencias"]["tope_tokens_dia"] == 5000
-    assert datos["uso"] == {"en_marcha": 0, "tokens_ultimas_24h": 0, "sin_leer": []}
+    assert datos["uso"] == {"en_marcha": 0, "tokens_ultimas_24h": 0, "sin_leer": [], "tareas_sin_leer": []}
 
     codigo, _ = proyectos(["obreros", "tienda", "--tope-tokens-dia", "ninguno", "--sin-instrucciones", "--si"])
     assert codigo == 0
@@ -602,7 +602,7 @@ def test_la_vista_del_proyecto_usa_el_campo_y_muestra_preferencias_y_gasto(raiz,
                         lambda nombre: (nombre, raiz if nombre == "default" else raiz / "profiles" / nombre))
     vista = pantalla.de_proyecto("tienda")
     assert vista["preferencias"]["obrero"] == "codex" and vista["preferencias"]["tope_tokens_dia"] == 9000
-    assert vista["uso"] == {"en_marcha": 0, "tokens_ultimas_24h": 500, "sin_leer": []}
+    assert vista["uso"] == {"en_marcha": 0, "tokens_ultimas_24h": 500, "sin_leer": [], "tareas_sin_leer": []}
     principal = next(a for a in vista["agentes"] if a["agente"] == "default")
     assert {t["id"] for t in principal["trabajos"]} == {nuevo.id, antiguo}
     assert encima.id not in {t["id"] for t in principal["trabajos"]}
@@ -1025,3 +1025,67 @@ def test_la_skill_cita_el_rechazo_del_tope_del_proyecto_como_es(raiz, carpeta):
     with pytest.raises(Rechazo) as rechazo:
         enviar(raiz, tienda)
     assert citado and citado in str(rechazo.value)
+
+
+# ── F8-20: una sola cuenta por proyecto, con las tareas asignadas ──────────
+
+
+def _tarea_asignada(raiz: Path, ruta: Path, *, activo: bool, tokens: int = 0) -> str:
+    """Una tarea asignada (F8-20) en su formato de disco: en marcha con este proceso de ejecutor,
+    o terminada con su gasto. No lanza nada."""
+    from janitor.proyectos import ejecucion
+    from janitor.proyectos import registro_tareas as reg
+
+    id_trabajo = registro.nuevo_id()
+    sitio = ejecucion.base(raiz) / id_trabajo
+    sitio.mkdir(parents=True)
+    registro.escribir_json(sitio / reg.TRABAJO, {
+        "id": id_trabajo, "proyecto": {"id": preferencias.asegurar_id(str(ruta)), "nombre": ruta.name,
+                                       "ruta": str(ruta)},
+        "tarea": {"id": "t"}, "agente": "default", "creado": registro.ahora(),
+    })
+    if activo:
+        registro.escribir_json(sitio / reg.ESTADO, {"estado": "en_curso", "proceso_ejecutor": procesos.identidad_propia()})
+    else:
+        registro.escribir_json(sitio / reg.ESTADO, {"estado": "terminado"})
+        registro.escribir_json(sitio / reg.RESULTADO, {"final": "terminado", "tokens": tokens})
+    return id_trabajo
+
+
+def test_una_tarea_asignada_en_marcha_cuenta_para_el_tope_a_la_vez_de_los_obreros(raiz, carpeta):
+    tienda = adoptado(carpeta, "tienda")
+    autorizar(raiz, tienda)
+    preferencias.fijar("tienda", {"trabajos_a_la_vez": 1})
+    _tarea_asignada(raiz, tienda, activo=True)
+    with pytest.raises(Rechazo, match="ya tiene 1 trabajos en marcha.*con sus tareas asignadas"):
+        enviar(raiz, tienda)
+
+
+def test_el_gasto_de_las_tareas_asignadas_cuenta_para_el_tope_de_tokens_de_los_obreros(raiz, carpeta):
+    tienda = adoptado(carpeta, "tienda")
+    autorizar(raiz, tienda)
+    preferencias.fijar("tienda", {"tope_tokens_dia": 1000})
+    _tarea_asignada(raiz, tienda, activo=False, tokens=1000)
+    with pytest.raises(Rechazo, match="1000 de 1000"):
+        enviar(raiz, tienda)
+    # La orden y su salida JSON enseñan la misma suma y dicen qué incluye.
+    codigo, consola = proyectos(["obreros", "tienda", "--json"])
+    assert codigo == 0 and json.loads(consola.texto)["uso"]["tokens_ultimas_24h"] == 1000
+    codigo, consola = proyectos(["obreros", "tienda"])
+    assert "tokens en 24 h: 1000 (incluye las tareas asignadas y los obreros" in consola.texto
+
+
+def test_un_registro_de_tareas_roto_no_deja_enviar_obreros_al_proyecto(raiz, carpeta):
+    from janitor.proyectos import ejecucion
+    from janitor.proyectos import registro_tareas as reg
+
+    tienda = adoptado(carpeta, "tienda")
+    autorizar(raiz, tienda)
+    preferencias.fijar("tienda", {"tope_tokens_dia": 100_000})
+    roto = _tarea_asignada(raiz, tienda, activo=False)
+    (ejecucion.base(raiz) / roto / reg.TRABAJO).write_text("{roto", encoding="utf-8")
+    with pytest.raises(Rechazo, match=r"registro de tareas asignadas.*Revisa ese archivo"):
+        enviar(raiz, tienda)
+    # La orden lo dice en vez de sumar sin él.
+    codigo, consola = proyectos(["obreros", "tienda"])
+    assert codigo == 0 and "registro de tareas asignadas" in consola.texto

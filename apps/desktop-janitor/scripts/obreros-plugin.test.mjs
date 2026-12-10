@@ -914,7 +914,7 @@ test('the project block shows its preferences and its spend, and nothing to chan
     'Obrero preferido: Codex.',
     'Instrucciones que se anteponen a cada encargo: Sin dependencias nuevas',
     'Topes del proyecto: 1 a la vez, 15 minutos por trabajo, 9000 tokens en 24 horas. Cada agente aplica el menor entre estos y los suyos.',
-    'Gasto del proyecto en 24 horas, sumando los agentes del equipo: 500 tokens de 9000; en marcha: 1.',
+    'Gasto del proyecto en 24 horas, sumando los agentes del equipo (incluye tareas asignadas y obreros): 500 tokens de 9000; en marcha: 1.',
     'No se pudo leer el registro de obreros de: obra; su gasto no está en la suma.'
   ]) {
     assert.ok(view.all.includes(expected), expected)
