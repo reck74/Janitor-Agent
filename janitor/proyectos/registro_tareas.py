@@ -52,14 +52,16 @@ def abrir(ruta: Path):
     cuenta los topes lo lee bajo el cerrojo común y no puede colgarse. Una sola defensa, en tres
     pasos que se prueban por separado: ``lstat`` decide el tipo sin abrir ni seguir enlaces;
     ``O_NONBLOCK`` impide que abrir se cuelgue si entre medias pusieron una FIFO; y el archivo
-    abierto ha de ser el mismo que se miró (dispositivo e inodo), o no se lee.
+    abierto ha de ser un archivo normal y el mismo que se miró (dispositivo e inodo), o no se lee.
     """
     visto = os.lstat(ruta)
     if not stat.S_ISREG(visto.st_mode):
         raise OSError(errno.EINVAL, "no es un archivo normal", str(ruta))
     fd = os.open(ruta, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0))
     abierto = os.fstat(fd)
-    if (abierto.st_dev, abierto.st_ino) != (visto.st_dev, visto.st_ino):
+    # El tipo se mira también en lo abierto: una FIFO creada tras borrar el archivo puede heredar
+    # su número de inodo, y entonces dispositivo e inodo coinciden.
+    if not stat.S_ISREG(abierto.st_mode) or (abierto.st_dev, abierto.st_ino) != (visto.st_dev, visto.st_ino):
         os.close(fd)
         raise OSError(errno.EINVAL, "cambió entre mirarlo y abrirlo", str(ruta))
     return os.fdopen(fd, "rb")
