@@ -1453,7 +1453,8 @@ def test_un_rechazo_del_arranque_sin_motivo_legible_se_cuenta_como_rechazo(raiz,
 
 def test_los_commits_del_agente_se_conservan_bajo_el_de_janitor(raiz, proyecto, falso):
     id_trabajo = _confirmar(_tarea("Con commit propio"))["trabajo"]["id"]
-    assert _esperar(id_trabajo, lambda t: not t.activo).estado == "terminado"
+    t = _esperar(id_trabajo, lambda t: not t.activo)
+    assert t.estado == "terminado", (t.estado_datos, (t.ruta / reg.ERRORES).read_text("utf-8", "replace")[-2000:])
     rama = f"janitor-tarea/{id_trabajo}"
     assert git(proyecto, "log", "--format=%an|%s", f"main..{rama}").splitlines() == [
         f"Janitor|Janitor: Con commit propio (trabajo {id_trabajo})", "Agente|del agente"]

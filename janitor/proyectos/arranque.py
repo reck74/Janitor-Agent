@@ -137,6 +137,11 @@ def preparar(carpeta: Path, orden: list[str]) -> str | None:
 
 def main(argv: list[str] | None = None) -> int:
     """``arranque <carpeta> [--solo-comprobar] <orden de janitor.cli…>``."""
+    # Un rechazo anterior a cargar el motor (que es quien arregla la consola) también se escribe en
+    # UTF-8: en Windows una salida redirigida usa la página de códigos y quien la lee espera UTF-8.
+    from janitor.stdio import ensure_utf8_stdio
+
+    ensure_utf8_stdio()
     argumentos = list(sys.argv[1:] if argv is None else argv)
     if not argumentos:
         print("uso: python -m janitor.proyectos.arranque <carpeta_del_trabajo> <orden…>", file=sys.stderr)
