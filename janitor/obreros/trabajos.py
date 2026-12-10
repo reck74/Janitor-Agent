@@ -569,14 +569,19 @@ class UsoDeProyecto:
     en_marcha: int
     tokens_ultimas_24h: int
     sin_leer: tuple[str, ...]  # agentes cuyo registro no se pudo leer
+    tareas_sin_leer: tuple[str, ...] = ()  # registros de tareas asignadas (F8-20) que no se pudieron leer
 
 
-def uso_del_proyecto(id_proyecto: str, homes) -> UsoDeProyecto:
-    """Trabajos en marcha y tokens de 24 h del proyecto, sumando los registros de ``homes``.
+def uso_del_proyecto(id_proyecto: str, homes, *, raiz: Path) -> UsoDeProyecto:
+    """La cuenta única del proyecto: trabajos en marcha y tokens de 24 h de los obreros de
+    ``homes`` más las tareas asignadas del proyecto (F8-20, en la raíz de Janitor ``raiz``).
 
     Solo cuentan los trabajos que apuntan ese id: los anteriores a F8-18 no tenían topes de
     proyecto. Un home se lee una vez aunque se repita.
     """
+    from janitor.proyectos import ejecucion
+
+    de_tareas = ejecucion.uso_de_tareas(id_proyecto, Path(raiz))
     desde = datetime.now(timezone.utc) - timedelta(hours=24)
     vistos, sin_leer = set(), []
     marcha = tokens = 0
@@ -599,7 +604,9 @@ def uso_del_proyecto(id_proyecto: str, homes) -> UsoDeProyecto:
             creado = instante(t.datos.get("creado"))
             if creado is not None and creado >= desde:
                 tokens += t.tokens
-    return UsoDeProyecto(marcha, tokens, tuple(sin_leer))
+    marcha += de_tareas.en_marcha
+    tokens += de_tareas.tokens_ultimas_24h
+    return UsoDeProyecto(marcha, tokens, tuple(sin_leer), de_tareas.sin_leer)
 
 
 def _tope(proyecto, agente):
@@ -624,23 +631,28 @@ def _comprobar_topes_proyecto(p: EnProyecto, ajustes: ajustes_mod.Ajustes, home:
     if p.id is None or (topes["trabajos_a_la_vez"] is None and topes["tope_tokens_dia"] is None):
         return  # sin id todavía, ningún trabajo lo apunta: nada que sumar
     # Los agentes del equipo y el que envía (aunque no esté en el equipo): ningún otro.
-    uso = uso_del_proyecto(p.id, [home, *p.homes_del_equipo()])
+    uso = uso_del_proyecto(p.id, [home, *p.homes_del_equipo()], raiz=p.raiz)
     if uso.sin_leer:
         raise Rechazo(
             f"No se pudo leer el registro de obreros de {', '.join(uso.sin_leer)}, del equipo del proyecto "
             f"«{p.nombre}»: sin él no se puede sumar su gasto. Revisa los permisos de su carpeta obreros."
         )
+    if uso.tareas_sin_leer:
+        from janitor.proyectos import ejecucion
+
+        raise Rechazo(ejecucion.sin_leer_texto(uso.tareas_sin_leer))
     orden_cambio = orden_preferencias(p.nombre)
     if topes["trabajos_a_la_vez"] is not None and uso.en_marcha >= topes["trabajos_a_la_vez"]:
         raise Rechazo(
-            f"El proyecto «{p.nombre}» ya tiene {uso.en_marcha} trabajos en marcha (sumando los agentes "
-            f"de su equipo) y su tope es {topes['trabajos_a_la_vez']} a la vez: espera a que termine alguno. "
+            f"El proyecto «{p.nombre}» ya tiene {uso.en_marcha} trabajos en marcha (sumando los agentes de su "
+            f"equipo, con sus tareas asignadas) y su tope es {topes['trabajos_a_la_vez']} a la vez: espera a que termine alguno. "
             f"El tope lo cambia el usuario con «{orden_cambio}»."
         )
     if topes["tope_tokens_dia"] is not None and uso.tokens_ultimas_24h >= topes["tope_tokens_dia"]:
         raise Rechazo(
             f"Se alcanzó el tope de tokens del día del proyecto «{p.nombre}» ({uso.tokens_ultimas_24h} de "
-            f"{topes['tope_tokens_dia']} en las últimas 24 horas, sumando los agentes de su equipo). Lo cambia el "
+            f"{topes['tope_tokens_dia']} en las últimas 24 horas, sumando los agentes de su equipo, con sus "
+            "tareas asignadas). Lo cambia el "
             f"usuario con «{orden_cambio}», o espera."
         )
 

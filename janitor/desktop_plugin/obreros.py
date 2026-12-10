@@ -454,16 +454,18 @@ def de_proyecto(nombre: str) -> dict:
 
 
 def _uso_del_proyecto(id_proyecto: str | None, entrada: dict, raiz: Path) -> dict:
-    """Trabajos en marcha y tokens de 24 h del proyecto, sumando los agentes del equipo (el
-    mismo cálculo que el tope del proyecto al enviar). Solo lee; un registro ilegible se cuenta
+    """Trabajos en marcha y tokens de 24 h del proyecto: obreros de los agentes del equipo y
+    tareas asignadas (el mismo cálculo que el tope del proyecto al enviar y al asignar). Solo lee; un registro ilegible se cuenta
     aparte, sin romper la vista."""
     from janitor.proyectos import equipo
 
     if id_proyecto is None:  # ningún trabajo lo ha apuntado todavía
-        return {"en_marcha": 0, "tokens_ultimas_24h": 0, "sin_leer": []}
+        return {"en_marcha": 0, "tokens_ultimas_24h": 0, "sin_leer": [], "tareas_sin_leer": []}
     homes = [raiz if m.agente == equipo.PRINCIPAL else raiz / "profiles" / m.agente for m in equipo.leer(entrada)]
     try:
-        uso = trabajos.uso_del_proyecto(id_proyecto, homes)
+        uso = trabajos.uso_del_proyecto(id_proyecto, homes, raiz=raiz)
     except _FALLOS_DE_LECTURA:
-        return {"en_marcha": None, "tokens_ultimas_24h": None, "sin_leer": [m.agente for m in equipo.leer(entrada)]}
-    return {"en_marcha": uso.en_marcha, "tokens_ultimas_24h": uso.tokens_ultimas_24h, "sin_leer": list(uso.sin_leer)}
+        return {"en_marcha": None, "tokens_ultimas_24h": None, "sin_leer": [m.agente for m in equipo.leer(entrada)],
+                "tareas_sin_leer": []}
+    return {"en_marcha": uso.en_marcha, "tokens_ultimas_24h": uso.tokens_ultimas_24h, "sin_leer": list(uso.sin_leer),
+            "tareas_sin_leer": list(uso.tareas_sin_leer)}

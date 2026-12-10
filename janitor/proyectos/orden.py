@@ -382,7 +382,7 @@ def _cambios_pedidos(a) -> dict:
 
 
 def _uso(nombre: str) -> dict:
-    """Gasto y trabajos en marcha del proyecto, sumando los agentes de su equipo. Solo lee."""
+    """Gasto y trabajos en marcha del proyecto: tareas asignadas y obreros de su equipo. Solo lee."""
     from janitor.obreros import trabajos
     from janitor.proyectos import adopcion, equipo, estado, preferencias
 
@@ -393,9 +393,10 @@ def _uso(nombre: str) -> dict:
     raiz = estado.raiz_janitor()
     homes = [raiz if m.agente == "default" else raiz / "profiles" / m.agente for m in equipo.leer(entrada)]
     if id_proyecto is None:
-        return {"en_marcha": 0, "tokens_ultimas_24h": 0, "sin_leer": []}
-    uso = trabajos.uso_del_proyecto(id_proyecto, homes)
-    return {"en_marcha": uso.en_marcha, "tokens_ultimas_24h": uso.tokens_ultimas_24h, "sin_leer": list(uso.sin_leer)}
+        return {"en_marcha": 0, "tokens_ultimas_24h": 0, "sin_leer": [], "tareas_sin_leer": []}
+    uso = trabajos.uso_del_proyecto(id_proyecto, homes, raiz=raiz)
+    return {"en_marcha": uso.en_marcha, "tokens_ultimas_24h": uso.tokens_ultimas_24h, "sin_leer": list(uso.sin_leer),
+            "tareas_sin_leer": list(uso.tareas_sin_leer)}
 
 
 def _pintar_preferencias(ctx: _Contexto, nombre: str, pref: dict, uso: dict | None = None) -> None:
@@ -413,9 +414,13 @@ def _pintar_preferencias(ctx: _Contexto, nombre: str, pref: dict, uso: dict | No
         ctx.out("  Instrucciones que se anteponen a cada encargo: ninguna")
     if uso is not None:
         ctx.out(f"  En marcha ahora: {uso['en_marcha']}; tokens en 24 h: {uso['tokens_ultimas_24h']} "
-                "(sumando los agentes del equipo)")
+                "(incluye las tareas asignadas y los obreros de los agentes del equipo)")
         if uso["sin_leer"]:
             ctx.out("  No se pudo leer el registro de: " + ", ".join(_l(a) for a in uso["sin_leer"]))
+        if uso.get("tareas_sin_leer"):
+            from janitor.proyectos import ejecucion
+
+            ctx.out("  " + _l(ejecucion.sin_leer_texto(uso["tareas_sin_leer"])))
     ctx.out("Cada agente aplica el menor entre estos topes y los suyos (janitor obreros estado).")
     ctx.out("Tope y uso son los del equipo: un agente que no está en él gasta aparte, con sus propios topes.")
 

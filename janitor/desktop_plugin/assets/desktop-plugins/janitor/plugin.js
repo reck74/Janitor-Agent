@@ -2709,7 +2709,8 @@ function ProjectSessions({ ctx, detail, name, profiles }) {
 
 // --- Tareas (F8-13) -----------------------------------------------------------
 // A plain list per project kept by Janitor (janitor/proyectos/tareas.py), outside the
-// engine's kanban: nothing here is assigned to an agent or run by anyone.
+// engine's kanban. A card only runs when the user assigns it to an agent of the team
+// (F8-20, janitor/proyectos/ejecucion.py): plan first, then the same plan confirmed.
 
 const projectTasksQuery = name => ['plugin:janitor', 'proyecto-tareas', name]
 export const TASK_COLUMNS = [
@@ -2752,9 +2753,417 @@ export function tasksNote(situacion) {
     : 'Adopta el proyecto para llevar aquí sus tareas.'
 }
 
-function ProjectTasks({ ctx, detail, name }) {
+// --- Asignar una tarea a un agente (F8-20) --------------------------------------
+
+const ASSIGNMENT_STATES = {
+  en_cola: { label: 'Arrancando', variant: 'outline' },
+  en_curso: { label: 'Trabajando', variant: 'warn' },
+  terminado: { label: 'Terminada', variant: 'success' },
+  fallido: { label: 'Falló', variant: 'destructive' },
+  bloqueado: { label: 'Bloqueada', variant: 'destructive' },
+  cancelado: { label: 'Cancelada', variant: 'outline' },
+  caducado: { label: 'Se pasó de tiempo', variant: 'destructive' },
+  perdido: { label: 'Se cortó', variant: 'destructive' }
+}
+export const ACTIVE_ASSIGNMENT_STATES = ['en_cola', 'en_curso']
+export const ASSIGN_TEXT_MAX = 4000
+
+export function assignmentStateView(state) {
+  return ASSIGNMENT_STATES[state] ?? { label: 'Desconocido', variant: 'outline' }
+}
+
+export function isActiveAssignment(job) {
+  return ACTIVE_ASSIGNMENT_STATES.includes(job?.estado)
+}
+
+/** The jobs of a card, newest first, as the backend sends them in the task list. */
+export function cardAssignments(payload, cardId) {
+  const all = payload && typeof payload.trabajos === 'object' && payload.trabajos ? payload.trabajos : {}
+  const jobs = Array.isArray(all[cardId]) ? all[cardId] : []
+
+  return jobs.filter(job => job && typeof job.id === 'string')
+}
+
+/** Whether the list has a job running: the list then follows it. */
+export function anyActiveAssignment(payload) {
+  const all = payload && typeof payload.trabajos === 'object' && payload.trabajos ? payload.trabajos : {}
+
+  return Object.values(all).some(jobs => Array.isArray(jobs) && jobs.some(isActiveAssignment))
+}
+
+/** The task list refreshes only while a job runs: an idle board does not poll. */
+export function tasksRefetchInterval(data) {
+  return anyActiveAssignment(data) ? PROJECTS_REFRESH_MS : false
+}
+
+/** A card can be assigned when it is not archived and has nothing running. */
+export function canAssign(card, jobs) {
+  return Boolean(card) && !card.archivada && !jobs.some(isActiveAssignment)
+}
+
+export function tokensText(count) {
+  return Number.isInteger(count) && count >= 0 ? `${count.toLocaleString('es-ES')} tokens` : ''
+}
+
+/** One line under a card: who, how it went, what it spent, when. */
+export function assignmentLine(job, profiles, nowSeconds) {
+  const known = profiles.find(p => p.nombre === job.agente)
+  const parts = [known ? profileLabel(known) : String(job.agente ?? '')]
+  const spent = tokensText(job.tokens)
+
+  if (spent) {
+    parts.push(job.tokens_en_curso ? `${spent} hasta ahora` : spent)
+  }
+
+  if (job.gasto_sin_comprobar) {
+    parts.push('no se pudo comprobar el gasto en el registro del agente')
+  }
+
+  const when = relativeTime(isoSeconds(job.fin) ?? isoSeconds(job.inicio) ?? isoSeconds(job.creado), nowSeconds)
+
+  if (when) {
+    parts.push(when)
+  }
+
+  return parts.filter(Boolean).join(' · ')
+}
+
+/** What the plan says, one line each, in the order it is checked. */
+export function assignmentPlanLines(plan) {
+  const agent = plan?.agente ?? {}
+  const copy = plan?.copia ?? {}
+  const caps = plan?.topes ?? {}
+  const use = plan?.uso ?? {}
+  const key =
+    agent.clave === 'configurada'
+      ? 'su clave está guardada'
+      : 'Janitor no puede comprobar su clave antes: si falta, el trabajo fallará al empezar'
+  const lines = [
+    `Agente: ${agent.nombre} (${agent.rol}), con el modelo ${agent.modelo} de ${agent.proveedor}; ${key}.`,
+    `Trabaja en una copia de Git nueva: ${copy.carpeta}`,
+    `Desde el commit ${String(copy.base ?? '').slice(0, 12)}, en la rama ${copy.rama}, que queda en tu repositorio.`,
+    `Topes: ${caps.turnos} turnos y ${caps.minutos} minutos por tarea; ${caps.a_la_vez_proyecto} trabajos a la vez en el proyecto; tokens del proyecto en 24 horas: ${caps.tope_tokens_dia}. Todo suma tareas asignadas y obreros del equipo.`
+  ]
+
+  if (Number.isInteger(use.tokens_ultimas_24h)) {
+    lines.push(
+      `Gastado en 24 horas en este proyecto, con tareas asignadas y obreros del equipo: ${tokensText(use.tokens_ultimas_24h)}; trabajos en marcha: ${use.en_marcha ?? 0}.`
+    )
+  }
+
+  return lines
+}
+
+/** What the task's branch holds once the job ended: Janitor commits the copy onto it. */
+export function branchLines(job) {
+  const branch = job?.rama && typeof job.rama === 'object' ? job.rama : {}
+  const name = branch.nombre ?? job?.copia?.rama ?? ''
+  const lines = []
+
+  if (branch.con_cambio) {
+    const commit = typeof branch.commit_janitor === 'string' ? ` en un commit de Janitor (${branch.commit_janitor.slice(0, 12)})` : ''
+
+    lines.push(`La rama ${name} queda en tu repositorio con el cambio${commit}. Integrarla es cosa tuya: Janitor no la aplica a ninguna otra rama.`)
+  } else if (typeof branch.punta === 'string') {
+    const left = Array.isArray(branch.omitidos) && branch.omitidos.length > 0
+
+    lines.push(
+      left
+        ? `La rama ${name} no tiene cambios: lo que dejó el agente no entra en un commit (lo explica el aviso de abajo) y se queda solo en la copia.`
+        : `La rama ${name} no tiene cambios: el agente no dejó nada.`
+    )
+  } else {
+    lines.push(`Rama en tu repositorio: ${name}. Nada se aplica a tu carpeta: el cambio lo integras tú.`)
+  }
+
+  if (branch.aviso) {
+    lines.push(branch.aviso)
+  }
+
+  return lines
+}
+
+export function assignTextError(text) {
+  return Array.from(String(text ?? '')).length > ASSIGN_TEXT_MAX
+    ? `Las indicaciones no pueden pasar de ${ASSIGN_TEXT_MAX} caracteres.`
+    : ''
+}
+
+// Exported for their tests (tareas-plugin.test.mjs), like the screens' pure helpers.
+export function TaskAssign({ ctx, name, card, options, onDone, onClose }) {
+  const [picked, setPicked] = useState(null)
+  const [text, setText] = useState('')
+  const [plan, setPlan] = useState(null)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const agent = options.some(o => o.nombre === picked) ? picked : options[0]?.nombre
+  const path = projectPath(name, `/tareas/${encodeURIComponent(card.id)}/asignar`)
+
+  const ask = async () => {
+    const problem = assignTextError(text)
+
+    if (problem) {
+      setError(problem)
+
+      return
+    }
+
+    setBusy(true)
+    setError('')
+
+    try {
+      setPlan(await ctx.rest(path, { method: 'POST', body: { agente: agent, indicaciones: text } }))
+    } catch (failure) {
+      setPlan(null)
+      setError(restDetail(failure) || 'No se pudo preparar el plan: el motor de Janitor no respondió.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const confirm = async () => {
+    setBusy(true)
+    setError('')
+
+    try {
+      const done = await ctx.rest(path, {
+        method: 'POST',
+        timeoutMs: ACTION_TIMEOUT_MS,
+        body: { agente: plan.agente.nombre, indicaciones: plan.indicaciones, copia: plan.copia.id, vista: plan.vista, confirmar: true }
+      })
+
+      onDone(done)
+    } catch (failure) {
+      // A stale plan (409) is shown again from scratch: what is confirmed is always what was seen.
+      setPlan(null)
+      setError(restDetail(failure) || 'No se pudo asignar: el motor de Janitor no respondió.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  if (options.length === 0) {
+    return jsx('p', { style: S.note, children: 'Este proyecto no tiene equipo: añade agentes en «Equipo».' })
+  }
+
+  return jsxs('div', {
+    'aria-label': `Asignar «${card.titulo}»`,
+    style: { display: 'flex', flexDirection: 'column', gap: '6px', paddingTop: '6px' },
+    children: [
+      plan
+        ? null
+        : jsxs('div', {
+            style: { display: 'flex', flexDirection: 'column', gap: '6px' },
+            children: [
+              jsx(ProfileSelect, { locked: busy, lockedText: '', onChange: setPicked, profiles: options, value: agent }),
+              jsx('textarea', {
+                'aria-label': 'Indicaciones para el agente',
+                disabled: busy,
+                onChange: event => setText(event.target.value),
+                placeholder: 'Indicaciones para el agente (opcional): qué esperas, por dónde empezar, qué no tocar.',
+                style: { ...D.textarea, minHeight: '72px' },
+                value: text
+              }),
+              jsxs('div', {
+                style: S.actions,
+                children: [
+                  jsx(Button, { disabled: busy || !agent, onClick: () => void ask(), size: 'sm', children: 'Ver el plan' }),
+                  jsx(Button, { disabled: busy, onClick: onClose, size: 'sm', variant: 'secondary', children: 'Cancelar' })
+                ]
+              })
+            ]
+          }),
+      plan
+        ? jsxs('div', {
+            role: 'region',
+            'aria-label': 'Plan de la asignación',
+            style: { display: 'flex', flexDirection: 'column', gap: '6px' },
+            children: [
+              ...assignmentPlanLines(plan).map((line, index) => jsx('p', { style: { ...S.text, wordBreak: 'break-word' }, children: line }, `plan:${index}`)),
+              ...(Array.isArray(plan.avisos) ? plan.avisos : []).map((line, index) =>
+                jsx('p', { role: 'note', style: S.note, children: line }, `aviso:${index}`)
+              ),
+              jsx('p', { style: S.help, children: 'Esto es exactamente lo que recibirá el agente:' }),
+              jsx('pre', { style: D.pre, children: String(plan.encargo ?? '') }),
+              jsxs('div', {
+                style: S.actions,
+                children: [
+                  jsx(Button, { disabled: busy, onClick: () => void confirm(), size: 'sm', children: 'Asignar y empezar' }),
+                  jsx(Button, { disabled: busy, onClick: () => setPlan(null), size: 'sm', variant: 'secondary', children: 'Cambiar algo' }),
+                  jsx(Button, { disabled: busy, onClick: onClose, size: 'sm', variant: 'secondary', children: 'Cancelar' })
+                ]
+              })
+            ]
+          })
+        : null,
+      error ? jsx('p', { style: S.error, role: 'alert', children: error }) : null
+    ]
+  })
+}
+
+export function TaskJob({ ctx, name, job, profiles, now, onChanged }) {
+  const [open, setOpen] = useState(false)
+  const [detail, setDetail] = useState(null)
+  const [change, setChange] = useState(null)
+  const [retiring, setRetiring] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [note, setNote] = useState('')
+  const view = assignmentStateView(job.estado)
+  const active = isActiveAssignment(job)
+  const jobPath = rest => projectPath(name, `/trabajos/${encodeURIComponent(job.id)}${rest}`)
+  const shown = detail?.id === job.id ? { ...job, ...detail } : job
+
+  const run = async (call, failed) => {
+    setBusy(true)
+    setError('')
+
+    try {
+      return await call()
+    } catch (failure) {
+      setError(restDetail(failure) || failed)
+
+      return null
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const toggle = async () => {
+    if (open) {
+      setOpen(false)
+
+      return
+    }
+
+    setOpen(true)
+    setDetail(await run(() => ctx.rest(jobPath('')), 'No se pudo leer el trabajo.'))
+  }
+
+  const cancel = async () => {
+    const done = await run(() => ctx.rest(jobPath('/cancelar'), { method: 'POST', timeoutMs: ACTION_TIMEOUT_MS }), 'No se pudo cancelar.')
+
+    if (done) {
+      onChanged(done.tareas)
+    }
+  }
+
+  const showChange = async () => {
+    setChange(await run(() => ctx.rest(jobPath('/cambio'), { timeoutMs: ACTION_TIMEOUT_MS }), 'No se pudo sacar el cambio.'))
+  }
+
+  const retire = async () => {
+    const done = await run(() => ctx.rest(jobPath('/copia'), { method: 'DELETE', timeoutMs: ACTION_TIMEOUT_MS }), 'No se pudo retirar la copia.')
+
+    setRetiring(false)
+
+    if (done) {
+      setChange(null)
+      setNote(
+        [
+          `La copia está en la papelera de Janitor: ${done.papelera}.`,
+          done.rama_borrada ? `La rama ${done.rama} se borró: no tenía commits propios.` : '',
+          ...(Array.isArray(done.avisos) ? done.avisos : [])
+        ]
+          .filter(Boolean)
+          .join(' ')
+      )
+      onChanged(done.tareas)
+    }
+  }
+
+  const openSession = () =>
+    void run(() => host.openSession(shown.sesion, sessionScope(job.agente)), 'No se pudo abrir la sesión del trabajo.')
+
+  const copy = shown.copia ?? {}
+
+  return jsxs('div', {
+    'aria-label': `Trabajo de ${job.agente}`,
+    style: { display: 'flex', flexDirection: 'column', gap: '4px', paddingTop: '4px' },
+    children: [
+      jsxs('div', {
+        style: S.head,
+        children: [jsx(Badge, { variant: view.variant, children: view.label }), jsx('span', { style: S.meta, children: assignmentLine(job, profiles, now) })]
+      }),
+      job.detalle && !['terminado', 'en_curso', 'en_cola'].includes(job.estado)
+        ? jsx('p', { style: { ...S.meta, wordBreak: 'break-word' }, children: job.detalle })
+        : null,
+      jsxs('div', {
+        style: S.actions,
+        children: [
+          jsx(Button, { disabled: busy, onClick: () => void toggle(), size: 'sm', variant: 'secondary', children: open ? 'Ocultar' : 'Ver el trabajo' }),
+          active ? jsx(Button, { disabled: busy, onClick: () => void cancel(), size: 'sm', variant: 'destructive', children: 'Cancelar el trabajo' }) : null,
+          !active && (copy.existe || shown.rama?.con_cambio)
+            ? jsx(Button, { disabled: busy, onClick: () => void showChange(), size: 'sm', variant: 'secondary', children: 'Ver el cambio' })
+            : null,
+          !active && copy.existe && !retiring
+            ? jsx(Button, { disabled: busy, onClick: () => setRetiring(true), size: 'sm', variant: 'secondary', children: 'Retirar la copia' })
+            : null,
+          retiring
+            ? jsx(Button, { disabled: busy, onClick: () => void retire(), size: 'sm', variant: 'destructive', children: 'Sí, a la papelera de Janitor' })
+            : null,
+          retiring ? jsx(Button, { disabled: busy, onClick: () => setRetiring(false), size: 'sm', variant: 'secondary', children: 'No' }) : null
+        ]
+      }),
+      retiring
+        ? jsx('p', {
+            style: S.note,
+            children:
+              'La copia y su registro de Git van a la papelera de Janitor. La rama se borra solo si no tiene commits; si guarda el ' +
+              'cambio (el commit de Janitor o los del agente), se queda en tu repositorio. Tu carpeta no se toca.'
+          })
+        : null,
+      open && detail
+        ? jsxs('div', {
+            style: { display: 'flex', flexDirection: 'column', gap: '4px' },
+            children: [
+              shown.respuesta
+                ? jsx('p', { style: D.quote, children: shown.respuesta })
+                : jsx('p', { style: S.help, children: active ? 'Todavía trabajando: el resumen llega al terminar.' : 'El agente no dejó resumen.' }),
+              ...branchLines(shown).map((line, index) => jsx('p', { style: { ...S.meta, wordBreak: 'break-word' }, children: line }, `rama:${index}`)),
+              typeof shown.tokens_cuentan === 'string' ? jsx('p', { style: S.help, children: shown.tokens_cuentan }) : null,
+              copy.existe ? jsx('p', { style: S.meta, children: `Copia: ${copy.carpeta ?? ''}` }) : jsx('p', { style: S.meta, children: 'La copia ya se retiró.' }),
+              shown.sesion
+                ? jsx('div', {
+                    style: S.actions,
+                    children: jsx(Button, { disabled: busy, onClick: openSession, size: 'sm', variant: 'secondary', children: 'Abrir la sesión del trabajo' })
+                  })
+                : null,
+              shown.registro && !['terminado'].includes(shown.estado)
+                ? jsx('p', { style: S.help, children: 'Registro del motor, tal cual lo escribió (puede estar en inglés), recortado:' })
+                : null,
+              shown.registro && !['terminado'].includes(shown.estado)
+                ? jsx('pre', { 'aria-label': 'Registro del motor', style: D.pre, children: shown.registro })
+                : null
+            ]
+          })
+        : null,
+      change
+        ? jsxs('div', {
+            'aria-label': 'Cambio de la rama',
+            style: { display: 'flex', flexDirection: 'column', gap: '4px' },
+            children: [
+              change.archivos?.length
+                ? jsx('p', { style: S.meta, children: `Archivos: ${change.archivos.map(a => `${a.estado} ${a.ruta}`).join(', ')}` })
+                : jsx('p', { style: S.help, children: `La rama ${change.rama ?? ''} no tiene cambios sobre su commit base.` }),
+              change.parche ? jsx('pre', { style: D.pre, children: change.parche }) : null,
+              change.recortado ? jsx('p', { style: S.help, children: `Se enseña el principio. Entero en: ${change.guardado_en}` }) : null,
+              change.pendiente ? jsx('p', { role: 'note', style: S.note, children: change.pendiente }) : null,
+              jsx('p', { style: S.help, children: `Es el cambio de la rama ${change.rama ?? ''} desde su commit base. Solo para leer: Janitor no lo aplica a tu proyecto.` })
+            ]
+          })
+        : null,
+      note ? jsx('p', { role: 'status', style: S.note, children: note }) : null,
+      error ? jsx('p', { style: S.error, role: 'alert', children: error }) : null
+    ]
+  })
+}
+
+function ProjectTasks({ ctx, detail, name, profiles = [] }) {
   const queryClient = useQueryClient()
   const [draft, setDraft] = useState('')
+  // The card whose assignment form is open.
+  const [assigning, setAssigning] = useState(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   // The card whose title is being changed: { id, titulo }.
@@ -2766,9 +3175,21 @@ function ProjectTasks({ ctx, detail, name }) {
     queryKey: projectTasksQuery(name),
     queryFn: () => ctx.rest(projectPath(name, '/tareas'), { timeoutMs: LIST_TIMEOUT_MS }),
     enabled: allowed,
+    // While an agent works, the list follows it.
+    refetchInterval: query => tasksRefetchInterval(query?.state?.data),
+    refetchIntervalInBackground: false,
     retry: false
   })
   const board = taskBoard(tasks.data)
+  const options = teamOptions(detail, profiles)
+  const now = Date.now() / 1000
+  const refreshed = fresh => {
+    if (fresh) {
+      queryClient.setQueryData(projectTasksQuery(name), fresh)
+    } else {
+      void queryClient.invalidateQueries({ queryKey: projectTasksQuery(name) })
+    }
+  }
 
   const send = async (run, failed) => {
     setBusy(true)
@@ -2886,9 +3307,32 @@ function ProjectTasks({ ctx, detail, name }) {
                 Button,
                 { disabled: busy, onClick: () => void change(card, { archivada: true }), size: 'sm', variant: 'secondary', children: 'Archivar' },
                 'archivar'
-              )
+              ),
+              canAssign(card, cardAssignments(tasks.data, card.id)) && assigning !== card.id
+                ? jsx(
+                    Button,
+                    { disabled: busy, onClick: () => setAssigning(card.id), size: 'sm', children: 'Asignar a un agente…' },
+                    'asignar'
+                  )
+                : null
             ]
-          })
+          }),
+          assigning === card.id
+            ? jsx(TaskAssign, {
+                card,
+                ctx,
+                name,
+                onClose: () => setAssigning(null),
+                onDone: done => {
+                  setAssigning(null)
+                  refreshed(done?.tareas)
+                },
+                options
+              })
+            : null,
+          ...cardAssignments(tasks.data, card.id)
+            .slice(0, 1)
+            .map(job => jsx(TaskJob, { ctx, job, name, now, onChanged: refreshed, profiles }, `trabajo:${job.id}`))
         ]
       },
       `tarea:${card.id}`
@@ -2901,8 +3345,10 @@ function ProjectTasks({ ctx, detail, name }) {
       jsx('p', {
         style: S.help,
         children:
-          'Una lista para ti: ninguna tarea se asigna a un agente ni se ejecuta sola. Se guarda en Janitor, no dentro ' +
-          'del proyecto, y si retiras la adopción se conserva hasta que lo adoptes de nuevo.'
+          'Una lista para ti. Ninguna tarea se ejecuta sola: solo si la asignas a un agente del equipo, que trabaja en ' +
+          'segundo plano en una copia de Git fuera de tu carpeta. Revisas su cambio y lo integras tú; nada se aplica al ' +
+          'proyecto. La lista se guarda en Janitor, no dentro del proyecto, y si retiras la adopción se conserva hasta ' +
+          'que lo adoptes de nuevo.'
       }),
       allowed ? null : jsx('p', { style: S.note, children: tasksNote(detail.situacion) }),
       allowed
@@ -3527,7 +3973,7 @@ export function projectWorkersPrefsLines(name, data) {
 
   if (spent !== null && running !== null) {
     lines.push(
-      `Gasto del proyecto en 24 horas, sumando los agentes del equipo: ${spent} tokens${tokens ? ` de ${tokens}` : ''}; en marcha: ${running}.`
+      `Gasto del proyecto en 24 horas, sumando los agentes del equipo (incluye tareas asignadas y obreros): ${spent} tokens${tokens ? ` de ${tokens}` : ''}; en marcha: ${running}.`
     )
   }
 
@@ -3535,6 +3981,14 @@ export function projectWorkersPrefsLines(name, data) {
 
   if (unread.length) {
     lines.push(`No se pudo leer el registro de obreros de: ${unread.join(', ')}; su gasto no está en la suma.`)
+  }
+
+  const unreadTasks = Array.isArray(use.tareas_sin_leer) ? use.tareas_sin_leer.filter(a => typeof a === 'string') : []
+
+  if (unreadTasks.length) {
+    lines.push(
+      `No se pudo leer el registro de tareas asignadas (${unreadTasks.slice(0, 3).join(', ')}${unreadTasks.length > 3 ? '…' : ''}): sin él no se puede sumar el gasto, así que no se asignan tareas ni se envían obreros a un proyecto. Revisa ese archivo y sus permisos.`
+    )
   }
 
   return lines
@@ -3758,7 +4212,7 @@ function ProjectDetail({ ctx, name }) {
       detail.situacion !== 'sin_adoptar' ? jsx(ProjectTeam, { agentsState, ctx, detail, name, onSaved: applied, profiles }) : null,
       jsx(ProjectNewAgent, { agentsState, ctx, detail, name, onCreated: applied, profiles }),
       jsx(ProjectSessions, { ctx, detail, name, profiles }),
-      jsx(ProjectTasks, { ctx, detail, name }),
+      jsx(ProjectTasks, { ctx, detail, name, profiles }),
       jsx(CardEditor, { ctx, detail, name, onSaved: applied, onStale: () => applied(null) }),
       jsx(ProjectSkills, { ctx, detail, name }),
       jsx(ProjectWorkers, { ctx, detail, name, profiles })

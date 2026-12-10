@@ -338,6 +338,28 @@ def build_router(runner: Runner = subprocess.run, root: Path = services.SERVICES
     def change_project_task(nombre: str, tarea: str, payload=Body(None)) -> dict:
         return _proyectos(proyectos.cambiar_tarea, nombre, tarea, _objeto(payload))
 
+    # Asignar una tarea a un agente del equipo (F8-20): plan y confirmación con su vista,
+    # y después ver, cancelar, ver el cambio (solo lectura) y retirar la copia.
+    @router.post("/proyectos/{nombre}/tareas/{tarea}/asignar")
+    def assign_project_task(nombre: str, tarea: str, payload=Body(None)) -> dict:
+        return _proyectos(proyectos.asignar_tarea, nombre, tarea, _objeto(payload))
+
+    @router.get("/proyectos/{nombre}/trabajos/{trabajo}")
+    def get_project_job(nombre: str, trabajo: str) -> dict:
+        return _proyectos(proyectos.trabajo_de, nombre, trabajo)
+
+    @router.post("/proyectos/{nombre}/trabajos/{trabajo}/cancelar")
+    def cancel_project_job(nombre: str, trabajo: str) -> dict:
+        return _proyectos(proyectos.cancelar_trabajo, nombre, trabajo)
+
+    @router.get("/proyectos/{nombre}/trabajos/{trabajo}/cambio")
+    def get_project_job_change(nombre: str, trabajo: str) -> dict:
+        return _proyectos(proyectos.cambio_de_trabajo, nombre, trabajo)
+
+    @router.delete("/proyectos/{nombre}/trabajos/{trabajo}/copia")
+    def retire_project_job_copy(nombre: str, trabajo: str) -> dict:
+        return _proyectos(proyectos.retirar_copia_de_trabajo, nombre, trabajo)
+
     @router.get("/proyectos/{nombre}/skills")
     def get_project_skills(nombre: str) -> dict:
         return _proyectos(proyectos.skills_de, nombre)

@@ -1543,6 +1543,20 @@ function tasksPage(tasks = TASKS, detail = ADOPTED) {
   return view.again()
 }
 
+test('F8-20: the task list of the page polls only while one of its cards has a job running', () => {
+  tasksPage()
+  const interval = sdk.world.queries[TASKS_KEY].refetchInterval
+
+  assert.equal(typeof interval, 'function')
+  const running = { ...TASKS, trabajos: { t_000000000002: [{ id: 'j', estado: 'en_curso' }] } }
+  const idle = { ...TASKS, trabajos: { t_000000000002: [{ id: 'j', estado: 'terminado' }] } }
+
+  assert.equal(interval({ state: { data: running } }), plugin.PROJECTS_REFRESH_MS)
+  assert.equal(interval({ state: { data: idle } }), false)
+  assert.equal(interval({ state: { data: TASKS } }), false)
+  assert.equal(interval(undefined), false)
+})
+
 test('an adopted project shows its tasks by column, and the archived ones only when asked', () => {
   const view = tasksPage()
 
@@ -1550,7 +1564,8 @@ test('an adopted project shows its tasks by column, and the archived ones only w
     assert.ok(view.text.includes(expected), expected)
   }
 
-  assert.match(view.all, /ninguna tarea se asigna a un agente ni se ejecuta sola/)
+  // F8-20: a task only runs when the user assigns it (plan first); the page says so.
+  assert.match(view.all, /Ninguna tarea se ejecuta sola: solo si la asignas a un agente del equipo/)
   assert.ok(!view.text.includes('Viejo'))
   assert.ok(view.labels.includes('Ver las archivadas (1)'))
   // The list is read from this project's own route.
@@ -1560,8 +1575,10 @@ test('an adopted project shows its tasks by column, and the archived ones only w
     view.labels.filter(l => String(l).startsWith('Mover a')),
     ['Mover a «En curso»', 'Mover a «Hecha»', 'Mover a «Por hacer»', 'Mover a «Hecha»']
   )
-  // «Crear agente para este proyecto» (F8-17) belongs to the team, not to the tasks.
-  assert.doesNotMatch(view.labels.filter(l => l !== 'Crear agente para este proyecto').join(' | '), /asignar|agente|ejecutar|lanzar/i)
+  // «Crear agente para este proyecto» (F8-17) belongs to the team. The only way an agent gets a
+  // task is «Asignar a un agente…» (F8-20), which first shows a plan: nothing runs from the list.
+  const others = view.labels.filter(l => l !== 'Crear agente para este proyecto' && l !== 'Asignar a un agente…')
+  assert.doesNotMatch(others.join(' | '), /asignar|agente|ejecutar|lanzar/i)
 })
 
 test('a task is added with its title cleaned, and an empty one is refused before asking the engine', async () => {

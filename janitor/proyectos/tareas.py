@@ -22,8 +22,12 @@ configurado:
 
 Por eso la lista vive en el estado local de Janitor (``<raíz>/proyectos.yaml``, clave
 ``tareas``, con el mismo bloqueo que el resto), por proyecto y con la ruta resuelta como
-clave, igual que la adopción. No crea tableros, tarjetas de kanban, copias de trabajo ni
-ramas, y no asigna nada a agentes ni a obreros.
+clave, igual que la adopción. No crea tableros ni tarjetas de kanban.
+
+Asignar una tarea a un agente del equipo (F8-20) no pasa por aquí: lo hace
+:mod:`janitor.proyectos.ejecucion`, que lleva su propio registro de trabajos fuera de este
+archivo y solo usa la lista para leer la tarjeta y moverla a «En curso». Una tarea sin asignar
+sigue sin ejecutarse.
 
 Reglas:
 
@@ -161,6 +165,14 @@ def leer(nombre: str, raiz: Path | None = None) -> Lista:
     """Las tareas del proyecto adoptado ``nombre``. Abrir la lista no escribe nada."""
     ruta = _ruta_vigente(nombre, raiz)
     return _lista(nombre, _crudas(_estado.contenido(raiz), ruta))
+
+
+def tarjeta(nombre: str, tarea, raiz: Path | None = None) -> Tarjeta:
+    """La tarjeta ``tarea`` del proyecto adoptado ``nombre`` (archivada o no). Solo lee."""
+    encontrada = next((t for t in leer(nombre, raiz).tarjetas if t.id == tarea), None) if isinstance(tarea, str) else None
+    if encontrada is None:
+        raise TareaDesconocida("Esa tarea ya no existe en este proyecto")
+    return encontrada
 
 
 def crear(nombre: str, titulo, raiz: Path | None = None) -> Lista:

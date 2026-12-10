@@ -20,7 +20,9 @@ from pathlib import Path
 
 import yaml
 
-from janitor.proyectos import adopcion, carpeta, equipo, estado, ficha, git, reflejo, sesiones, skills, tareas
+from janitor.proyectos import (
+    adopcion, carpeta, copias, ejecucion, equipo, estado, ficha, git, reflejo, sesiones, skills, tareas,
+)
 
 _CAMPOS_FICHA = tuple(f.name for f in dataclasses.fields(ficha.Ficha))
 
@@ -54,10 +56,18 @@ _CODIGOS = (
     (skills.SinAdoptar, 409),
     (skills.ViaNativaAbierta, 409),
     (skills.NoSePuedenAprobar, 400),
+    (ejecucion.AsignacionInvalida, 400),
+    (ejecucion.NoSePuedeAsignar, 409),
+    (ejecucion.VistaCambiada, 409),
+    (ejecucion.TrabajoDesconocido, 404),
+    (ejecucion.TrabajoEnMarcha, 409),
+    (copias.SinGit, 409),
+    (copias.CopiaInvalida, 409),
 )
 
 
 def traducir(exc: Exception) -> ErrorDeProyectos | None:
+    exc = ejecucion.errores_de_obreros(exc) or exc  # el cerrojo y el Git que se reutilizan de obreros
     for tipo, codigo in _CODIGOS:
         if isinstance(exc, tipo):
             return ErrorDeProyectos(codigo, str(exc))
@@ -182,12 +192,40 @@ def _tareas(lista: tareas.Lista) -> dict:
         "proyecto": lista.proyecto,
         "columnas": [{"id": c, "titulo": t} for c, t in tareas.COLUMNAS],
         "tarjetas": [dataclasses.asdict(t) for t in lista.tarjetas],
+        # Los últimos trabajos de cada tarjeta asignada a un agente (F8-20), del más reciente.
+        "trabajos": ejecucion.por_tarjeta(lista.proyecto),
     }
 
 
 def tareas_de(nombre: str) -> dict:
-    """La lista de tareas del proyecto: nadie la ejecuta ni se asigna a ningún agente."""
+    """La lista de tareas del proyecto y, en cada tarjeta, los trabajos de agente que tuvo.
+
+    Una tarea solo se ejecuta si el usuario la asigna a un agente del equipo (F8-20)."""
     return _tareas(tareas.leer(nombre))
+
+
+def asignar_tarea(nombre: str, tarea: str, cuerpo: dict) -> dict:
+    """Plan (sin ``confirmar``) o asignación confirmada con la misma ``vista`` (F8-20)."""
+    respuesta = ejecucion.asignar(nombre, tarea, cuerpo)
+    if respuesta.get("asignada"):
+        respuesta["tareas"] = tareas_de(nombre)
+    return respuesta
+
+
+def trabajo_de(nombre: str, trabajo: str) -> dict:
+    return ejecucion.ver(nombre, trabajo)
+
+
+def cancelar_trabajo(nombre: str, trabajo: str) -> dict:
+    return {"trabajo": ejecucion.cancelar(nombre, trabajo), "tareas": tareas_de(nombre)}
+
+
+def cambio_de_trabajo(nombre: str, trabajo: str) -> dict:
+    return ejecucion.cambio(nombre, trabajo)
+
+
+def retirar_copia_de_trabajo(nombre: str, trabajo: str) -> dict:
+    return {**ejecucion.retirar_copia(nombre, trabajo), "tareas": tareas_de(nombre)}
 
 
 def crear_tarea(nombre: str, titulo) -> dict:
