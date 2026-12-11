@@ -63,7 +63,13 @@ def _lanzar(datos: dict, carpeta: Path) -> tuple[int | None, bool]:
             errores.write(f"No se pudo ejecutar el agente: {type(exc).__name__}\n".encode())
             return None, False
         agente = identidad(proceso.pid)
-        actualizar_estado(carpeta, proceso_programa=agente)
+        try:
+            actualizar_estado(carpeta, proceso_programa=agente)
+        except BaseException:
+            # Sin su identidad en el estado nadie podría pararlo: no se deja vivo (F8-24).
+            matar_arbol(agente)
+            proceso.wait()
+            raise
         if (carpeta / reg.MARCA_CANCELAR).exists():
             matar_arbol(agente)
         try:

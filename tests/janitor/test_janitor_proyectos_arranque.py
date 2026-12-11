@@ -18,7 +18,6 @@ import json
 import os
 import subprocess
 import sys
-import time
 from pathlib import Path
 
 import pytest
@@ -27,8 +26,13 @@ from janitor.obreros.registro import escribir_json
 from janitor.proyectos import arranque, ejecucion, estado
 from janitor.proyectos import registro_tareas as reg
 
+# El tope por prueba (F8-23) vale también aquí: una prueba colgada falla con su nombre y su traza.
+from tests.janitor.test_janitor_proyectos_ejecucion import tope_por_prueba  # noqa: F401
+
 R = Path(__file__).resolve().parents[2]
-TIEMPO = 180  # importar el motor entero en un runner lento
+# Importar el motor entero en un runner lento (aquí tarda ~1 s). Más ``ESPERA`` para parar lo lanzado,
+# cabe dentro de ``TOPE_PRUEBA``.
+TIEMPO = 90
 
 pytestmark = pytest.mark.skipif(__import__("shutil").which("git") is None, reason="sin git en el PATH")
 
@@ -226,13 +230,11 @@ def proyecto(personal) -> Path:
 
 
 def test_un_cambio_del_env_entre_confirmar_y_arrancar_lo_corta_el_arranque(personal, proyecto, monkeypatch):
-    from tests.janitor.test_janitor_proyectos_ejecucion import _tarea
-
-    from tests.janitor.test_janitor_proyectos_ejecucion import recoger_huerfanos
+    from tests.janitor.test_janitor_proyectos_ejecucion import (_esperar, _tarea, parar_lanzados, recoger_huerfanos,
+                                                                soltar_huerfanos)
 
     raiz = personal / ".janitor"
     lanzados: list[Path] = []
-    recoger_huerfanos()
     original = ejecucion._lanzar_ejecutor
 
     def y_justo_antes_cambia_el_env(carpeta, entorno):
@@ -242,24 +244,24 @@ def test_un_cambio_del_env_entre_confirmar_y_arrancar_lo_corta_el_arranque(perso
         return original(carpeta, entorno)
 
     monkeypatch.setattr(ejecucion, "_lanzar_ejecutor", y_justo_antes_cambia_el_env)
-    id_tarea = _tarea("x")
-    plan = ejecucion.asignar("tienda", id_tarea, {"agente": "default"})
-    hecho = ejecucion.asignar("tienda", id_tarea, {"agente": "default", "copia": plan["copia"]["id"],
-                                                   "vista": plan["vista"], "confirmar": True})
-    id_trabajo = hecho["trabajo"]["id"]
+    recoger_huerfanos()
     try:
-        limite = time.monotonic() + TIEMPO
-        while time.monotonic() < limite and ejecucion.leer(id_trabajo, raiz).activo:
-            time.sleep(0.5)
-        trabajo = ejecucion.leer(id_trabajo, raiz)
+        id_tarea = _tarea("x")
+        plan = ejecucion.asignar("tienda", id_tarea, {"agente": "default"})
+        hecho = ejecucion.asignar("tienda", id_tarea, {"agente": "default", "copia": plan["copia"]["id"],
+                                                       "vista": plan["vista"], "confirmar": True})
+        id_trabajo = hecho["trabajo"]["id"]
+        # Sin sondear el registro mientras el ejecutor lo escribe (ver ``_esperar``).
+        trabajo = _esperar(id_trabajo, lambda t: not t.activo, raiz, TIEMPO)
         assert trabajo.estado == "fallido", trabajo.estado_datos
         assert "No se arrancó al agente" in trabajo.estado_datos["detalle"] and "yolo" in trabajo.estado_datos["detalle"]
         assert (trabajo.ruta / reg.SALIDA).read_bytes() == b""  # el motor no llegó a crear el agente
         assert reg.leer_json(trabajo.ruta / reg.ARRANQUE) is not None
     finally:
-        from tests.janitor.test_janitor_proyectos_ejecucion import parar_lanzados
-
-        parar_lanzados(lanzados)
+        try:
+            parar_lanzados(lanzados)
+        finally:
+            soltar_huerfanos()
 
 
 def test_el_trabajo_se_lanza_a_traves_del_arranque():

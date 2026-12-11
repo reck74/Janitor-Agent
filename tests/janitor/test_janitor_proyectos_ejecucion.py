@@ -15,22 +15,27 @@ hace fallar la que lo intente (``sin_motor_real``).
 
 from __future__ import annotations
 
+import _thread
 import codecs
+import faulthandler
 import io
 import json
 import os
 import shutil
+import signal
 import sqlite3
 import subprocess
 import sys
 import threading
 import time
+import traceback
+from contextlib import nullcontext, suppress
 from pathlib import Path
 
 import psutil
 import pytest
 
-from janitor.obreros import procesos
+from janitor.obreros import procesos, registro
 from janitor.obreros.registro import ahora, escribir_json, nuevo_id
 from janitor.proyectos import adopcion, copias, ejecucion, ejecutor, equipo, estado, preferencias, tareas
 from janitor.proyectos import registro_tareas as reg
@@ -41,6 +46,11 @@ pytestmark = pytest.mark.skipif(shutil.which("git") is None,
                                 reason="git no está en el PATH: estas pruebas usan repositorios Git reales")
 
 ESPERA = 60.0  # tope de las esperas por evento (holgado para los runners lentos de Windows y macOS)
+# Tope de cada prueba (F8-23). Por encima de la peor espera legítima (dos esperas de ``ESPERA``, o la del
+# arranque más ``ESPERA``) y por debajo del tope por archivo de ``scripts/run_tests_parallel.py`` (300 s),
+# que mata el archivo entero sin decir qué prueba se colgó.
+TOPE_PRUEBA = 180.0
+GRACIA_TOPE = 20.0  # tras la señal, lo que se espera antes de cerrar el proceso de pruebas
 _ENTORNO_GIT = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
 
 # El doble del motor: escribe lo que escribiría ``janitor chat --format stream-json``. Las
@@ -76,7 +86,7 @@ if modo in ("escribe", "commit", "falsa"):
         entorno = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
         for orden in (["add", "del-agente.txt"], ["-c", "user.name=Agente", "-c", "user.email=a@a.invalid",
                       "-c", "core.hooksPath=" + os.devnull, "-c", "commit.gpgsign=false", "commit", "-qm", "del agente"]):
-            subprocess.run(["git", *orden], check=True, env=entorno)
+            subprocess.run(["git", *orden], check=True, env=entorno, timeout=60)
     with open("hecho-por-el-agente.txt", "w", encoding="utf-8") as f:
         f.write("hola\n")
     with open("ignorado.log", "w", encoding="utf-8") as f:
@@ -100,10 +110,77 @@ def git(cwd: Path, *args: str) -> str:
     hecho = subprocess.run(
         ["git", "-c", "user.name=Prueba", "-c", "user.email=prueba@example.invalid", "-c", "commit.gpgsign=false",
          "-c", f"core.hooksPath={os.devnull}", "-C", str(cwd), *args],
-        capture_output=True, text=True, env=_ENTORNO_GIT, check=False,
+        capture_output=True, text=True, env=_ENTORNO_GIT, check=False, timeout=ESPERA,
     )
     assert hecho.returncode == 0, hecho.stderr
     return hecho.stdout.strip()
+
+
+# La señal que corta una prueba colgada: SIGALRM interrumpe también las llamadas que bloquean (esperar a
+# un proceso, leer una tubería). Windows no la tiene: allí se simula SIGINT en el hilo principal, que no
+# saca de una llamada de C bloqueada; para eso queda la última salida tras ``GRACIA_TOPE``.
+_SENAL_TOPE = getattr(signal, "SIGALRM", signal.SIGINT)
+
+
+def _pilas_de_los_hilos() -> str:
+    nombres = {h.ident: h.name for h in threading.enumerate()}
+    return "\n".join(f"--- hilo «{nombres.get(ident, ident)}» ---\n" + "".join(traceback.format_stack(marco))
+                     for ident, marco in sys._current_frames().items())
+
+
+@pytest.fixture(autouse=True)
+def tope_por_prueba(request):
+    """Una prueba colgada falla sola, con su nombre y la traza de dónde estaba (F8-23).
+
+    Sin esto, un cuelgue agota el tope por archivo del corredor (300 s; mata el archivo y su salida
+    solo se ve al final de toda la pasada) o el del trabajo de CI, y no se sabe qué prueba fue.
+    Pasado ``TOPE_PRUEBA``, un hilo vigilante manda ``_SENAL_TOPE`` al hilo principal y su
+    manejador hace fallar la prueba allí donde estaba. Si ni así responde en ``GRACIA_TOPE``, escribe
+    el nombre y las pilas de todos los hilos en la salida real y cierra el proceso de pruebas: el
+    corredor (o el registro de CI) lo enseña en vez de esperar al tope de fuera."""
+    if threading.current_thread() is not threading.main_thread():
+        yield  # solo el hilo principal recibe señales
+        return
+    nombre = request.node.nodeid
+    fin, saltado = threading.Event(), threading.Event()
+
+    def al_saltar(senal, marco):
+        if not saltado.is_set() or fin.is_set():  # no es nuestra (un Ctrl+C) o llegó ya terminada
+            if callable(anterior):
+                anterior(senal, marco)
+            return
+        pytest.fail(f"La prueba {nombre} superó su tope de {TOPE_PRUEBA:g} s y se cortó donde estaba (la traza). "
+                    f"Pilas de los hilos al cortarla:\n{_pilas_de_los_hilos()}")
+
+    def vigilar():
+        if fin.wait(TOPE_PRUEBA):
+            return
+        saltado.set()
+        if hasattr(signal, "pthread_kill"):
+            signal.pthread_kill(threading.main_thread().ident, _SENAL_TOPE)
+        else:
+            _thread.interrupt_main(_SENAL_TOPE)
+        if fin.wait(GRACIA_TOPE):
+            return
+        captura = request.config.pluginmanager.getplugin("capturemanager")
+        with captura.global_and_fixture_disabled() if captura is not None else nullcontext():
+            sys.__stderr__.write(f"\n=== La prueba {nombre} superó su tope de {TOPE_PRUEBA:g} s y no respondió a la "
+                                 f"señal en {GRACIA_TOPE:g} s: se cierra el proceso de pruebas. Pilas: ===\n")
+            sys.__stderr__.flush()
+            faulthandler.dump_traceback(file=sys.__stderr__, all_threads=True)
+            sys.__stderr__.flush()
+            os._exit(1)
+
+    anterior = signal.getsignal(_SENAL_TOPE)
+    signal.signal(_SENAL_TOPE, al_saltar)
+    vigilante = threading.Thread(target=vigilar, name=f"tope {nombre}", daemon=True)
+    vigilante.start()
+    try:
+        yield
+    finally:
+        fin.set()
+        vigilante.join(GRACIA_TOPE)
+        signal.signal(_SENAL_TOPE, signal.SIG_DFL if anterior is None else anterior)
 
 
 @pytest.fixture(autouse=True)
@@ -140,7 +217,28 @@ def raiz(tmp_path, monkeypatch) -> Path:
 
     monkeypatch.setattr(ejecucion, "_lanzar_ejecutor", lanzar)
     yield r
-    parar_lanzados(lanzados)
+    try:
+        parar_lanzados(lanzados)
+    finally:
+        soltar_huerfanos()
+
+
+_PR_SET_CHILD_SUBREAPER = 36
+
+
+def _subreaper(valor: int) -> None:
+    import ctypes
+
+    ctypes.CDLL(None, use_errno=True).prctl(_PR_SET_CHILD_SUBREAPER, valor, 0, 0, 0)
+
+
+def _recoger_zombis() -> None:
+    """Recoge a los hijos que ya terminaron y nadie esperó: los que la prueba adoptó (sobre todo
+    los ``git`` que Git deja corriendo aparte y acaban antes que la pasada)."""
+    for hijo in psutil.Process().children():
+        with suppress(psutil.Error, ChildProcessError):
+            if hijo.status() == psutil.STATUS_ZOMBIE:
+                os.waitpid(hijo.pid, os.WNOHANG)
 
 
 def recoger_huerfanos() -> None:
@@ -149,12 +247,22 @@ def recoger_huerfanos() -> None:
     El ejecutor puede terminar con su agente (o un nieto) aún vivo; sin esto, ese proceso pasaría
     a colgar de init, fuera del árbol de la prueba, y la guardia de ``os.kill`` de
     ``tests/conftest.py`` bloquearía, con razón, la señal que lo para. Con esto siguen colgando de
-    la prueba. En otros sistemas no existe y no hace nada."""
+    la prueba. Se deshace con :func:`soltar_huerfanos` al terminar. En otros sistemas no existe y
+    no hace nada."""
     if not sys.platform.startswith("linux"):
         return
-    import ctypes
+    _recoger_zombis()  # lo que dejó una prueba anterior del mismo proceso
+    _subreaper(1)
 
-    ctypes.CDLL(None, use_errno=True).prctl(36, 1, 0, 0, 0)  # PR_SET_CHILD_SUBREAPER
+
+def soltar_huerfanos() -> None:
+    """Deshace :func:`recoger_huerfanos`: la prueba deja de adoptar procesos y recoge a los
+    adoptados que ya terminaron. Sin esto quedaban zombis de ``git`` hasta el final de la pasada
+    (H1 de la auditoría de F8-20; medido en F8-23: hasta 145 en un mismo proceso de pruebas)."""
+    if not sys.platform.startswith("linux"):
+        return
+    _subreaper(0)
+    _recoger_zombis()
 
 
 def parar_lanzados(lanzados: list[Path]) -> None:
@@ -165,8 +273,6 @@ def parar_lanzados(lanzados: list[Path]) -> None:
     colgando de esta prueba (la guardia de ``os.kill`` de ``tests/conftest.py`` lo exige). Después
     mata de las hojas a la raíz. Junto con :func:`recoger_huerfanos`, ningún proceso que lanzó la
     prueba queda fuera de su árbol."""
-    from contextlib import suppress
-
     for carpeta in lanzados:
         estado_datos = reg.leer_json(carpeta / reg.ESTADO) or {}
         idents = [reg.leer_json(carpeta / reg.EJECUTOR), estado_datos.get("proceso_programa")]
@@ -244,14 +350,28 @@ def _confirmar(id_tarea: str, agente: str = "default", **extra) -> dict:
                                                   "vista": plan["vista"], "confirmar": True})
 
 
-def _esperar(id_trabajo: str, cond) -> ejecucion.Trabajo:
-    limite = time.monotonic() + ESPERA
+def _esperar(id_trabajo: str, cond, raiz: Path | None = None, segundos: float = ESPERA) -> ejecucion.Trabajo:
+    """Espera a que el ejecutor del trabajo termine y solo entonces lee su registro.
+
+    No se sondea el registro mientras el ejecutor lo reescribe: en Windows, tener ``estado.json``
+    abierto para leerlo hace fallar el ``os.replace`` con el que el ejecutor lo cambia
+    (``PermissionError``), y el trabajo podía acabar «fallido» por culpa de la propia prueba (F8-23).
+    ``ejecutor.json`` lo escribe una sola vez quien lanza, antes de que ``asignar`` vuelva."""
+    proceso = procesos._proceso(reg.leer_json(ejecucion.base(raiz) / id_trabajo / reg.EJECUTOR))
+    if proceso is not None:
+        with suppress(psutil.NoSuchProcess):
+            try:
+                proceso.wait(timeout=segundos)
+            except psutil.TimeoutExpired:
+                raise AssertionError(f"el ejecutor del trabajo {id_trabajo} no terminó en {segundos:g} s: "
+                                     f"{ejecucion.leer(id_trabajo, raiz).estado_datos}") from None
+    limite = time.monotonic() + segundos
     while time.monotonic() < limite:
-        t = ejecucion.leer(id_trabajo)
+        t = ejecucion.leer(id_trabajo, raiz)
         if cond(t):
             return t
         time.sleep(0.1)
-    raise AssertionError(f"el trabajo {id_trabajo} no llegó a tiempo: {ejecucion.leer(id_trabajo).estado_datos}")
+    raise AssertionError(f"el trabajo {id_trabajo} no llegó a tiempo: {ejecucion.leer(id_trabajo, raiz).estado_datos}")
 
 
 def _esperar_archivo(ruta: Path) -> str:
@@ -1255,9 +1375,9 @@ def test_un_archivo_grande_ya_en_la_base_y_sin_tocar_no_se_da_por_dejado_fuera(r
 def _objeto_en(proyecto: Path, contenido: bytes) -> bool:
     """Si el almacén de objetos del repositorio del usuario tiene ese contenido (sin escribirlo)."""
     sha = subprocess.run(["git", "hash-object", "--stdin"], input=contenido, capture_output=True, check=True,
-                         env=_ENTORNO_GIT).stdout.decode().strip()
+                         env=_ENTORNO_GIT, timeout=ESPERA).stdout.decode().strip()
     return subprocess.run(["git", "-C", str(proyecto), "cat-file", "-e", sha], capture_output=True,
-                          env=_ENTORNO_GIT).returncode == 0
+                          env=_ENTORNO_GIT, timeout=ESPERA).returncode == 0
 
 
 def test_lo_que_no_entra_se_decide_antes_de_anadir_y_no_deja_objetos_en_el_git_del_usuario(raiz, proyecto,
@@ -1560,7 +1680,7 @@ def test_al_cerrar_un_trabajo_perdido_se_para_su_agente_huerfano(raiz, proyecto)
     finally:
         if huerfano.poll() is None:
             huerfano.kill()
-            huerfano.wait()
+            huerfano.wait(timeout=ESPERA)
 
 
 def test_un_trabajo_de_otro_proyecto_no_se_ve_ni_se_toca_desde_este(raiz, proyecto):
@@ -1613,6 +1733,26 @@ TERMINA_TARDE = (
 def test_el_ejecutor_deja_margen_al_motor_para_cerrar_tras_su_presupuesto(tmp_path):
     # El motor respeta su presupuesto y cierra un poco después: eso no es caducar.
     assert _ejecutar(tmp_path, TERMINA_TARDE, 1)["estado"] == "terminado"
+
+
+def test_si_no_puede_anotar_al_agente_el_ejecutor_no_lo_deja_vivo(tmp_path, monkeypatch):
+    # F8-24: sin su identidad en el estado nadie podría cancelarlo ni cortarlo.
+    vistos, original = [], ejecutor.identidad
+
+    def anotar(pid):
+        vistos.append(original(pid))
+        return vistos[-1]
+
+    def falla_al_anotar(carpeta, **campos):
+        if "proceso_programa" in campos:
+            raise PermissionError("estado.json ocupado")
+        return registro.actualizar_estado(carpeta, **campos)
+
+    monkeypatch.setattr(ejecutor, "identidad", anotar)
+    monkeypatch.setattr(ejecutor, "actualizar_estado", falla_al_anotar)
+    with pytest.raises(PermissionError):
+        _ejecutar(tmp_path, "import time; time.sleep(60)", 120)
+    assert len(vistos) == 1 and vistos[0] is not None and not procesos.vive(vistos[0])
 
 
 @pytest.mark.linux_only  # señales POSIX

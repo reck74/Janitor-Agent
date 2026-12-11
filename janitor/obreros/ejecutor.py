@@ -84,7 +84,13 @@ def _lanzar(datos: dict, carpeta: Path, adaptador) -> tuple[int | None, bool]:
             errores.write(f"No se pudo ejecutar el programa: {type(exc).__name__}\n".encode())
             return None, False
         programa = identidad(proceso.pid)
-        actualizar_estado(carpeta, proceso_programa=programa)
+        try:
+            actualizar_estado(carpeta, proceso_programa=programa)
+        except BaseException:
+            # Sin su identidad en el estado nadie podría pararlo: no se deja vivo (F8-24).
+            matar_arbol(programa)
+            proceso.wait()
+            raise
         # Una cancelación que llegó entre la comprobación inicial y el arranque.
         if (carpeta / MARCA_CANCELAR).exists():
             matar_arbol(programa)
