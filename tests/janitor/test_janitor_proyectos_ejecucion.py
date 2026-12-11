@@ -37,7 +37,7 @@ import pytest
 
 from janitor.obreros import procesos, registro
 from janitor.obreros.registro import ahora, escribir_json, nuevo_id
-from janitor.proyectos import adopcion, copias, ejecucion, ejecutor, equipo, estado, preferencias, tareas
+from janitor.proyectos import adopcion, arranque, copias, ejecucion, ejecutor, equipo, estado, preferencias, tareas
 from janitor.proyectos import registro_tareas as reg
 
 FICHA = "nombre: Tienda\ndescripcion: Backend de pedidos.\n"
@@ -1639,6 +1639,46 @@ def test_un_trabajo_que_perdio_su_ejecutor_se_cierra_y_nunca_se_relanza(raiz, pr
     assert "No se relanza solo" in trabajos[0].estado_datos["detalle"]
 
 
+def test_si_el_ejecutor_no_pudo_escribir_su_estado_el_perdido_no_inventa_la_causa(raiz, proyecto, tmp_path,
+                                                                                  monkeypatch):
+    """F8-26: el ejecutor no puede anotar al agente ni, después, su estado final (disco lleno, archivo
+    ocupado): el trabajo queda «en_curso» y la reconciliación lo cierra como perdido. El detalle dice lo
+    que se sabe (el ejecutor terminó sin dejar resultado) y no sugiere un reinicio del equipo."""
+    id_trabajo = _trabajo_a_mano(raiz, proyecto, {"estado": "en_cola"},
+                                 argv=[sys.executable, "-c", "import time; time.sleep(60)"],
+                                 carpeta=str(tmp_path), tope_segundos=120)
+    carpeta = ejecucion.base(raiz) / id_trabajo
+    vistos, original = [], ejecutor.identidad
+
+    def anotar(pid):
+        vistos.append(original(pid))
+        return vistos[-1]
+
+    def sin_espacio(ruta, **campos):
+        if "proceso_programa" in campos or campos.get("estado") == "fallido":
+            raise OSError(28, "No queda espacio")
+        return registro.actualizar_estado(ruta, **campos)
+
+    monkeypatch.setattr(ejecutor, "identidad", anotar)
+    monkeypatch.setattr(ejecutor, "actualizar_estado", sin_espacio)
+    try:
+        with pytest.raises(OSError):
+            ejecutor.main([str(carpeta)])
+    finally:
+        procesos.matar_arbol(*vistos)
+    assert reg.leer_json(carpeta / reg.ESTADO)["estado"] == "en_curso"
+    # El ejecutor ya no vive (aquí era este mismo proceso: otro arranque del mismo PID no cuenta).
+    registro.actualizar_estado(carpeta, proceso_ejecutor={"pid": os.getpid(), "arranque": 1.0})
+
+    [t] = ejecucion.de_proyecto("tienda")
+
+    assert t.estado == "perdido"
+    detalle = t.estado_datos["detalle"]
+    assert detalle.startswith("El ejecutor terminó sin dejar resultado") and "No se relanza solo" in detalle
+    assert "reinici" not in detalle
+    assert t.resultado["detalle"] == detalle
+
+
 def test_al_cerrar_un_trabajo_perdido_tambien_se_guarda_su_cambio_en_la_rama(raiz, proyecto):
     copia = _copia(raiz, proyecto)
     (copia.arbol / "a-medias.txt").write_text("x\n", encoding="utf-8")
@@ -1713,9 +1753,10 @@ def test_si_falla_antes_de_registrar_el_trabajo_la_copia_y_su_rama_se_retiran(ra
 # ── El ejecutor ────────────────────────────────────────────────────────────
 
 
-def _ejecutar(tmp_path, cuerpo: str, tope_segundos: float) -> dict:
-    carpeta = tmp_path / nuevo_id()
-    carpeta.mkdir()
+def _ejecutar(tmp_path, cuerpo: str, tope_segundos: float, carpeta: Path | None = None) -> dict:
+    if carpeta is None:
+        carpeta = tmp_path / nuevo_id()
+        carpeta.mkdir()
     escribir_json(carpeta / reg.TRABAJO, {
         "id": carpeta.name, "argv": [sys.executable, "-c", cuerpo], "carpeta": str(tmp_path),
         "tope_segundos": tope_segundos, "tarea": {"titulo": "t"},
@@ -1753,6 +1794,31 @@ def test_si_no_puede_anotar_al_agente_el_ejecutor_no_lo_deja_vivo(tmp_path, monk
     with pytest.raises(PermissionError):
         _ejecutar(tmp_path, "import time; time.sleep(60)", 120)
     assert len(vistos) == 1 and vistos[0] is not None and not procesos.vive(vistos[0])
+
+
+def test_un_rechazo_del_arranque_con_motivo_vacio_se_cuenta_como_sin_motivo_legible(tmp_path):
+    """F8-25 (G3): un ``motivo`` vacío no deja la tarjeta con un hueco: se dice que no hay motivo legible."""
+    carpeta = tmp_path / nuevo_id()
+    carpeta.mkdir()
+    cuerpo = (f"import json, sys; open({str(carpeta / reg.ARRANQUE)!r}, 'w', encoding='utf-8')"
+              f".write(json.dumps({{'motivo': ''}})); sys.exit({arranque.CODIGO_RECHAZO})")
+    final = _ejecutar(tmp_path, cuerpo, 60, carpeta=carpeta)
+    assert final["estado"] == "fallido"
+    assert final["detalle"].startswith("No se arrancó al agente: al cargarse, el arranque no lo dejó pasar "
+                                       "(sin motivo legible). No se ejecutó nada")
+
+
+def test_si_la_salida_del_agente_no_se_puede_mirar_no_se_da_por_rechazo_del_arranque(tmp_path):
+    """F8-25 (G2): sin poder comprobar que el agente no escribió nada, ``arranque.json`` (que el agente
+    puede escribir) no cuenta: no se sabe si llegó a arrancar."""
+    carpeta = tmp_path / nuevo_id()
+    carpeta.mkdir()
+    escribir_json(carpeta / reg.ARRANQUE, {"motivo": "escrito por el agente"})
+    assert not (carpeta / reg.SALIDA).exists()
+    assert ejecutor._rechazo_del_arranque(carpeta, arranque.CODIGO_RECHAZO) is None
+    # Con la salida vacía sí se puede comprobar, y entonces el mismo archivo cuenta.
+    (carpeta / reg.SALIDA).write_bytes(b"")
+    assert ejecutor._rechazo_del_arranque(carpeta, arranque.CODIGO_RECHAZO) == "escrito por el agente"
 
 
 @pytest.mark.linux_only  # señales POSIX
