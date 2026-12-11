@@ -35,7 +35,7 @@ from pathlib import Path
 import psutil
 import pytest
 
-from janitor.obreros import procesos
+from janitor.obreros import procesos, registro
 from janitor.obreros.registro import ahora, escribir_json, nuevo_id
 from janitor.proyectos import adopcion, copias, ejecucion, ejecutor, equipo, estado, preferencias, tareas
 from janitor.proyectos import registro_tareas as reg
@@ -1733,6 +1733,26 @@ TERMINA_TARDE = (
 def test_el_ejecutor_deja_margen_al_motor_para_cerrar_tras_su_presupuesto(tmp_path):
     # El motor respeta su presupuesto y cierra un poco después: eso no es caducar.
     assert _ejecutar(tmp_path, TERMINA_TARDE, 1)["estado"] == "terminado"
+
+
+def test_si_no_puede_anotar_al_agente_el_ejecutor_no_lo_deja_vivo(tmp_path, monkeypatch):
+    # F8-24: sin su identidad en el estado nadie podría cancelarlo ni cortarlo.
+    vistos, original = [], ejecutor.identidad
+
+    def anotar(pid):
+        vistos.append(original(pid))
+        return vistos[-1]
+
+    def falla_al_anotar(carpeta, **campos):
+        if "proceso_programa" in campos:
+            raise PermissionError("estado.json ocupado")
+        return registro.actualizar_estado(carpeta, **campos)
+
+    monkeypatch.setattr(ejecutor, "identidad", anotar)
+    monkeypatch.setattr(ejecutor, "actualizar_estado", falla_al_anotar)
+    with pytest.raises(PermissionError):
+        _ejecutar(tmp_path, "import time; time.sleep(60)", 120)
+    assert len(vistos) == 1 and vistos[0] is not None and not procesos.vive(vistos[0])
 
 
 @pytest.mark.linux_only  # señales POSIX

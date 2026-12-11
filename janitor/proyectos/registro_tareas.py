@@ -23,6 +23,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from janitor.obreros.registro import ACTIVOS, ESTADOS, FINALES, ahora  # noqa: F401  (los comparten)
+from janitor.obreros.registro import ESPERAS_LEER, reintentar_si_ocupado
 
 TRABAJO = "trabajo.json"
 ENCARGO = "encargo.txt"
@@ -53,7 +54,13 @@ def abrir(ruta: Path):
     pasos que se prueban por separado: ``lstat`` decide el tipo sin abrir ni seguir enlaces;
     ``O_NONBLOCK`` impide que abrir se cuelgue si entre medias pusieron una FIFO; y el archivo
     abierto ha de ser un archivo normal y el mismo que se miró (dispositivo e inodo), o no se lee.
+    En Windows, el ``PermissionError`` de un archivo que se está reemplazando se repite un momento
+    (:data:`janitor.obreros.registro.ESPERAS_LEER`).
     """
+    return reintentar_si_ocupado(lambda: _abrir_una_vez(ruta), ESPERAS_LEER)
+
+
+def _abrir_una_vez(ruta: Path):
     visto = os.lstat(ruta)
     if not stat.S_ISREG(visto.st_mode):
         raise OSError(errno.EINVAL, "no es un archivo normal", str(ruta))
