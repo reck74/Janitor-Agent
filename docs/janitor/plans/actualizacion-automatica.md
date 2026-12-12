@@ -199,7 +199,7 @@ app se cierra para actualizar el motor.
 | F9-07 | **Sin empezar (segunda entrega).** Guion de Windows: instalador silencioso, reabrir, resultados | `scripts/desktop-update/windows.ps1` | pruebas en el ejecutor de Windows |
 | F9-08 | **Hecho para Linux (2026-11-27), sin auditar.** Textos nuevos en español; el aviso «AppImage/deb/rpm» ya no existe: para una instalación desconocida dice que esa copia no se actualiza sola y da el enlace a las versiones | `apps/desktop-janitor/brand/`, guiones | prueba «the relay no longer tells anyone to reinstall «AppImage/deb/rpm» by hand»; `test_janitor_overlay_contract.py::test_touchpoint_contract[desktop-update-posix]` |
 | F9-09 | **Hecho en parte para Linux (2026-11-27).** Arch: paso «Updater end to end (N → N+1, throwaway keys)» del trabajo `arch-package` (instala el paquete N real, compila N+1, ejecuta el auxiliar real como root con claves de ensayo). AppImage: pruebas del relevo con ejecutables sustitutos y de la descarga con servidor local. **No cubierto en CI:** la app Electron real cerrándose y reabriendo la N+1, el diálogo de polkit y el camino `systemd-run` del auxiliar (el contenedor no tiene systemd) | flujo de publicación | ensayo local del paso de Arch en un contenedor `archlinux:base-devel` con un AppImage de mentira: `== Arch updater e2e: all checks passed (0.21.5.janitor.4-1 → 0.21.5.janitor.5-1)`. Corrida de CI: ver el PR |
-| F9-10 | **Sin hacer.** Prueba real: equipo del dueño (Arch) y, si hay equipos, Windows y Mac. Necesita la clave del dueño y una versión publicada | — | evidencia anotada; lo no probado se anota como no probado |
+| F9-10 | **Linux: probada por el dueño según su declaración del 2026-12-12 (entrevista); sin evidencia registrada (comando/captura).** Windows y Mac: sin hacer; el dueño tiene ambos equipos; F6-13 (guía paso a paso) es propuesta de Claude (plan general). Prueba real: equipo del dueño (Arch), Windows y Mac. Necesita la clave del dueño y una versión publicada | — | evidencia anotada; lo no probado se anota como no probado |
 | F9-11 | **Hecho para la entrega de Linux (2026-11-27).** Diseño del auxiliar revisado antes de escribirlo por un subagente distinto y por Codex (sección 9.2). Código final revisado por un subagente Opus distinto, que leyó el diff y volvió a correr las pruebas (sección 9.5): sin bloqueantes; 4 hallazgos importantes y 6 menores, corregidos o anotados. Pendiente: nada de Linux; la revisión se repite con Windows y macOS | sección 9.5 | directiva #20 |
 
 | F9-12 | **Hecho (2026-11-27), sin auditar.** `janitor update --commit <sha>`: 40 hexadecimales; el commit debe estar contenido en `origin/<rama>` (se comprueba antes del stash, del cambio de rama y de activar código); nunca vuelve a un commit que HEAD ya superó; `merge --ff-only` y el mismo `reset --hard` de respaldo | `janitor/update_core.py` | `scripts/run_tests.sh tests/janitor/test_janitor_update_commit_pin.py` → 12 pruebas, 0 fallos, con git real |
@@ -223,20 +223,21 @@ actualizar había un backend ya escuchando al que no se conectó, y arrancó otr
 
 ## 7. Decisiones del dueño (tomadas el 2026-11-27: se acepta cada propuesta)
 
-Quedan dos cosas que la aprobación no contesta: si un botón al abrir cumple «totalmente
-automático» o debe arrancar sin preguntar (7.1 queda con el botón y la opción en
-Ajustes), y si el dueño dispone de un Mac y un Windows 11 para los ensayos reales.
+Las dos cosas que la aprobación no contestaba quedaron **cerradas el 2026-12-12,
+entrevista con el dueño**: preguntar al abrir con la opción «sin preguntar» en Ajustes
+cumple lo pedido (7.1), y el dueño tiene ambos equipos; F6-13 (guía paso a paso) es propuesta de Claude (plan general).
 
 1. **¿Preguntar o actualizar sin preguntar?** Propuesta: preguntar al abrir («Actualizar
    ahora» / «Más tarde») y ofrecer en Ajustes «Actualizar siempre sin preguntar». El
-   dueño dijo «totalmente automático»: falta que confirme si un botón al abrir lo
-   cumple o si quiere que arranque sin preguntar.
+   dueño dijo «totalmente automático». **Cerrada el 2026-12-12, entrevista con el dueño:
+   el aviso al abrir más la opción «sin preguntar» en Ajustes lo cumple.**
 2. **Clave de firma.** Propuesta: par Ed25519 creado por el dueño, privada como secreto
    del repositorio en un entorno protegido que solo usa el flujo de publicación. El
    agente no crea ni ve la clave privada. Codex recomienda además una segunda clave
    guardada fuera de GitHub que autorice y revoque la de publicación: protege si se
    filtra la primera, a cambio de que el dueño la custodie. Decidir si se hace desde el
-   principio o después.
+   principio o después. **2026-12-12, entrevista con el dueño: más adelante**, igual que
+   los metadatos con caducidad (sección 8, hallazgo 5); hoy hay una sola clave.
 3. **Windows solo por usuario.** Propuesta: sí; quita la pregunta «para todos» del
    instalador y con ella el permiso de administrador en cada actualización.
 4. **Arch.** Propuesta: auxiliar con permisos dentro del paquete (sección 4.2).
@@ -268,9 +269,9 @@ por Claude en el código, y todos incorporados arriba salvo lo que se indica:
    flujo de publicación: el paso «Move the release channel to the tag» va antes de
    «Attach the files to the release». Ocurre ya hoy. Corregido en el plan (F9-14).
 5. **Alta — faltaban frescura y recuperación de claves.** Incorporado el número de
-   entrega y la repetición de la misma entrega (4.3). **Sin incorporar, a decisión del
-   dueño**: segunda clave fuera de línea (7.2) y metadatos con caducidad para detectar
-   que alguien congela las actualizaciones.
+   entrega y la repetición de la misma entrega (4.3). **Sin incorporar**: segunda clave
+   fuera de línea (7.2) y metadatos con caducidad para detectar que alguien congela las
+   actualizaciones; el dueño decidió el 2026-12-12 (entrevista) dejarlos para más adelante.
 6. **Alta — macOS y Windows necesitan pruebas de admisión del sistema.** Comprobado: el
    intercambio actual hace dos movimientos seguidos y borra la marca de cuarentena.
    Incorporado: conservar la copia anterior hasta confirmar el arranque, no forzar el
@@ -376,13 +377,21 @@ touchpoint`; `python -m janitor.catalog check` → `40/40 catalog entries resolv
 3. Instalar esa versión a mano por última vez en su equipo (`sudo pacman -U`) y
    actualizar el motor una vez (verá el aviso antiguo una última vez).
 4. Con la versión siguiente, hacer la prueba real (F9-10): aviso al abrir, contraseña del
-   sistema, reapertura sola; y probar a cancelar la contraseña.
+   sistema, reapertura sola; y probar a cancelar la contraseña. *(El dueño declaró el
+   2026-12-12 que ya la hizo y funciona; sin evidencia registrada. Ver abajo.)*
 
 **2026-11-30 — Codex por orden del dueño:** la `.4` se publicó firmada en la
 ejecución [46319207326](https://github.com/reck74/Janitor-Agent/actions/runs/46319207326),
 con `stable` en `88d749fc6d39`, y el dueño la instaló a mano. La `.5` se publica
 para la prueba real N→N+1 (`.4` → `.5`) desde el aviso de la propia app en Linux.
 Esa prueba (F9-10) sigue **SIN verificar** hasta que el dueño la haga.
+
+**2026-12-12 — entrevista con el dueño:** el dueño declara que ya hizo la prueba real de
+actualización y que funciona. Queda como **probada por el dueño según su declaración del
+2026-12-12; sin evidencia registrada (comando/captura)**: no consta desde qué versión a
+cuál, ni si incluyó cancelar la contraseña. Se prepara la `0.21.5+janitor.6` (etiqueta
+`v0.21.5-janitor.6`, que solo ordena el dueño), con Proyectos y obreros (ver `CHANGELOG.md`);
+en macOS y Windows la actualización sigue sin probar en equipos reales (F9-07, F9-10).
 
 ### 9.5 Revisión del código por un revisor distinto (directiva #20, 2026-11-27)
 

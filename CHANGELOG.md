@@ -9,6 +9,62 @@ retiró.
 
 ## Sin publicar
 
+## `0.21.5+janitor.6` — pendiente de etiqueta `v0.21.5-janitor.6` (2026-12-12)
+
+### Añadido
+- **Proyectos**, pestaña nueva junto a Sesiones y Bots: eliges una carpeta y
+  cada subcarpeta es un proyecto. Un proyecto se adopta tras ver lo que declara
+  su ficha y qué archivos de instrucciones cargará el agente; si la ficha cambia,
+  queda «por revisar». Cada proyecto tiene un equipo de agentes con su rol, que
+  reciben la ficha en sus sesiones de ese proyecto. Solo queda un «Proyectos» en
+  la app, y «Sesiones» muestra por defecto las de todos los agentes.
+- En el terminal, `janitor proyectos` (carpeta, lista, ver, adoptar, retirar).
+  Al abrir una sesión, el proyecto se anota también en la lista de proyectos del
+  agente.
+- Lista de tareas por proyecto, y botón «Nuevo proyecto»: la skill de crear
+  proyectos los crea dentro de la carpeta de proyectos, con su ficha.
+- Las tareas se pueden asignar a un agente del equipo: trabaja en una copia
+  aparte del repositorio, con topes de tiempo, turnos y tokens del día, y deja
+  una rama para que la revises; tu carpeta no se toca.
+- Skills que trae el repositorio de un proyecto: solo las que apruebas desde la
+  app, como copia revisada y analizada, y solo para el equipo de ese proyecto.
+- «Crear agente para este proyecto»: un especialista nuevo, con memoria vacía,
+  que entra al equipo con su rol.
+- Obreros (tu Claude Code y tu Codex): además de consultar y revisar, ahora
+  **construyen** en copias de trabajo aparte, con libertad para probar y
+  corregir; tu carpeta original no se toca y el resultado es una rama.
+- Pantalla «Obreros» en la app: programas detectados, activación por agente con
+  su aviso, y lista de trabajos. La vista de cada proyecto muestra sus obreros,
+  y cada proyecto puede tener sus preferencias y topes de obreros.
+
+### Corregido
+- Un agente creado con `janitor profile create` nace como agente Janitor
+  (configuración, identidad y skills de Janitor), no como uno de Hermes.
+- Un trabajo de obreros terminado ya no aparece como «bloqueado» porque se le
+  negara un permiso por el camino.
+- Windows: los lanzadores de Claude Code y Codex se ejecutan de forma segura,
+  las copias de trabajo funcionan, y leer el registro de un trabajo mientras se
+  escribe ya no lo hace fallar.
+- Windows, en Proyectos: una ficha guardada con finales de línea de Windows ya no
+  deja el proyecto «por revisar»; el cerrojo del estado ya no pierde una
+  escritura cuando dos se crean a la vez; y el rechazo al arrancar una tarea
+  asignada sale en UTF-8.
+- Cuando una tarea asignada termina sin dejar resultado («perdida»), el aviso
+  ya no atribuye la causa a un reinicio del equipo: dice que no se sabe y dónde
+  mirar el error.
+
+### Sin verificar
+- Nada de esta versión se ha probado en un Windows ni en un Mac reales: allí
+  solo han corrido las pruebas automáticas del CI, con programas simulados.
+- Los obreros con Claude Code y Codex de verdad solo se han probado en Linux.
+- Proyectos se aceptó así: la entrega 1, con un recorrido de otro revisor; las
+  entregas 2 y 3, con las pruebas manuales del dueño, por excepción decidida por
+  él (sin detalle registrado de qué probó ni en qué compilación).
+- Límite aceptado: una skill aprobada de un proyecto puede cargarse fuera de ese
+  proyecto por tres vías del motor (trabajos programados, skills precargadas y
+  la skill automática de un canal), siempre la copia aprobada y solo en agentes
+  del equipo.
+
 ## `0.21.5+janitor.5` — pendiente de etiqueta `v0.21.5-janitor.5` (2026-11-30)
 
 ### Mantenimiento
