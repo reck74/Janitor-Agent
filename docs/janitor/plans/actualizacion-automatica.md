@@ -392,6 +392,8 @@ actualización y que funciona. Queda como **probada por el dueño según su decl
 cuál, ni si incluyó cancelar la contraseña. Se prepara la `0.21.5+janitor.6` (etiqueta
 `v0.21.5-janitor.6`, que solo ordena el dueño), con Proyectos y obreros (ver `CHANGELOG.md`);
 en macOS y Windows la actualización sigue sin probar en equipos reales (F9-07, F9-10).
+**Publicada el 2026-12-12** por orden expresa del dueño (detalle en la sección 0 de
+`janitor-desktop-app.md`); **sin verificar** la actualización real de la `.5` a la `.6`.
 
 ### 9.5 Revisión del código por un revisor distinto (directiva #20, 2026-11-27)
 
