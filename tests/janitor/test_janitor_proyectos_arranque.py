@@ -197,6 +197,18 @@ def test_una_funcion_interna_del_motor_que_falta_es_un_rechazo_que_lo_explica(tm
     assert "actualización del motor" in motivo and "AttributeError" in motivo
 
 
+def test_una_funcion_interna_del_motor_con_otra_firma_es_un_rechazo_que_lo_explica(tmp_path, monkeypatch):
+    """F8-25 (G1): si una actualización del motor cambia la firma de lo que usa el arranque, también
+    es un rechazo con su motivo, no un fallo sin explicar."""
+    from tools import approval
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr(approval, "_yolo_active", lambda parametro_nuevo: False)
+    motivo = arranque.verificar(str(tmp_path), str(tmp_path))
+    assert motivo is not None and "no pudo comprobar el estado del motor" in motivo
+    assert "actualización del motor" in motivo and "TypeError" in motivo
+
+
 def test_las_funciones_del_motor_que_usa_el_arranque_existen_con_esa_firma():
     """Contrato con el motor (como la directiva #14): si upstream cambia una, esta prueba lo dice."""
     import inspect

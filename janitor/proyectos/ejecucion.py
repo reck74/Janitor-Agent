@@ -364,7 +364,10 @@ def _reconciliar_uno(trabajo: Trabajo) -> str | None:
         final = resultado["final"]
         detalle = resultado.get("detalle") if isinstance(resultado.get("detalle"), str) else ""
     else:
-        final, detalle = "perdido", "El trabajo se cortó sin dejar resultado (¿se reinició el equipo?). No se relanza solo."
+        # Solo se sabe que el ejecutor ya no vive y no dejó resultado: pudo cortarse con el equipo, morir
+        # desde fuera o fallar al escribir su estado final (F8-26). Su error, si lo hubo, queda en su registro.
+        final, detalle = "perdido", ("El ejecutor terminó sin dejar resultado y no se sabe por qué; si fue un error, "
+                                     f"está en {reg.REGISTRO_EJECUTOR}, en la carpeta del trabajo. No se relanza solo.")
     _cerrar(trabajo, final, detalle)
     return final
 

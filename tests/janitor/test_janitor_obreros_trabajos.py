@@ -286,6 +286,37 @@ def test_tope_de_tiempo_deja_el_trabajo_caducado(home, tmp_path):
     assert muerto(int(pid_nieto.read_text()))
 
 
+def test_si_no_puede_anotar_el_programa_el_ejecutor_no_lo_deja_vivo(home, monkeypatch):
+    """F8-24/F8-25: sin su identidad en el estado nadie podría cancelar ni cortar al programa."""
+    from janitor.obreros import ejecutor
+
+    id_trabajo = fabricar(home, estado="en_cola")
+    ruta = trabajos.raiz(home) / id_trabajo
+    datos = registro.leer_json(ruta / registro.TRABAJO)
+    registro.escribir_json(ruta / registro.TRABAJO, {
+        **datos, "argv": [sys.executable, "-c", "import time; time.sleep(60)"], "tope_segundos": 120})
+    (ruta / registro.ENTRADA).write_text("", encoding="utf-8")
+    vistos, original = [], ejecutor.identidad
+
+    def anotar(pid):
+        vistos.append(original(pid))
+        return vistos[-1]
+
+    def falla_al_anotar(carpeta, **campos):
+        if "proceso_programa" in campos:
+            raise PermissionError("estado.json ocupado")
+        return registro.actualizar_estado(carpeta, **campos)
+
+    monkeypatch.setattr(ejecutor, "identidad", anotar)
+    monkeypatch.setattr(ejecutor, "actualizar_estado", falla_al_anotar)
+    try:
+        with pytest.raises(PermissionError):
+            ejecutor.ejecutar(ruta)
+        assert len(vistos) == 1 and vistos[0] is not None and not procesos.vive(vistos[0])
+    finally:
+        procesos.matar_arbol(*vistos)
+
+
 # ── Reconciliación tras una caída (sin procesos) ───────────────────────────
 
 

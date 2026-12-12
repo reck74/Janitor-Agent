@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import os
 import threading
+from pathlib import Path
 
 import pytest
 
@@ -90,6 +91,39 @@ def test_una_escritura_que_agota_el_reintento_falla_sin_dejar_el_temporal(carpet
     assert len(intentos) == 3
     assert sorted(p.name for p in carpeta.iterdir()) == [registro.ESTADO]
     assert json.loads(ruta.read_text(encoding="utf-8")) == {"estado": "en_curso"}
+
+
+def _lectura_ocupada(monkeypatch, ruta, veces):
+    """Leer ``ruta`` falla con ``PermissionError`` las ``veces`` primeras; devuelve la lista de intentos."""
+    original, intentos = Path.read_text, []
+
+    def ocupada(self, *args, **kwargs):
+        if self == ruta:
+            intentos.append(self)
+            if len(intentos) <= veces:
+                raise PermissionError("lo están reemplazando")
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(registro, "ESPERAS_LEER", (0.0, 0.0))
+    monkeypatch.setattr(Path, "read_text", ocupada)
+    return intentos
+
+
+def test_una_lectura_ocupada_un_momento_se_repite_y_devuelve_el_contenido(carpeta, monkeypatch):
+    """F8-25: ``leer_json`` repite ante ``PermissionError`` con las esperas de lectura."""
+    ruta = carpeta / registro.ESTADO
+    registro.escribir_json(ruta, {"estado": "en_curso"})
+    intentos = _lectura_ocupada(monkeypatch, ruta, 2)
+    assert registro.leer_json(ruta) == {"estado": "en_curso"}
+    assert len(intentos) == 3
+
+
+def test_una_lectura_que_sigue_ocupada_al_agotar_las_esperas_cuenta_como_sin_leer(carpeta, monkeypatch):
+    ruta = carpeta / registro.ESTADO
+    registro.escribir_json(ruta, {"estado": "en_curso"})
+    intentos = _lectura_ocupada(monkeypatch, ruta, 99)
+    assert registro.leer_json(ruta) is None
+    assert len(intentos) == 3
 
 
 # ── Con un lector de verdad (solo Windows) ────────────────────────────────────
