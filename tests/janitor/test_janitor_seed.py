@@ -209,6 +209,76 @@ def test_existing_home_keeps_its_repo_scan_setting(home, monkeypatch):
     assert _repo_scan_policy(_load(home, monkeypatch))["enabled"] == expected
 
 
+# ── F10-16: owner decisions D2, D6 and D8 on a fresh home ─────────────────
+
+
+def test_fresh_home_has_nothing_of_a_nous_account(home, monkeypatch):
+    """D6: no free tier on first use and no hosted connectors, read through the engine's own gates."""
+    from hermes_cli.anon_auth import guest_allowed
+    from tools.connectors.gateway.config import load_config as connector_config
+
+    seed.ensure_home(home)
+    _load(home, monkeypatch)
+
+    assert guest_allowed() is False
+    assert connector_config().enabled is False
+
+
+def _intree_default_plugins() -> list:
+    from hermes_cli.plugin_catalog import DEFAULT_TIERS, load_catalog
+
+    return [e for e in load_catalog() if e.default and e.tier in DEFAULT_TIERS]
+
+
+def test_fresh_home_gets_no_refused_default_plugin_but_keeps_lazy_downloads(home, monkeypatch):
+    """D6: the default plugins the seed refuses are never installed into a fresh home, while
+    on-demand downloads (the browser the first time the agent browses, plan decision 2.10) stay
+    allowed. Every refused name must still be an upstream default, or the seed line is stale."""
+    from hermes_cli import default_plugins
+    from pm import lazy_installs_allowed
+
+    seed.ensure_home(home)
+    config = _load(home, monkeypatch)
+    monkeypatch.delenv("HERMES_DISABLE_LAZY_INSTALLS", raising=False)
+    refused = set(config["plugins"].get("disabled") or [])
+    defaults = [e for e in _intree_default_plugins() if e.name in refused]
+    assert refused and {e.name for e in defaults} == refused
+
+    def _no_install(*_a, **_k):
+        raise AssertionError("a refused default plugin was installed into a fresh Janitor home")
+
+    monkeypatch.setattr(default_plugins, "_invoke_install", _no_install)
+    result = default_plugins.install_defaults(home, entries=defaults)
+
+    assert result["installed"] == [] and result["owed"] == []
+    assert default_plugins.fetch_policy(home) == "allowed"
+    assert lazy_installs_allowed() is True
+
+
+@pytest.mark.platforms("linux", "macos")
+def test_fresh_home_puts_no_hermes_command_on_the_path(home, tmp_path, monkeypatch):
+    """D2: upstream's PATH exposure stands down before touching any directory."""
+    from hermes_cli._launchers import expose_cli
+
+    seed.ensure_home(home)
+    _load(home, monkeypatch)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+
+    assert expose_cli(tmp_path / "install", create=True) == {"ok": True, "skipped": "config-disabled"}
+    assert not (tmp_path / ".local").exists()
+
+
+def test_seeding_never_creates_a_hermes_home(tmp_path, monkeypatch):
+    """A Janitor home lives in ~/.janitor only: seeding never creates ~/.hermes."""
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".janitor"))
+
+    seed.ensure_home(tmp_path / ".janitor")
+
+    assert not (tmp_path / ".hermes").exists()
+
+
 # ── janitor command on PATH ────────────────────────────────────────────────
 
 

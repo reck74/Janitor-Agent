@@ -76,19 +76,10 @@ skills:
     path: productivity/pdf
     purpose: documentos
     templates: [main]
-  - id: docx
+  # Word, Excel y PowerPoint: upstream fusionó docx, xlsx y powerpoint en una sola skill.
+  - id: microsoft-office
     source: upstream-bundled
-    path: productivity/docx
-    purpose: documentos
-    templates: [main]
-  - id: xlsx
-    source: upstream-bundled
-    path: productivity/xlsx
-    purpose: documentos
-    templates: [main]
-  - id: powerpoint
-    source: upstream-bundled
-    path: productivity/powerpoint
+    path: productivity/microsoft-office
     purpose: documentos
     templates: [main]
   - id: document-to-action-items
@@ -119,7 +110,7 @@ skills:
     purpose: investigacion
     templates: [investigador]
   - id: llm-wiki
-    source: upstream-bundled
+    source: upstream-optional
     path: research/llm-wiki
     purpose: investigacion
     templates: [investigador]
@@ -180,18 +171,13 @@ skills:
 
   # --- Opcionales (el usuario las marca) -------------------------------
   - id: google-workspace
-    source: upstream-bundled
+    source: upstream-optional
     path: productivity/google-workspace
     purpose: opcional
     templates: []
   - id: email-inbox-triage
     source: upstream-bundled
     path: email/email-inbox-triage
-    purpose: opcional
-    templates: []
-  - id: notion
-    source: upstream-bundled
-    path: productivity/notion
     purpose: opcional
     templates: []
   - id: obsidian

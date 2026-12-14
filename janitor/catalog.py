@@ -454,7 +454,10 @@ def _log_result(result: ApplyResult, where: Path) -> None:
 
 
 def dump_config(config: dict, header: str = "") -> str:
-    body = yaml.safe_dump(config, sort_keys=False, allow_unicode=True, default_flow_style=False)
+    # No folding: a long key with spaces folded at the default width 80 reloads as a
+    # ScannerError, and a folded double-quoted value can change (hermes_yaml, #119844).
+    body = yaml.safe_dump(config, sort_keys=False, allow_unicode=True, default_flow_style=False,
+                          width=yaml.ROUNDTRIP_YAML_WIDTH)
     return (header + "\n" if header else "") + body
 
 

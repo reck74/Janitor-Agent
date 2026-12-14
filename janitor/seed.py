@@ -153,7 +153,8 @@ def ensure_home(home: Optional[Path] = None) -> List[str]:
     fresh = _config_is_replaceable(config_path)
     if fresh:
         body = _CONFIG_HEADER + yaml.safe_dump(
-            seed_config(home), sort_keys=False, allow_unicode=True, default_flow_style=False
+            seed_config(home), sort_keys=False, allow_unicode=True, default_flow_style=False,
+            width=yaml.ROUNDTRIP_YAML_WIDTH,
         )
         _atomic_write(config_path, body.encode("utf-8"))
         changes.append(CONFIG_FILE)

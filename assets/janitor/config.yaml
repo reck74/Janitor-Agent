@@ -65,6 +65,28 @@ approvals:
 plugins:
   enabled:
     - janitor
+  # Upstream installs every catalog plugin marked `default: true` into each home
+  # (hermes_cli/default_plugins.py; today the Hermes mobile app connector). A
+  # plugin listed as disabled is never installed, and nothing else changes:
+  # `security.allow_lazy_installs` stays on because the browser is downloaded
+  # the first time the agent browses (plan decision 2.10).
+  disabled:
+    - hermes-mobile-app-connector
+  # Catalog plugins Janitor installs (holographic, Honcho) stay at the commit
+  # Janitor pinned: no unattended update from the live catalog.
+  auto_apply: false
+# Nothing of a Nous account: no free tier on first use (no guest identity, no
+# nous/welcome model) and no hosted connectors through the Nous tool gateway.
+nous:
+  guest: false
+tools:
+  connectors:
+    enabled: false
+# The only command Janitor puts on the PATH is `janitor`: no `hermes*`
+# launchers. Read by `hermes_cli._launchers.expose_cli` (POSIX; on Windows the
+# installer owns the PATH).
+cli:
+  expose_on_path: false
 # The app has one «Proyectos»: Janitor's tab. Upstream's sidebar project
 # grouping is hidden at build time (apps/desktop-janitor/brand/hidden-surfaces.mjs)
 # and its scan of the disk for Git repos stays off (plan proyectos.md, decision 7.3).

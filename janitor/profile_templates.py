@@ -293,7 +293,8 @@ def _clean_source(root: Path, model: dict) -> Iterator[None]:
     _remove_stale_seeds(profiles)
     source = Path(tempfile.mkdtemp(prefix=SEED_PREFIX, dir=profiles))
     try:
-        (source / "config.yaml").write_text(yaml.safe_dump({"model": model}, sort_keys=False), encoding="utf-8")
+        seed = yaml.safe_dump({"model": model}, sort_keys=False, width=yaml.ROUNDTRIP_YAML_WIDTH)
+        (source / "config.yaml").write_text(seed, encoding="utf-8")
         with _serving(source):
             if Path(get_default_hermes_root()).resolve() != root.resolve():
                 raise TemplateError("no se puede crear el agente sin credenciales en esta instalación")
