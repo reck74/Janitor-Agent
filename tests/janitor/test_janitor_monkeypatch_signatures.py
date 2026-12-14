@@ -42,6 +42,7 @@ See AGENTS.md directive #14 (MONKEY-PATCH SIGNATURE INVARIANTS).
 
 import inspect
 import types
+from pathlib import Path
 
 import pytest
 
@@ -260,3 +261,66 @@ class TestGatewayUpdateSpawner:
         assert kwargs.get("creationflags")  # detached: survives the gateway restart
         # The gateway decodes the output file as UTF-8 and the banner is not cp1252.
         assert kwargs["env"]["PYTHONIOENCODING"] == "utf-8"
+
+
+class TestUpdateChildUpstreamCalls:
+    """The update steps (``janitor/update_child.py``) and the parent (``janitor/update_core.py``)
+    call upstream functions by name with these argument shapes. A sync that renames a
+    parameter breaks the update at run time only; binding the call here catches it.
+    When this fails, adapt the call in the fork module to the new signature."""
+
+    CALLS = [
+        ("pm", "sync_venv", (["all"],), {"explicit": True, "project_root": Path("r"),
+                                          "evict_incompatible_plugins": False}),
+        ("pm", "venv_is_current", (), {"project_root": Path("r")}),
+        ("pm.client", "ensure_tools_for_sync", (), {}),
+        ("pm.extras", "first_generation_selection", (Path("r"),), {}),
+        ("pm.environments", "committed_venv", (Path("r"),), {}),
+        ("pm.environments", "project_python", (Path("r"),), {}),
+        ("pm.environments", "activation_environment", (Path("r"),), {}),
+        ("pm.environments", "activate_dependencies", (Path("r"),), {}),
+        ("pm.environments", "site_packages", (Path("v"),), {}),
+        ("hermes_cli.venv_sync", "refuse_foreign_owned_venv", (Path("r"),), {}),
+        ("hermes_cli.venv_sync", "record_failed_sync", (Path("r"),), {}),
+        ("hermes_cli.venv_sync", "collect_superseded_generations", (Path("r"),), {}),
+        ("hermes_cli.venv_sync", "clear_completion", (Path("r"),), {}),
+        ("hermes_cli._launchers", "resolve_store_python", (Path("r"),), {}),
+        ("hermes_cli._launchers", "ensure_install_launchers", (Path("r"), Path("o")), {}),
+        ("hermes_cli.source_build", "build_update_products", (Path("r"),), {"desktop": False}),
+        ("hermes_cli.source_stamp", "write_source_stamp", (Path("r"),), {}),
+        ("hermes_cli.config", "check_config_version", (), {"raise_on_parse_error": True}),
+        ("hermes_cli.config", "migrate_config", (), {"interactive": False, "quiet": True}),
+        ("hermes_cli.config_migrations", "migration_due", (1, 2), {}),
+        ("hermes_cli.update_cmd_config", "_migrate_sibling_profile_configs", (), {"stopped": {}}),
+        ("hermes_cli.update_cmd_maint", "_run_pre_update_backup", (object(),), {}),
+        ("hermes_cli.update_cmd_posix_pause", "arm_pause", (), {"no_gateway_restart": False}),
+        ("hermes_cli.update_cmd_posix_pause", "pause_at_commit_point", (), {}),
+        ("hermes_cli.update_cmd_windows", "_pause_windows_gateways_for_update", (), {}),
+        ("hermes_cli.update_cmd_windows", "_resume_windows_gateways_after_update", ({},), {}),
+        ("hermes_cli.update_cmd_fleet", "_restart_gateway_fleet_after_update", (None, False), {}),
+        ("hermes_cli.update_cmd_fleet_verify", "_collect_fleet_snapshot", (object(), True), {}),
+        ("hermes_cli.update_receipt", "collect_fleet_versions", (), {}),
+        ("hermes_cli.update_receipt", "_gateway_code_root", (1, Path("h")), {}),
+        ("hermes_cli.gateway", "find_gateway_pids", (), {"all_profiles": True}),
+        ("hermes_cli.gateway", "find_profile_gateway_processes", (), {}),
+        ("hermes_cli.update_fleet_scope", "partition_gateway_pids_by_scope", ([1],), {}),
+        ("hermes_cli.dashboard_procs", "_hermes_home_for_pid", (1,), {}),
+        ("gateway.status", "live_gateway_pid_for_home", (Path("h"),), {}),
+        ("hermes_cli.update_lock", "UpdateLock", (), {"install_root": Path("r")}),
+        ("hermes_cli.update_lock", "_acquire_checkout", (Path("r"),), {}),
+        ("hermes_cli.update_custody", "run", (["git"],), {"inherit_lock": True, "cwd": Path("r")}),
+        ("hermes_cli.update_custody", "run_git", (["git"], ["status"]), {"cwd": Path("r")}),
+    ]
+
+    @pytest.mark.parametrize("module,name,args,kwargs", CALLS, ids=[f"{m}.{n}" for m, n, _a, _k in CALLS])
+    def test_upstream_accepts_the_update_call(self, module, name, args, kwargs):
+        import importlib
+
+        target = getattr(importlib.import_module(module), name)
+        inspect.signature(target).bind(*args, **kwargs)
+
+    def test_product_build_error_still_lists_failures(self):
+        from hermes_cli.source_build import ProductBuildError
+
+        failure = ("tui", RuntimeError("x"))
+        assert [name for name, _exc in ProductBuildError([failure]).failures] == ["tui"]

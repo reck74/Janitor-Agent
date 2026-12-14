@@ -179,7 +179,7 @@ def test_desktop_gateway_ensure_through_the_launcher_prints_only_its_json(tmp_pa
     assert seen["env"]["HERMES_BUNDLED_LOCALES"] == str(root / "cache" / "janitor-locales")
 
 
-# ── discovery: janitor.update_core._gateways_in_update_scope ─────────────────
+# ── discovery: janitor.update_child._gateways_in_update_scope ────────────────
 
 _SLEEPER = "import time\ntime.sleep(120)\n"
 
@@ -205,19 +205,18 @@ def _stand_in(tmp_path: Path, argv: list[str], home: Path) -> subprocess.Popen:
 @pytest.mark.platforms("linux")
 @pytest.mark.spawns_gateway_lookalike
 def test_update_scope_sees_the_handed_off_gateway_and_not_the_launcher_form(jc, tmp_path, monkeypatch):
-    import janitor.update_core as juc
+    from janitor import update_child
 
     home = tmp_path / ".janitor"
     home.mkdir()
     monkeypatch.setenv("HERMES_HOME", str(home))
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
-    monkeypatch.setattr(juc, "get_hermes_home", lambda: home)
 
     handed = jc._gateway_handoff_argv([MODULE_ARGV0, "gateway", "run"], sys.executable)
     launcher_form = [sys.executable, "-m", "janitor.cli", "gateway", "run"]
     procs = [_stand_in(tmp_path, handed, home), _stand_in(tmp_path, launcher_form, home)]
     try:
-        rows = dict(juc._gateways_in_update_scope())
+        rows = dict(update_child._gateways_in_update_scope(home))
     finally:
         for proc in procs:
             proc.kill()

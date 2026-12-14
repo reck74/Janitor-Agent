@@ -41,6 +41,9 @@ gateway:
     platform_not_messaging:  "✗ /update solo está disponible en plataformas de mensajería. Ejecuta `janitor update` desde la terminal."
     hermes_cmd_not_found:    "✗ No se pudo localizar el comando de actualización. Janitor está en ejecución, pero no encontró el ejecutable en PATH ni a través del intérprete de Python actual. Ejecuta `janitor update` manualmente en tu terminal."
     starting:                "☤ Iniciando la actualización de Janitor… Transmitiré el progreso aquí."
+    # `janitor update` vuelve atrás antes de instalar la versión nueva, pero un fallo
+    # posterior la deja instalada con un paso pendiente: no siempre sigue la anterior.
+    failed_notice:           "❌ La actualización de Janitor falló. Ejecuta `janitor update` en el equipo: muestra el error completo y termina lo que haya quedado pendiente."
   verbose:
     mode_log:              "⚙️ Progreso de herramientas: **LOG** — silencioso en el chat; las llamadas a herramientas se escriben en ~/.janitor/logs/tool_calls.log."
 
@@ -157,9 +160,6 @@ tui_gateway:
 # the catalog first (agent.i18n.t_default) and keep the English otherwise.
 # tests/janitor/test_janitor_locales_runtime_copy.py guards these keys.
 runtime_copy:
-  gateway:
-    # Read by the update-single-flight touchpoint (gateway/slash_commands.py).
-    update_already_running: "⏳ Ya hay una actualización en marcha. Espera a que termine; no voy a lanzar otra encima."
   telegram_onboarding:
     # expired/claimed stay English on purpose: the app detects a dead pairing
     # by reading "expired"/"claimed" in the 410 body (telegram-qr-setup.tsx).

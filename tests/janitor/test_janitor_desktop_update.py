@@ -12,7 +12,6 @@ installs into (``hermes-agent/venv``, the app's layout).
 from __future__ import annotations
 
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
@@ -208,35 +207,24 @@ def checkout(tmp_path, monkeypatch):
     return clone
 
 
+class _Head:
+    def __init__(self, root: Path) -> None:
+        self.root = root
+
+    def head(self) -> str:
+        return _git(self.root, "rev-parse", "HEAD")
+
+
 def _stub_everything_but_git(monkeypatch, root: Path, home: Path, parked: list):
+    """The real core and lock on a real checkout; only the child processes are simulated."""
+    from tests.janitor.test_janitor_update_core import FakeChildren
+
     home.mkdir(exist_ok=True)
+    monkeypatch.setenv("HERMES_HOME", str(home))
     monkeypatch.setattr(juc, "PROJECT_ROOT", root)
     monkeypatch.setattr(juc, "get_hermes_home", lambda: home)
-    monkeypatch.setattr(juc, "_acquire_update_lock", lambda: (None, None))
-    monkeypatch.setattr(juc, "_run_pre_update_backup", lambda args: None)
-    monkeypatch.setattr(juc, "_install_hangup_protection", lambda gateway_mode=False: {})
-    monkeypatch.setattr(juc, "_finalize_update_output", lambda state: None)
-    monkeypatch.setattr(juc, "_discard_lockfile_churn", lambda git_cmd, cwd: None)
-    monkeypatch.setattr(juc, "_normalize_managed_eol", lambda git_cmd, cwd: None)
-    monkeypatch.setattr(juc, "_stash_local_changes_if_needed", lambda g, c: juc._local_stash(g, c))
-    monkeypatch.setattr(
-        juc, "_restore_stashed_changes", lambda g, c, ref, **kw: juc._local_restore_stash(g, c, ref)
-    )
-    monkeypatch.setattr(juc, "_park_stashed_changes", parked.append)
-    monkeypatch.setattr(juc, "_capture_head_sha", lambda g, c: _git(c, "rev-parse", "HEAD"))
-    monkeypatch.setattr(juc, "_validate_critical_files_syntax", lambda r: (True, None, None))
-    monkeypatch.setattr(juc, "_invalidate_update_cache", lambda: None)
-    monkeypatch.setattr(juc, "_clear_bytecode_cache", lambda r: 0)
-    monkeypatch.setattr(juc, "_reload_helper_modules_after_pull", lambda: None)
-    monkeypatch.setattr(juc, "_install_python_dependencies", lambda r: None)
-    monkeypatch.setattr(juc, "_refresh_active_lazy_features", lambda: None)
-    monkeypatch.setattr(juc, "_install_node_dependencies", lambda r: [])
-    monkeypatch.setattr(juc, "_run_config_check_fresh", lambda: (1, 1))
-    monkeypatch.setattr(juc, "_run_migrate_config_fresh", lambda **kw: {})
-    monkeypatch.setattr(juc, "_print_update_completion", lambda message: None)
-    monkeypatch.setattr(juc, "_build_web_ui", lambda *a, **kw: True)
-    monkeypatch.setattr(juc, "_gateways_in_update_scope", lambda: [])
-    monkeypatch.setattr(juc, "_fleet_runs_stale_code", lambda: False)
+    monkeypatch.setattr(juc, "_run_child", FakeChildren(_Head(root), home))
+    monkeypatch.setattr(juc, "_park_stash", parked.append)
 
 
 def test_keep_stash_updates_and_leaves_local_edits_parked(checkout, tmp_path, monkeypatch):
@@ -263,40 +251,3 @@ def test_without_keep_stash_local_edits_are_restored(checkout, tmp_path, monkeyp
     assert (checkout / "tracked.txt").read_text(encoding="utf-8") == "local edit\n"
     assert parked == []
     assert _git(checkout, "stash", "list") == ""
-
-
-# ---------------------------------------------------------------------------
-# Which venv the dependency install targets
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.parametrize(
-    "dirs, expected",
-    [
-        (("venv",), "venv"),  # desktop app / install.sh: ~/.janitor/hermes-agent/venv
-        (("venv", ".venv"), "venv"),
-    ],
-)
-def test_uv_install_targets_the_checkouts_own_venv(tmp_path, monkeypatch, dirs, expected):
-    for name in dirs:
-        (tmp_path / name).mkdir()
-    seen: dict = {}
-
-    def fake_install(prefix, *, env=None, group="all"):
-        seen["venv"] = env["VIRTUAL_ENV"]
-
-    monkeypatch.setattr(juc, "_resolve_uv_bin", lambda pip_cmd: "/usr/bin/uv")
-    monkeypatch.setattr(juc, "_is_termux_env", lambda *a: False)
-    monkeypatch.setattr(juc, "_is_android_python", lambda: False)
-    monkeypatch.setattr(juc, "_install_python_dependencies_with_optional_fallback", fake_install)
-
-    juc._install_python_dependencies(tmp_path)
-
-    assert seen["venv"] == str(tmp_path / expected)
-
-
-@pytest.mark.parametrize("dirs", [(), (".venv",)])
-def test_out_of_tree_venv_falls_back_to_the_running_interpreter(tmp_path, dirs):
-    for name in dirs:
-        (tmp_path / name).mkdir()
-    assert juc._project_venv(tmp_path) == Path(sys.prefix)
