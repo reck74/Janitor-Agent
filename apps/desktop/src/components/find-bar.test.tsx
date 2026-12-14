@@ -72,7 +72,7 @@ function installBridge() {
 }
 
 function resetStore() {
-  $findInPage.set({ active: false, query: '', matchOrdinal: 0, matchCount: 0 })
+  $findInPage.set({ active: false, query: '', matchOrdinal: 0, matchCount: 0, focusRequest: 0 })
 }
 
 // Zero the bridge refcount so a leaked subscription can't bleed between tests.
@@ -176,6 +176,11 @@ describe('findBarKeyAction', () => {
     expect(findBarKeyAction({ key: 'Enter', nativeEvent: { isComposing: true } }, { inInput: true })).toBeNull()
   })
 
+  it('leaves Escape to an IME composition, which it cancels instead of closing the bar', () => {
+    expect(findBarKeyAction({ isComposing: true, key: 'Escape' })).toBeNull()
+    expect(findBarKeyAction({ key: 'Escape', keyCode: 229 }, { inInput: true })).toBeNull()
+  })
+
   it('ignores a bare g so typing never triggers a step', () => {
     expect(findBarKeyAction({ key: 'g' })).toBeNull()
     expect(findBarKeyAction({ key: 'g' }, { inInput: true })).toBeNull()
@@ -231,7 +236,32 @@ describe('find-in-page store', () => {
     plantSurface()
     openFindBar()
 
-    expect($findInPage.get()).toEqual({ active: true, query: '', matchOrdinal: 0, matchCount: 0 })
+    expect($findInPage.get()).toEqual({ active: true, query: '', matchOrdinal: 0, matchCount: 0, focusRequest: 0 })
+  })
+
+  it('a repeat open keeps the typed query and asks for focus again', () => {
+    const surface = plantSurface()
+    surface.textContent = 'needle haystack'
+    openFindBar()
+    setFindQuery('needle')
+
+    openFindBar()
+
+    expect($findInPage.get().query).toBe('needle')
+    expect($findInPage.get().active).toBe(true)
+    expect($findInPage.get().focusRequest).toBe(1)
+  })
+
+  it('close then reopen starts a fresh focus request', () => {
+    plantSurface()
+    openFindBar()
+    openFindBar()
+    closeFindBar()
+    openFindBar()
+
+    expect($findInPage.get().focusRequest).toBe(0)
+    expect($findInPage.get().query).toBe('')
+    expect($findInPage.get().active).toBe(true)
   })
 
   it('closing clears state and tears down the scoped highlights', () => {
@@ -585,7 +615,7 @@ describe('FindBar', () => {
 
     // Counter appears once a query + results exist.
     expect(screen.queryByText('3/12')).toBeNull()
-    actStore(() => $findInPage.set({ active: true, query: 'two', matchOrdinal: 1, matchCount: 1 }))
+    actStore(() => $findInPage.set({ active: true, query: 'two', matchOrdinal: 1, matchCount: 1, focusRequest: 0 }))
     await waitFor(() => expect(screen.getByText('1/1')).toBeTruthy())
   })
 
@@ -597,6 +627,34 @@ describe('FindBar', () => {
     const input = await screen.findByRole('searchbox', { name: /find in page/i })
     // eslint-disable-next-line no-restricted-globals -- asserting real focus requires the live document
     await waitFor(() => expect(document.activeElement).toBe(input))
+  })
+
+  it('refocuses the input on a repeat open and keeps the typed query', async () => {
+    const surface = plantSurface()
+    surface.textContent = 'needle haystack'
+    openFindBar()
+    renderFindBar()
+
+    const input = (await screen.findByRole('searchbox', { name: /find in page/i })) as HTMLInputElement
+    // eslint-disable-next-line no-restricted-globals -- asserting real focus requires the live document
+    await waitFor(() => expect(document.activeElement).toBe(input))
+
+    fireEvent.change(input, { target: { value: 'needle' } })
+    actStore(() => {
+      void setFindQuery('needle')
+    })
+    input.blur()
+    // eslint-disable-next-line no-restricted-globals -- asserting real focus requires the live document
+    expect(document.activeElement).not.toBe(input)
+
+    actStore(openFindBar)
+
+    // eslint-disable-next-line no-restricted-globals -- asserting real focus requires the live document
+    await waitFor(() => expect(document.activeElement).toBe(input))
+    expect(input.value).toBe('needle')
+    expect($findInPage.get().query).toBe('needle')
+    expect(input.selectionStart).toBe(0)
+    expect(input.selectionEnd).toBe('needle'.length)
   })
 
   it('debounces typing into a single scoped find', async () => {
@@ -688,8 +746,7 @@ describe('FindBar', () => {
   it('Enter dispatches next and Shift+Enter dispatches previous', () => {
     const surface = plantSurface()
     surface.textContent = 'needle needle needle'
-    $findInPage.set({ active: true, query: 'needle', matchOrdinal: 1, matchCount: 3 })
-    // Manually replay the open+query path so the marks exist for stepping.
+    // Open the bar fresh so the scope is captured against the planted surface.
     openFindBar()
     setFindQuery('needle')
 
@@ -831,7 +888,7 @@ describe('FindBar', () => {
     // Bar gone, state reset, and the highlights stripped — stale marks
     // must not survive a session switch.
     await waitFor(() => expect(screen.queryByRole('search')).toBeNull())
-    expect($findInPage.get()).toEqual({ active: false, query: '', matchOrdinal: 0, matchCount: 0 })
+    expect($findInPage.get()).toEqual({ active: false, query: '', matchOrdinal: 0, matchCount: 0, focusRequest: 0 })
     expect(surface.querySelectorAll('mark.find-hit').length).toBe(0)
   })
 
@@ -864,6 +921,7 @@ function KeybindHarness({ deps }: { deps: KeybindRuntimeDeps }) {
 describe('view.findInPage keybind gate', () => {
   function renderKeybinds(pathname: string) {
     const deps: KeybindRuntimeDeps = {
+      requestGateway: vi.fn(),
       toggleCommandCenter: vi.fn(),
       startFreshSession: vi.fn(),
       openNewSessionTab: vi.fn(),

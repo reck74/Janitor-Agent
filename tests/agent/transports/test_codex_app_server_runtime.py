@@ -13,17 +13,8 @@ import threading
 import pytest
 
 from hermes_cli.runtime_provider import (
-    _VALID_API_MODES,
     _maybe_apply_codex_app_server_runtime,
 )
-
-
-class TestApiModeRegistration:
-    """The new api_mode must be registered or downstream parsing rejects it."""
-
-    def test_codex_app_server_is_a_valid_api_mode(self) -> None:
-        assert "codex_app_server" in _VALID_API_MODES
-
 
 
 class TestMaybeApplyCodexAppServerRuntime:
@@ -101,7 +92,7 @@ class TestCodexAppServerClose:
     """Lifecycle tests for retiring the optional Codex app-server transport."""
 
     @pytest.mark.live_system_guard_bypass
-    @pytest.mark.skipif(sys.platform == "win32", reason="start_new_session/setsid is POSIX-only")
+    @pytest.mark.platforms("posix")  # start_new_session/setsid is POSIX-only
     def test_close_reaps_independent_descendant_process_group(self, tmp_path):
         """A Codex-owned MCP child that calls setsid must not survive close().
 

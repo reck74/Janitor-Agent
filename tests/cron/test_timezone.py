@@ -12,7 +12,7 @@ Covers:
 import os
 import sys
 import pytest
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone, UTC
 from unittest.mock import patch
 
 import hermes_time
@@ -197,14 +197,14 @@ class TestGetTimezone:
 # execute_code child env — TZ injection
 # =========================================================================
 
-@pytest.mark.skipif(sys.platform == "win32", reason="UDS not available on Windows")
+@pytest.mark.platforms("posix")  # UDS not available on Windows
 class TestCodeExecutionTZ:
     """Verify TZ env var is passed to sandboxed child process via real execute_code."""
 
     @pytest.fixture(autouse=True)
     def _import_execute_code(self, monkeypatch):
         """Lazy-import execute_code to avoid pulling in firecrawl at collection time."""
-        # Force local backend — other tests in the same xdist worker may leak
+        # Force local backend — other tests in the same process may leak
         # TERMINAL_ENV=modal/docker which causes modal.exception.AuthError.
         monkeypatch.setenv("TERMINAL_ENV", "local")
         try:
@@ -238,7 +238,7 @@ class TestCodeExecutionTZ:
             'print("TZ=" + os.environ.get("TZ", "NOT_SET")); '
             'print("HERMES_TIMEZONE=" + os.environ.get("HERMES_TIMEZONE", "NOT_SET"))'
         )
-        with patch("model_tools.handle_function_call", side_effect=self._mock_handle):
+        with patch("tools.calls.handle_function_call", side_effect=self._mock_handle):
             result = _json.loads(self._execute_code(
                 code=probe,
                 task_id="tz-combined-test",
@@ -300,8 +300,8 @@ class TestCronTimezone:
         # The UTC equivalent must match what we'd get by correctly interpreting
         # the naive dt as system-local time first, then converting
         system_tz = datetime.now().astimezone().tzinfo
-        expected_utc = naive_dt.replace(tzinfo=system_tz).astimezone(timezone.utc)
-        actual_utc = result.astimezone(timezone.utc)
+        expected_utc = naive_dt.replace(tzinfo=system_tz).astimezone(UTC)
+        actual_utc = result.astimezone(UTC)
         assert actual_utc == expected_utc, (
             f"Absolute time shifted: expected {expected_utc}, got {actual_utc}"
         )

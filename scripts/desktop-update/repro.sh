@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bash
 # repro.sh -- reproduce desktop-update paths against a sandboxed HERMES_HOME.
 #
 # Nothing here touches your real ~/.hermes or checkout. Each mode builds (or
@@ -22,9 +22,9 @@
 # nothing, behind/error reuse the last sandbox install when present because
 # a from-scratch install is minutes.
 #
-# npm entry points (apps/desktop/package.json):
-#   npm run update:shim / update:shim:fail / update:repro:fresh /
-#   update:repro:behind [-- N] / update:repro:error
+# pnpm entry points (apps/desktop/package.json):
+#   pnpm run update:shim / update:shim:fail / update:repro:fresh /
+#   update:repro:behind [N] / update:repro:error
 
 set -euo pipefail
 
@@ -159,13 +159,13 @@ case "$MODE" in
     if [ "$(uname)" != "Darwin" ]; then
       bash "$SCRIPT_DIR/posix.sh" --no-ui --desktop-pid 0 --install-root "$L/hermes-agent" \
         --relaunch-target "$UNPACKED/hermes" >/dev/null 2>&1 || true
-      expect_msg "instant-exit relaunch downgrades to manual" "d['ok']==True and d['manual']==True and 'volver a abrirse' in d['message']"  # JANITOR: Spanish result copy
+      expect_msg "instant-exit relaunch downgrades to manual" "d['ok']==True and d['manual']==True and 'Reopen Hermes' in d['message']"
     else
       # mac: a SUPPLIED target that is missing is a REJECTED launch and
       # must downgrade to manual — never a clean "Update complete."
       bash "$SCRIPT_DIR/posix.sh" --no-ui --desktop-pid 0 --install-root "$L/hermes-agent" \
         --relaunch-target "$L/NoSuch.app" >/dev/null 2>&1 || true
-      expect_msg "missing bundle downgrades to manual" "d['ok']==True and d['manual']==True and 'volver a abrirse' in d['message']"  # JANITOR: Spanish result copy
+      expect_msg "missing bundle downgrades to manual" "d['ok']==True and d['manual']==True and 'Reopen Hermes' in d['message']"
     fi
 
     # 2. gated skew: success result carries the skew message (the manual
@@ -174,7 +174,7 @@ case "$MODE" in
     bash "$SCRIPT_DIR/posix.sh" --no-ui --desktop-pid 0 --install-root "$L/hermes-agent" \
       --relaunch-target /opt/Hermes/hermes >/dev/null 2>&1 || true
     if [ "$(uname)" != "Darwin" ]; then
-      expect_msg "skew outcome surfaces in result message" "d['ok']==True and d['manual']==True and 'sigue siendo el viejo' in d['message']"  # JANITOR: Spanish skew copy
+      expect_msg "skew outcome surfaces in result message" "d['ok']==True and d['manual']==True and 'was not changed' in d['message']"
     fi
 
     rm -rf "$L"
