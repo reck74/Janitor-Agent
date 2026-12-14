@@ -1,4 +1,11 @@
-# Sincronización con upstream: salto de Hermes v2026.9.24 a v1.0.2 (Fase 10)
+# Sincronización con upstream: salto de Hermes v2026.9.24 a v1.0.4 (Fase 10)
+
+> **Objetivo cambiado a `v1.0.4` por el dueño el 2026-12-14**, antes de crear la rama.
+> Donde este documento dice `v1.0.2` como destino del salto, léase `v1.0.4`; la versión
+> será `1.0.4-janitor.1`. Las medidas de la sección 2 se tomaron contra `v1.0.2`: el
+> ensayo de merge contra `v1.0.4` da los mismos 24 conflictos y los instaladores no
+> cambiaron, pero el escritorio sí (1.153 archivos): el recuento de parches rotos y la
+> comprobación de imports se repiten contra `v1.0.4` dentro de F10-02.
 
 > **Estado: APROBADA por el dueño el 2026-12-12**, con las decisiones de la sección 3.1
 > (respondidas una por una). Nada implementado. **No se toca el repositorio remoto ni se
@@ -258,6 +265,7 @@ No se reabren sin él (directiva #20). «≠» marca dónde eligió distinto de 
 | D8 | Memoria opcional: Janitor instala **solo `holographic` y Honcho**, fijados a un commit, desde sus flujos guiados; el catálogo sigue oculto | F10-19 |
 | D9 | Versión `1.0.x-janitor.1` con el esquema actual. La etiqueta antigua `v1.0.0` del fork **se retira**; borrarla es una acción sobre algo publicado: la hace el dueño o la ordena expresamente | F10-58 (nueva) |
 | Base | La **`0.21.5-janitor.6`**, que se está publicando, es la base del salto. Después **se pausan las publicaciones** hasta terminar, salvo la `.7` de corte. Las tareas decididas y sin implementar (F1-34, F8-27 a F8-30) se hacen después, sobre la base nueva | regla 5 de la sección 4; F10-02 |
+| Objetivo | **`v1.0.4`** en lugar de `v1.0.2` (decidido el 2026-12-14, con el trabajo aún sin empezar). Rama `upstream-sync-v1.0.4`; versión `1.0.4-janitor.1` | F10-02; F10-55 solo si upstream publica otra antes de terminar |
 | Arranque | Plan aprobado. Se registran las decisiones y **se espera** a que el dueño confirme la `.6` publicada antes de cualquier acción remota o rama | etapa 0 |
 
 ## 4. Estrategia
@@ -442,6 +450,7 @@ sí se puede automatizar es todo lo demás.
 | 2026-12-12 | Claude (orquestador), por orden del dueño («Sí, pásalo a Codex») | Segunda opinión de Codex (modelo solicitado `gpt-6.2-astra`, solo lectura, una consulta; registro en `.bridge/runs/codex-0vy8327c/`). Nueve hallazgos; los que cambian el plan se comprobaron con `git show` sobre el tag y sobre `origin/main` antes de incorporarlos (sección 10). Corregido el recuento de 2.3: 24 conflictos fuera de `.github/` y 29 dentro, no 22 y 31. Tareas nuevas: F10-34, F10-35 y F10-57. Sin comprobar por nadie: lo de la sección 2.7 |
 | 2026-12-12 | Dueño del proyecto, respondiendo una por una a 16 preguntas con opciones | **Plan aprobado y decisiones tomadas** (sección 3.1). Distintas de lo recomendado: las tres plataformas a la vez en lugar de Linux primero; arranque al iniciar sesión encendido por defecto; Webapp visible (apagada, sin URL pública). Además: la `0.21.5-janitor.6` es la base y después se pausan las publicaciones salvo una `.7` de corte. Tareas nuevas: F10-47, F10-48, F10-49, F10-58. Orden de trabajo: registrar y esperar a que confirme la `.6` publicada; nada remoto ni ramas hasta entonces |
 | 2026-12-14 | Claude (orquestador), tras confirmar el dueño «ya está la .6 publicada» | **Arranca la etapa 0.** Comprobado: release `v0.21.5-janitor.6` publicado (no borrador, 9 archivos); la etiqueta y `origin/stable` apuntan a `0d2a6a80b7`; `origin/main` es `2e846a53fd` (la etiqueta más el PR #132, solo documentación). F10-01: `upstream-sync.yml` queda solo con `workflow_dispatch`; issues #115, #124 y #133 cerrados (el #133, de `v1.0.3`, lo abrió la corrida de ese mismo lunes). **Novedad:** upstream publicó `v1.0.3` (2026-12-12) y `v1.0.4` (2026-12-14), a 1.687 y 2.168 commits de `v1.0.2`. El objetivo del plan sigue siendo `v1.0.2` hasta que el dueño decida si se cambia antes de crear la rama del salto |
+| 2026-12-14 | Dueño del proyecto | **Objetivo del salto: `v1.0.4`** («v1.0.4 (Recomendada)»). Evidencia previa: `git merge-tree` de `origin/main` contra `refs/upstream-tags/v1.0.4` → 53 conflictos, 24 fuera de `.github/`, la misma lista que con `v1.0.2`; `git diff --shortstat v1.0.2..v1.0.4`: `scripts/install.sh`, `install.ps1` y `hermes_cli/update_channel.py` sin cambios, `scripts/desktop-update/` 2 archivos, `pm/` 8, `apps/desktop/` 1.153 |
 
 ## 10. Segunda opinión de Codex (2026-12-12)
 
