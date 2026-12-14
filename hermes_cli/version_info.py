@@ -128,6 +128,20 @@ def _calver_release_version(repo_dir: Path) -> tuple[str, int] | None:
     return version, distance
 
 
+def _declared_fork_version(repo_dir: Path) -> str | None:
+    """A fork's ``<hermes>+<fork>.N`` from pyproject; upstream keeps the ``0.0.0`` placeholder there.
+
+    A fork checkout's reachable ``vX.Y.Z`` tags, if any, are the fork's own releases, not
+    Hermes releases, and upstream's tags are usually not fetched at all.
+    """
+    try:
+        project = tomllib.loads((repo_dir / "pyproject.toml").read_text(encoding="utf-8-sig")).get("project", {})
+    except (OSError, tomllib.TOMLDecodeError):
+        return None
+    version = project.get("version")
+    return version if isinstance(version, str) and "+" in version else None
+
+
 # --- Install stamp reader ---------------------------------------------------
 
 def _resolve_stamp_file() -> Path | None:
@@ -243,11 +257,12 @@ def _git_version_info(repo_dir: Path, *, include_untracked: bool = False) -> Ver
         f_head = pool.submit(_run_git, repo_dir, "log", "--no-show-signature", "-1", "--abbrev=7", "--format=%H%n%h%n%ct", "HEAD")
         f_branch = pool.submit(_run_git, repo_dir, "branch", "--show-current")
         f_dirty = pool.submit(_dirty_probe)
-        f_tags = pool.submit(_run_git, repo_dir, "tag", "--merged", "HEAD", "--list", "v[0-9]*")
+        fork_version = _declared_fork_version(repo_dir)
+        f_tags = None if fork_version else pool.submit(_run_git, repo_dir, "tag", "--merged", "HEAD", "--list", "v[0-9]*")
         head_lines = (f_head.result() or "").splitlines()
         branch = f_branch.result()
         dirty = f_dirty.result()
-        tags = f_tags.result()
+        tags = f_tags.result() if f_tags else None
 
     commit = head_lines[0] if len(head_lines) >= 1 and head_lines[0] else None
     short_commit = head_lines[1] if len(head_lines) >= 2 and head_lines[1] else None
@@ -266,7 +281,9 @@ def _git_version_info(repo_dir: Path, *, include_untracked: bool = False) -> Ver
     distance = _parse_nonnegative(
         _run_git(repo_dir, "rev-list", "--count", f"v{base_version}..HEAD")
     ) if releases else None
-    if not releases:
+    if fork_version:
+        base_version, distance = fork_version, 0
+    elif not releases:
         base_version, distance = _calver_release_version(repo_dir) or ("unknown", None)
     if base_version == "unknown" and short_commit:
         display_version = f"git.{short_commit}{'.dirty' if dirty else ''}"
