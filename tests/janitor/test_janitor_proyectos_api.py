@@ -8,7 +8,8 @@ from urllib.parse import quote
 
 import pytest
 
-from hermes_state import SessionDB
+from persistence.conversation.sessions import NewSession
+from persistence_assembly import open_persistence, profile_scope
 from janitor.desktop_plugin import api
 from janitor.proyectos import adopcion, estado, ficha
 
@@ -55,11 +56,8 @@ def _proyecto(proyectos: Path, nombre: str, texto: str | None = None, rama: str 
 
 def _sesion(home: Path, sid: str, cwd: str) -> None:
     home.mkdir(parents=True, exist_ok=True)
-    db = SessionDB(home / "state.db")
-    try:
-        db.create_session(sid, "desktop", cwd=cwd)
-    finally:
-        db.close()
+    with open_persistence(profile_scope(home=home)) as db:
+        db.sessions.create(NewSession(session_id=sid, source="desktop", cwd=cwd))
 
 
 def _guardar(cliente, nombre: str, pedido, huella_edicion=None, **cambios):

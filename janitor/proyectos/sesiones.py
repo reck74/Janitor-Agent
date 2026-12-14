@@ -92,16 +92,22 @@ def _numero(valor) -> float:
     return float(valor) if isinstance(valor, (int, float)) else 0.0
 
 
-def _filas(db, base: str, tope: int | None) -> Iterator[tuple[dict, str]]:
+def _filas(lector, base: str, tope: int | None) -> Iterator[tuple[dict, str]]:
     """Filas de sesiones abiertas en ``base`` o debajo, con su resto de ruta, de más a menos recientes."""
-    from hermes_state_sessions import INTERNAL_LISTING_SOURCES
+    from persistence.conversation.sessions import (
+        INTERNAL_LISTING_SOURCES, SessionOrder, SessionQuery, SessionWindow,
+    )
 
+    consulta = SessionQuery(
+        exclude_sources=(*INTERNAL_LISTING_SOURCES, _PROGRAMADAS), cwd_prefix=base, order=SessionOrder.LAST_ACTIVE,
+    )
     entregadas = desde = 0
     while tope is None or entregadas < tope:
-        pagina = db.list_sessions_rich(
-            cwd_prefix=base, exclude_sources=[*INTERNAL_LISTING_SOURCES, _PROGRAMADAS],
-            limit=_PAGINA, offset=desde, order_by_last_active=True, compact_rows=True,
-        )
+        pagina = [
+            entrada.as_list_row()
+            for entrada in lector.sessions.list_sessions(consulta, SessionWindow(limit=_PAGINA, offset=desde),
+                                                         compact_rows=True)
+        ]
         for fila in pagina:
             resto = _resto(str(fila.get("cwd") or ""), base)
             if resto is not None and (tope is None or entregadas < tope):
@@ -129,7 +135,7 @@ def _sesion(agente: str, fila: dict) -> Sesion:
 
 def _por_agente(formas: Sequence[str], tope: int | None) -> tuple[list[tuple[Sesion, str, str]], tuple[str, ...]]:
     """``(sesión, forma, resto)`` de cada agente, sin repetir, y los agentes ilegibles."""
-    from hermes_state import SessionDB
+    from persistence_assembly import open_persistence_reader
 
     encontradas: list[tuple[Sesion, str, str]] = []
     sin_leer: list[str] = []
@@ -140,15 +146,14 @@ def _por_agente(formas: Sequence[str], tope: int | None) -> tuple[list[tuple[Ses
         vistas: set[str] = set()
         propias: list[tuple[Sesion, str, str]] = []
         try:
-            db = SessionDB(base_datos, read_only=True)
-            try:
+            # Un lector nunca crea, migra ni repara la base, y su ámbito sale de la ruta, no del
+            # perfil que atiende la llamada.
+            with open_persistence_reader(base_datos) as lector:
                 for forma in formas:
-                    for fila, resto in _filas(db, forma, tope):
+                    for fila, resto in _filas(lector, forma, tope):
                         if str(fila["id"]) not in vistas:
                             vistas.add(str(fila["id"]))
                             propias.append((_sesion(agente, fila), forma, resto))
-            finally:
-                db.close()
         except Exception:  # una base dañada o de otra versión no esconde las de los demás agentes
             sin_leer.append(agente)
             continue

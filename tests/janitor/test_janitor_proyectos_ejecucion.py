@@ -1248,9 +1248,9 @@ def test_un_registro_de_obreros_ilegible_no_deja_asignar(raiz, proyecto, monkeyp
 def _sesiones(home: Path, filas: list[tuple]) -> None:
     """``state.db`` con el esquema real del motor y estas sesiones (id, padre, entrada, salida,
     caché leída, caché escrita)."""
-    from hermes_state import SessionDB
+    from persistence_assembly import open_persistence, profile_scope
 
-    SessionDB(home / "state.db").close()
+    open_persistence(profile_scope(home=home), eager=True).close()
     con = sqlite3.connect(home / "state.db")
     with con:
         for id_sesion, padre, entrada, salida, leida, escrita in filas:

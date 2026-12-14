@@ -283,7 +283,7 @@ def validate_new_name(name) -> Optional[str]:
 
 
 def _child_env(root: Path) -> dict:
-    from tools.environments.local import served_profile_child_env
+    from terminal_backends.local import served_profile_child_env
 
     env = served_profile_child_env(target_home=root)
     package_parent = str(Path(__file__).resolve().parents[2])

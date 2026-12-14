@@ -112,10 +112,13 @@ def contenido(raiz: Path | None = None) -> dict:
 
 
 def _escribir(ruta: Path, datos: dict) -> None:
-    from utils import atomic_yaml_write
+    from utils import atomic_write_text
 
     ruta.parent.mkdir(parents=True, exist_ok=True)
-    atomic_yaml_write(ruta, datos, sort_keys=True, create_mode=0o600)
+    # Las claves son rutas de proyecto: con el ancho de fábrica (80) el emisor del motor parte una
+    # clave larga con espacios en dos líneas, y eso ya no es YAML que se pueda volver a leer.
+    texto = yaml.safe_dump(datos, sort_keys=True, width=yaml.ROUNDTRIP_YAML_WIDTH)
+    atomic_write_text(ruta, texto, tmp_prefix=f".{ruta.stem}_", preserve_mode=True, create_mode=0o600)
 
 
 # Lo que Windows espera por su cuenta antes de rendirse; en POSIX se imita.

@@ -46,13 +46,11 @@ def raiz(tmp_path, monkeypatch) -> Path:
     (home / "memories").mkdir(exist_ok=True)
     (home / "memories" / "MEMORY.md").write_text("El usuario guarda claves en post-its.\n", encoding="utf-8")
     (home / "memories" / "USER.md").write_text("Se llama Prueba.\n", encoding="utf-8")
-    from hermes_state import SessionDB
+    from persistence.conversation.sessions import NewSession
+    from persistence_assembly import open_persistence, profile_scope
 
-    db = SessionDB(home / "state.db")
-    try:
-        db.create_session("s-principal", "desktop", cwd=str(tmp_path))
-    finally:
-        db.close()
+    with open_persistence(profile_scope(home=home)) as db:
+        db.sessions.create(NewSession(session_id="s-principal", source="desktop", cwd=str(tmp_path)))
     return home
 
 

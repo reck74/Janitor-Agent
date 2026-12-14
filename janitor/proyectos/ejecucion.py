@@ -809,7 +809,7 @@ def _cerrojo(raiz: Path):
 def _entorno(home_agente: Path, arbol: str) -> dict[str, str]:
     """El entorno del agente: el de un hijo del perfil (nunca una copia del proceso)."""
     import janitor
-    from tools.environments.local import served_profile_child_env
+    from terminal_backends.local import served_profile_child_env
 
     entorno = served_profile_child_env(target_home=str(home_agente))
     for clave in list(entorno):

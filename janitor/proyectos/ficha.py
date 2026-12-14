@@ -17,6 +17,7 @@ Forma del archivo (todas las claves son opcionales; las desconocidas se ignoran)
 from __future__ import annotations
 
 import contextlib
+import inspect
 import os
 import secrets
 import stat
@@ -233,7 +234,9 @@ def escribir(proyecto: Path, crudo: bytes) -> None:
     No escribe a través de enlaces: ``.janitor`` tiene que ser una carpeta del proyecto
     (se crea si falta) y la ficha, un archivo normal o no existir.
     """
-    con_descriptores = os.name != "nt" and {os.open, os.mkdir, os.stat, os.unlink, os.rmdir, os.rename} <= os.supports_dir_fd
+    # ``unwrap``: una función de ``os`` envuelta (con ``functools.wraps``) sigue admitiendo ``dir_fd``.
+    funciones = {inspect.unwrap(f) for f in (os.open, os.mkdir, os.stat, os.unlink, os.rmdir, os.rename)}
+    con_descriptores = os.name != "nt" and funciones <= os.supports_dir_fd
     try:
         (_escribir_con_descriptores if con_descriptores else _escribir_por_ruta)(Path(proyecto), crudo)
     except OSError as exc:

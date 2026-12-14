@@ -372,7 +372,9 @@ def test_un_enlace_dentro_de_un_proyecto_que_lleva_a_otro_es_el_otro(proyectos, 
 def test_una_ficha_con_miles_de_niveles_es_una_ficha_inservible_no_un_fallo(proyectos):
     ruta = _proyecto(proyectos, "foo", "nombre: Foo\n")
     _adoptar("foo")
-    _escribir_ficha(ruta, "x: " + "[" * 20000 + "]" * 20000 + "\n")
+    # Bajo una clave que la ficha usa: el cargador YAML del motor (v1.0.4) ya lee este anidamiento sin
+    # RecursionError, así que bajo una clave desconocida se ignoraría y la ficha quedaría válida.
+    _escribir_ficha(ruta, "roles: " + "[" * 20000 + "]" * 20000 + "\n")
 
     examen = adopcion.examinar("foo")
 
