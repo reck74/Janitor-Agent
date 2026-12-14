@@ -222,6 +222,14 @@ skills:
     purpose: aplicativos
     platforms: [linux, macos]
     templates: []
+  # Memoria local opcional (plugin de catálogo fijado a un commit): sin Docker ni servidor,
+  # por eso vive en core/ y no en services/ (no tiene service.yaml).
+  - id: janitor-holographic
+    source: janitor
+    path: core/janitor-holographic
+    purpose: aplicativos
+    platforms: [linux, macos, windows]
+    templates: []
   - id: janitor-n8n
     source: janitor
     path: services/janitor-n8n

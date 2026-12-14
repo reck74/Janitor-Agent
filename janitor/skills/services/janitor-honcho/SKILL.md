@@ -38,8 +38,8 @@ catalog's browser or any other plugin; the local server is built from the same c
 - "Install / set up / activate Honcho", "I want better long-term memory".
 - "Is Honcho working?", "turn Honcho off", "go back to the normal memory".
 
-Not for: other memory providers (`holographic` has no guided flow yet: do not install
-it from here), deleting Honcho data (give the user the commands in Pitfalls; never run
+Not for: other memory providers (`holographic` has its own skill,
+`janitor-holographic`), deleting Honcho data (give the user the commands in Pitfalls; never run
 them).
 
 ## Prerequisites
