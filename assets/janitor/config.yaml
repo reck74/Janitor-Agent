@@ -66,15 +66,21 @@ plugins:
   enabled:
     - janitor
   # Upstream installs every catalog plugin marked `default: true` into each home
-  # (hermes_cli/default_plugins.py; today the Hermes mobile app connector). A
-  # plugin listed as disabled is never installed, and nothing else changes:
-  # `security.allow_lazy_installs` stays on because the browser is downloaded
-  # the first time the agent browses (plan decision 2.10).
+  # (hermes_cli/default_plugins.py: the Hermes mobile app connector, the Google
+  # provider and the QQ and WeChat adapters). A plugin listed as disabled is
+  # never installed, and nothing else changes: `security.allow_lazy_installs`
+  # stays on because the browser is downloaded the first time the agent browses
+  # (plan decision 2.10). The base downloads no plugin (owner, 2026-12-14).
   disabled:
     - hermes-mobile-app-connector
+    - google
+    - qqbot
+    - weixin
   # Catalog plugins Janitor installs (holographic, Honcho) stay at the commit
-  # Janitor pinned: no unattended update from the live catalog.
+  # Janitor pinned: no unattended update from the live catalog, and no daily
+  # check against it either (owner, 2026-12-14).
   auto_apply: false
+  auto_update_check_hours: 0
 # Nothing of a Nous account: no free tier on first use (no guest identity, no
 # nous/welcome model) and no hosted connectors through the Nous tool gateway.
 nous:

@@ -231,9 +231,10 @@ def _intree_default_plugins() -> list:
 
 
 def test_fresh_home_gets_no_refused_default_plugin_but_keeps_lazy_downloads(home, monkeypatch):
-    """D6: the default plugins the seed refuses are never installed into a fresh home, while
-    on-demand downloads (the browser the first time the agent browses, plan decision 2.10) stay
-    allowed. Every refused name must still be an upstream default, or the seed line is stale."""
+    """The base downloads no plugin (owner, 2026-12-14): every upstream default is refused by the
+    seed and never installed into a fresh home, and nothing checks the live catalog for updates,
+    while on-demand downloads (the browser the first time the agent browses, plan decision 2.10)
+    stay allowed. A default upstream adds later fails here until the owner decides on it."""
     from hermes_cli import default_plugins
     from pm import lazy_installs_allowed
 
@@ -241,8 +242,9 @@ def test_fresh_home_gets_no_refused_default_plugin_but_keeps_lazy_downloads(home
     config = _load(home, monkeypatch)
     monkeypatch.delenv("HERMES_DISABLE_LAZY_INSTALLS", raising=False)
     refused = set(config["plugins"].get("disabled") or [])
-    defaults = [e for e in _intree_default_plugins() if e.name in refused]
+    defaults = _intree_default_plugins()
     assert refused and {e.name for e in defaults} == refused
+    assert config["plugins"]["auto_update_check_hours"] == 0
 
     def _no_install(*_a, **_k):
         raise AssertionError("a refused default plugin was installed into a fresh Janitor home")
