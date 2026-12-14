@@ -1,0 +1,472 @@
+# Sincronización con upstream: salto de Hermes v2026.9.24 a v1.0.2 (Fase 10)
+
+> **Estado: APROBADA por el dueño el 2026-12-12**, con las decisiones de la sección 3.1
+> (respondidas una por una). Nada implementado. **No se toca el repositorio remoto ni se
+> crea la rama del salto hasta que el dueño confirme que la `0.21.5-janitor.6` está
+> publicada.** Propuesta escrita el 2026-12-11. Lo pidió el dueño
+> ese día: saber qué trae upstream que Janitor no tiene y cómo hacer que la adopción del
+> motor sea automática. Este plan cubre el salto único hasta `v1.0.2` (sección 5) y lo que
+> hace falta después para no volver a quedarse atrás (sección 8).
+> Donde la tabla de la sección 3 (lo que se propuso) y la 3.1 (lo que se decidió)
+> difieran, **manda la 3.1**.
+> Escrito por Claude (orquestador) con dos subagentes Opus de solo lectura; las
+> afirmaciones de esos informes que sostienen una tarea se volvieron a comprobar contra el
+> código (sección 2.7 dice cuáles no). **Segunda opinión de Codex recibida el
+> 2026-12-12** (modelo solicitado `gpt-6.2-astra`, solo lectura): coincide con la
+> estrategia y con D1 a D4, con condiciones; sus hallazgos, comprobados contra el código,
+> están incorporados (resumen en la sección 10).
+> El plan general sigue siendo [`janitor-desktop-app.md`](janitor-desktop-app.md).
+
+## 1. Objetivo y criterio de «hecho»
+
+Llevar `main` a Hermes `v1.0.2` conservando todo lo que Janitor es hoy (directivas 1 a 20
+de `AGENTS.md`), y publicar esa base como una versión `v1.0.2-janitor.1`.
+
+Está hecho cuando, en este orden:
+
+1. `scripts/janitor-sync-verify.sh` pasa completo sobre la rama del salto (overlay,
+   `tests/janitor/`, overlay de escritorio, parches de marca al 100 %, TUI).
+2. La suite completa de upstream y su `tests/e2e/` corren sobre la rama (jobs
+   `upstream-sync-verify` y `e2e`, lanzados a mano) y cada fallo está explicado.
+3. Una instalación real desde la app compilada, en un HOME vacío, llega a chatear; el TUI
+   abre; `janitor update --check` responde.
+4. El camino de los usuarios actuales (decisión D3) se probó de punta a punta.
+5. Un revisor distinto del ejecutor leyó el diff de cada tarea y repitió sus pruebas
+   (directiva #20).
+
+Fuera de alcance: funciones nuevas de Janitor, y adoptar funciones nuevas de upstream más
+allá de decidir si se muestran u ocultan (D6).
+
+## 2. Hechos verificados (2026-12-11)
+
+Todo leído con git, sin tocar el árbol de trabajo: `refs/upstream-tags/v1.0.2`
+(commit `1b2bfa83bc`) contra `origin/main` y contra la base declarada
+`f97608f178` (`janitor/overlay.yaml`).
+
+### 2.1 Distancia
+
+- Base actual: Hermes `v2026.9.24` (2026-09-24). Último sync fusionado: PR #84, 2026-11-01.
+- `git rev-list --count main..refs/upstream-tags/v1.0.2` → **44.826 commits**.
+  `git diff --shortstat` base..v1.0.2 → 27.271 archivos, +3.329.049 / −956.309.
+- Faltan 20 releases estables: `v0.21.6`, `v0.21.7`, `v0.22.0`–`v0.22.7`,
+  `v0.23.0`–`v0.23.6`, `v1.0.0`, `v1.0.1`, `v1.0.2`. Upstream publica una cada 3 a 6 días.
+- El fork difiere de upstream en 41 archivos del core (+1.916 / −391), repartidos en
+  19 touchpoints (16 `reapply`, 3 `ours`).
+
+### 2.2 El sync automático ya existe y está parado
+
+- `.github/workflows/upstream-sync.yml` corre cada lunes: elige la release estable más
+  nueva, hace merge, resuelve solo los conflictos de `.github/`, corre la verificación y
+  abre un PR.
+- Corridas del 2026-11-30 y 2026-12-07: conflicto. Issues abiertos #115 (`v0.23.5`) y
+  #124 (`v0.23.6`), con los mismos 21 archivos.
+- Intento manual anterior: PR #90 (`v0.22.5`, 13.030 archivos), en borrador, cerrado sin
+  fusionar el 2026-11-27. Su rama `cursor/upstream-sync-v0.22.5-e6df` sigue en `origin`.
+  Parte de `main` del 2026-11-01; `main` lleva 197 commits desde ahí (todo el replanteo).
+  Sirve de **referencia de diseño**, no de base: sus 15 commits `fix(sync):` resuelven
+  problemas que vuelven a aparecer aquí (lista en la sección 5, columna «Referencia»).
+
+### 2.3 Ensayo del merge de `v1.0.2`
+
+`git merge-tree --write-tree origin/main refs/upstream-tags/v1.0.2`:
+
+- 53 archivos en conflicto: 29 bajo `.github/` (el bot ya los resuelve) y **24 reales**:
+  `.gitignore`, `README.md`, `README.es.md`, `agent/i18n.py`,
+  `gateway/run_notifications.py`, `gateway/run_turn.py`, `hermes_cli/__init__.py`,
+  `hermes_cli/_startup_fast.py`, `hermes_cli/banner.py`, `hermes_cli/cli_render.py`,
+  `hermes_cli/commands.py`, `hermes_cli/commands_platforms.py`,
+  `hermes_cli/mcp_config.py`, `hermes_cli/web_routers/mcp.py`, `pyproject.toml`,
+  `scripts/desktop-update/posix.sh`, `scripts/desktop-update/windows.ps1`,
+  `scripts/install.ps1`, `scripts/install.sh`, `tui_gateway/user_messages.py`,
+  `ui-tui/src/components/branding.tsx`, `ui-tui/vitest.config.ts`, `uv.lock`,
+  `web/package.json`. Todos son touchpoints declarados.
+- Los conflictos de texto son la parte pequeña. Lo que sigue no da conflicto y rompe igual.
+
+### 2.4 Capa Python de Janitor contra `v1.0.2`
+
+Comprobación mecánica de los 314 imports de módulos de upstream que hacen `janitor/` y
+`tests/janitor/` (159 archivos):
+
+| Ya no existe en `v1.0.2` | Lo usa |
+|---|---|
+| `hermes_state_sessions` (módulo) | `janitor/proyectos/sesiones.py` |
+| `plugins.memory.honcho` y sus submódulos `client`, `oauth`, `oauth_flow` | `janitor/cli.py`, `janitor/skills/services/janitor-honcho/scripts/honcho_setup.py` |
+| `hermes_state.SessionDB`, `AsyncSessionDB` (queda un sustituto con aviso de retiro) | `janitor/proyectos/sesiones.py` y 6 pruebas |
+| `hermes_cli.main_tui_launch._tui_need_npm_install`, `_workspace_root`; `hermes_cli.update_cmd_fleet._collect_fleet_snapshot` | `janitor/update_core.py` |
+| `tools.environments.local.served_profile_child_env` | `janitor/desktop_plugin/perfiles.py`, `janitor/proyectos/ejecucion.py` |
+| `tools.approval_context._normalize_approval_mode` | `janitor/proyectos/seguridad.py` |
+| `agent.i18n.t_default`, `gateway.slash_commands._update_already_running`, `hermes_cli.commands.localized_description`, `hermes_cli.mcp_config._slice_mcp_log_for_server`, `tui_gateway.server.resolve_skin` | pruebas de `tests/janitor/` (contrato de touchpoints, skin, MCP) |
+
+Además:
+
+- **Monkey-patches (directiva #14):** `hermes_cli.tips.TIPS` y
+  `hermes_cli.banner._UPDATE_BRANCH` ya no existen. Siguen `cmd_update(args)`
+  (`hermes_cli/main.py`), `get_random_tip`, `format_banner_version_label` y
+  `_spawn_detached_update(hermes_cmd, output_path, exit_code_path)`.
+- **YAML:** upstream reemplazó PyYAML por `hermes_yaml.py`; 16 módulos de `janitor/`
+  hacen `import yaml`.
+- **Empaquetado:** `pyproject.toml` declara `version = "0.0.0"`; `.python-version` es
+  3.14; aparece `pm/` (gestor de dependencias y entornos de upstream).
+- **Catálogo de skills:** de las 25 skills de upstream que ofrece `janitor/catalog.yaml`,
+  4 ya no existen: `docx`, `xlsx`, `powerpoint` (fusionadas en `microsoft-office`) y
+  `notion`.
+- **Touchpoints:** `ui-tui/src/__tests__/brandingSkinTagline.test.ts` ya no existe;
+  `CHANGELOG.md` y `MERGE_GUIDE.md` tampoco existen en upstream (son del fork, sin
+  consecuencia). Upstream reescribió casi por completo `scripts/install.sh`
+  (+1.275 / −3.853), `scripts/install.ps1` (+1.507 / −4.871), `gateway/run_turn.py`
+  (+361 / −2.581) y `hermes_cli/banner.py` (+88 / −349).
+
+### 2.5 Motor: instalación, actualización y arranque en `v1.0.2`
+
+- **Instalador.** `scripts/install.sh` ya no crea un venv: prepara un Python de arranque e
+  instala con `python -m pm.cli install`. Acepta `HERMES_REPO_URL` (`install.sh:23`),
+  `--branch`, `--commit`, `--channel`, `--skip-browser` y `--skip-computer-use`. Las
+  funciones que el touchpoint del fork edita hoy ya no existen: **no se puede re-aplicar,
+  hay que reescribirlo** como una capa fina sobre esas opciones.
+- **Lo que `pm` instala por defecto:** Chromium y `cua-driver`, salvo que se le pase
+  `--without`. Publica `hermes`, `hermes-acp` y `hermes-agent` en `~/.local/bin`, salvo
+  `cli.expose_on_path: false` (`hermes_cli/_launchers.py:1057`). Dos límites de esa
+  clave: el instalador instala dependencias **antes** de la etapa de configuración, así
+  que en una instalación nueva la semilla aún no la ha escrito; y en Windows el
+  publicador sale por otra rama antes de leerla (`_launchers.py:1043`).
+- **Checkout existente.** `install.sh` reconoce un `hermes-agent` que ya es un checkout:
+  puede cambiarle `origin`, guarda en una ref de respaldo los commits que no estén en la
+  rama y hace `reset --hard` (`install.sh:783-933`). Un directorio ocupado que no sea un
+  checkout lo rechaza (`:940`). La app, ante un checkout existente, **sigue la rama y no
+  el commit empaquetado** (`apps/desktop/electron/bootstrap-runner.ts:139-145`).
+- **Canal.** Upstream llama «stable» a la última release `vX.Y.Z` exacta
+  (`hermes_cli/update_channel.py:87`). Las etiquetas del fork (`v…-janitor.N`) no encajan
+  en ese patrón y la rama `stable` del fork usa el mismo nombre para otra cosa. Para el
+  actualizador de upstream, un fork sin canal registrado sigue `main` (`:394`).
+- **Actualizador.** Parte de los ayudantes que `janitor/update_core.py` importa de
+  `hermes_cli.main` desaparecieron y otros lanzan `RetiredUpdaterHook`
+  (`hermes_cli/_old_updater.py:247`): la instalación de dependencias por pip/uv que hace
+  hoy el núcleo de Janitor no puede funcionar sobre `v1.0.2`. `hermes_cli/update_lock.py`
+  sigue.
+- **Backend.** La app ya no arranca `serve`: lanza `gateway ensure --json`
+  (`apps/desktop/electron/main.ts:11161`). `serve` sigue pero imprime aviso de retiro
+  (`hermes_cli/web_server.py:1385`). Hay un solo gateway por máquina para todos los
+  perfiles, y lo arranca upstream con `python -m hermes_cli.main … gateway run` y
+  `HERMES_HOME` fijado al home del perfil (`hermes_cli/gateway_runtime_start.py:163-176`),
+  **sin pasar por `janitor/cli.py`**: lo que hoy hace el lanzador con monkey-patches no llega a
+  ese proceso; solo llega lo que haga `register()` del plugin.
+- **Persistencia.** Capa nueva `persistence/`; el lector de solo lectura es
+  `persistence_assembly.open_persistence_reader` (`:259`), que **nunca crea, migra ni
+  repara** el almacén: la migración de un `state.db` antiguo solo ocurre cuando el motor
+  nuevo lo abre para escribir.
+- **Semilla.** `janitor/seed.py` no toca un `config.yaml` que el usuario ya tiene: una
+  clave nueva en la semilla no llega a los homes existentes.
+- **Memoria.** `plugins/memory/` ya no trae proveedores. `honcho` y `holographic` son
+  entradas del catálogo (`plugin-catalog/honcho.yaml`, `holographic.yaml`) que se
+  instalan clonando de GitHub.
+- **Nous.** `nous.guest` vale `True` por defecto (`hermes_cli/config_defaults.py:2634`);
+  la semilla de Janitor no lo apaga.
+- **Lo que sigue igual:** `.no-bundled-skills`, `skills.external_dirs`,
+  `skills.trusted_project_dirs`, `desktop.repo_scan_enabled`, `plugins.enabled`, los
+  skins YAML, y todos los ganchos que usa el plugin Janitor (`pre_gateway_dispatch`,
+  `pre_llm_call`, `pre_tool_call`, secciones de prompt, comandos CLI, `register_skill`).
+  `skills.project_discovery` cambió de significado: ahora solo carga raíces que estén en
+  `trusted_project_dirs` (`config_defaults.py:1403`).
+
+### 2.6 Escritorio en `v1.0.2`
+
+- `apps/desktop` pasó de 3.076 a 6.615 archivos. Electron 44.10.2.
+- **Parches de marca:** `node apps/desktop-janitor/scripts/build.mjs --check` contra el
+  escritorio de `v1.0.2` → **173 de 286 resuelven; 113 fallan**, 50 en `electron/main.ts`.
+  Reparto aproximado del informe: unos 20 por archivo eliminado o movido, unos 55 por
+  código reestructurado (rediseño del parche) y unos 38 de re-anclado mecánico.
+- **Arranque:** el home y el backend salieron de `main.ts` hacia `data-paths.mjs` y
+  `source-backend.ts`. La URL del instalador sigue escrita a mano
+  (`electron/bootstrap-runner.ts:232`), así que la instalación por script sigue viva.
+  Existe además una variante sellada que trae Python y Node preparados por `pm`.
+- **Empaquetado:** toda la configuración vive en `electron-builder.config.cjs`; ya no hay
+  campo `build` en `package.json`, que es lo que lee hoy `build.mjs`. Targets de upstream:
+  Windows solo `msix` (`:281`), macOS `dmg`+`zip` (`:225`), Linux `AppImage` (`:334`).
+- **Actualización de la app:** upstream elige el mecanismo por el sello de compilación
+  (`electron/install-stamp.ts:85`): `electron-updater`, `app-installer`,
+  `microsoft-store`, `external` o relevo a los guiones de `scripts/desktop-update/`, que
+  crecieron mucho.
+- **Idioma:** el catálogo español se partió en `es.ts` más 34 archivos `es_*.ts`. Hay un
+  mecanismo nuevo: un plugin puede registrar un `<idioma>.desktop.yaml`
+  (`hermes_cli/plugins_context.py:798`, `agent/i18n_layers.py`) que el backend sirve
+  encima del catálogo empaquetado.
+- **Plugin de escritorio de Janitor:** las áreas y funciones del SDK que usa siguen
+  existiendo, y también `<home>/desktop-plugins/<id>/plugin.js` y las rutas
+  `/api/plugins/<nombre>/`. Con la navegación nueva, sus pantallas aparecen como destinos
+  de la barra lateral. Existe un área nueva (`SIDEBAR_NAV_PREFS_AREA`) con la que un plugin
+  oculta o reordena filas del menú.
+- **Superficies nuevas** que no existían en la base: Hermes Cloud y «Machines», inicio de
+  sesión con Nous, modelo gratuito `nous/welcome`, chat de configuración guiada en el
+  primer arranque, conectores alojados, Webapp, Bot Screen, página «Agents» propia de
+  upstream, y un plugin que se instala por defecto con red
+  (`hermes_cli/default_plugins.py`).
+
+### 2.7 Sin verificar
+
+- Por qué se cerró el PR #90 y por qué las cuatro corridas del sync de noviembre salieron
+  en verde sin abrir PR.
+- Si `pm` publica el comando `janitor` y registra el entry point del plugin al instalar
+  el checkout.
+- Si `gateway ensure` puede lanzarse a través de `janitor.cli` y qué hace el lanzador
+  `.hermes/bin/hermes` con `HERMES_HOME` cuando la app no lo pasa.
+- Si un MSIX se puede instalar sin certificado de firma (el fork no tiene ninguno).
+- Que la reinstalación sobre un `~/.janitor/hermes-agent` existente funcione de verdad:
+  el código dice que el instalador lo acepta (2.5), pero no se ha ejecutado, ni se ha
+  visto migrar un `state.db` real.
+- Qué hace hoy un cliente `0.21.5-janitor.N` cuando `janitor update` descarga un árbol
+  que solo se instala con `pm` (riesgo de la tarea F10-35).
+- Si el plugin `honcho` del catálogo instala en `v1.0.2`: en `v0.22.5` no instalaba
+  (upstream #146435), y fue el bloqueante del PR #90.
+- Si la pestaña Proyectos se ve acoplada en la navegación nueva.
+- El reparto fino de los 113 parches rotos por grupo (cifras del informe, aproximadas).
+- Nada de esto se ejecutó: es lectura de código.
+
+## 3. Decisiones del dueño
+
+Cada una lleva la recomendación del orquestador. **D1 a D4 bloquean** el arranque de las
+etapas 1 a 3.
+
+| # | Decisión | Opciones | Recomendación |
+|---|---|---|---|
+| **D1** | Cómo instala la app el motor | (a) Como hoy: la app descarga `install.sh` del fork y el motor queda en `~/.janitor/hermes-agent`. (b) Paquete sellado: la app trae el motor dentro | **(a).** Conserva el contrato de instalación, `janitor update` y el actualizador de la Fase 9. (b) obliga a construir el paquete con `pm` y a rehacer la actualización. Condición: repositorio, guion y motor fijados al mismo commit también al reparar (F10-30) |
+| **D2** | Aceptar `pm` como gestor de Python y dependencias | No hay alternativa real: el instalador de `v1.0.2` solo instala con `pm`. Lo que se decide es con qué valores | **Aceptarlo con:** Python 3.14 gestionado dentro de `~/.janitor`; sin Chromium ni `cua-driver` (decisión 2.10 vigente); sin comandos `hermes*` en `~/.local/bin`. Cambia el contrato de instalación de `AGENTS.md` (ya no hay `hermes-agent/venv`) |
+| **D3** | Qué pasa con las instalaciones actuales (máximo 10 personas, `0.21.5-janitor.N`) | (a) Actualización en sitio: exige publicar antes una versión puente de la `0.21.5` que sepa entregar el relevo. (b) Reinstalar desde la app nueva sobre el mismo `~/.janitor`, conservando configuración, memoria y sesiones, con copia previa. (c) Nuevo punto cero: desinstalar y empezar | **(b),** si la tarea F10-33 demuestra que el instalador nuevo respeta el home y que los datos se pueden restaurar. El código que descarga una versión es el de la versión anterior (directiva #13), y ese código no sabe instalar sobre `pm`. **Consecuencia:** como todos los clientes siguen la rama `stable`, hace falta impedir que un cliente viejo cruce solo (F10-35); lo más simple es una última versión `0.21.5-janitor.N` «de corte» que avise y no descargue |
+| **D4** | Plataformas del primer release tras el salto | Upstream dejó Windows solo en MSIX (Windows 11 22H2), macOS solo Apple Silicon (macOS 13+). El fork publica AppImage, NSIS x64, dmg arm64 y x64, y paquete de Arch | **Linux primero** (AppImage y paquete de Arch) como aceptación del salto. Windows y macOS arm64 en una segunda entrega, tras comprobar si se puede mantener NSIS. Retirar macOS x64 (Codex aplazaría la retirada hasta saber si alguien lo usa). Condición: el workflow de release exige hoy Windows y macOS arm64 para publicar; hay que cambiarlo antes de etiquetar (F10-57) |
+| D5 | Proceso en segundo plano | Con `gateway ensure` queda un gateway por máquina vivo mientras se use Janitor. Upstream además ofrece arrancarlo al iniciar sesión | Aceptar el gateway único; **arranque al iniciar sesión apagado** por defecto, con el interruptor visible en Ajustes |
+| D6 | Qué superficies nuevas de upstream se muestran | Lista de 2.6 | **Ocultar** todo lo que pide cuenta de Nous o lleva a páginas con marca Hermes: Cloud, Machines, inicio de sesión, modelo gratuito, tarjeta de crear cuenta, conectores alojados, Bot Screen, chat de configuración guiada (corre sobre el modelo gratuito) y el plugin por defecto. **Mostrar** lo local: modelos locales, rutinas y bandeja, `/rewind`, `/mcp`. **Webapp:** apagada, como viene |
+| D7 | Página «Agents» de upstream frente a la pantalla «Agentes» de Janitor | (a) Conservar la de Janitor y ocultar la de upstream. (b) Adoptar la de upstream y mover ahí las plantillas | **(a)** en el salto; (b) se evalúa después (F10-62) |
+| D8 | Memoria opcional | `holographic` y Honcho pasan a instalarse del catálogo de plugins, que la app oculta (decisión 2.10) | Permitir que Janitor instale **solo esos dos**, fijados a un commit, desde sus propios flujos guiados; el catálogo sigue oculto |
+| D9 | Número de versión | Tras el salto la versión mostrada sería `1.0.2-janitor.1`. En `origin` existe una etiqueta antigua del fork llamada `v1.0.0` | Seguir el esquema actual (`v<upstream>-janitor.N`, rama `stable`). Decidir si la etiqueta antigua `v1.0.0` se deja o se retira |
+
+### 3.1 Decisiones tomadas por el dueño (2026-12-12)
+
+No se reabren sin él (directiva #20). «≠» marca dónde eligió distinto de la recomendación.
+
+| # | Decidido | Efecto en el tablero |
+|---|---|---|
+| D1 | Instalación **como hoy**: la app descarga el instalador del fork; motor en `~/.janitor/hermes-agent` | F10-30, F10-41 |
+| D2 | `pm` aceptado **con valores Janitor**: Python 3.14 dentro de `~/.janitor`, sin Chromium ni `cua-driver` en la base, sin comandos `hermes*` en el PATH | F10-16, F10-30, F10-31; contrato de instalación en F10-51 |
+| D3 | Instalaciones actuales: **reinstalar sobre el mismo home** conservando datos, condicionado a F10-33 | F10-33, F10-34 |
+| D3b | Freno para clientes viejos: **versión de corte `0.21.5-janitor.7`**, única excepción a la pausa de publicaciones; solo añade el freno | F10-35 |
+| D4 ≠ | **Linux, Windows y macOS Apple Silicon a la vez** en la primera versión. macOS Intel se retira | F10-31 y F10-57 dejan de ser «segunda entrega»; F10-56 exige las tres |
+| D4b | Windows **mantiene NSIS** (`.exe` sin firmar), forzándolo sobre la configuración de upstream. Si no resulta viable, se vuelve al dueño | F10-47 (nueva, se hace pronto), F10-40 |
+| D5 ≠ | Gateway único **con arranque al iniciar sesión por defecto**, con interruptor para apagarlo. El servicio de sistema lleva prefijo `janitor-` (directiva #5) | F10-16, F10-49 (nueva) |
+| D6 | **Ocultar** todo lo que pide cuenta de Nous o muestra marca Hermes: Cloud, Machines, inicio de sesión, modelo gratuito, crear cuenta, conectores alojados, Bot Screen, chat de configuración guiada; apagar el plugin por defecto | F10-44, F10-16 |
+| D6b ≠ | **Visibles:** modelos locales, rutinas y bandeja, `/mcp` y retroceder chat, **y la Webapp** | F10-44, F10-48 (nueva) |
+| D6c | Webapp **visible pero apagada** por defecto; solo el propio equipo y la red local. El acceso por URL pública queda oculto hasta revisarlo aparte | F10-48 |
+| D7 | Queda la pantalla **«Agentes» de Janitor**; la página de upstream se oculta. Unificarlas se evalúa después | F10-44, F10-45 |
+| D8 | Memoria opcional: Janitor instala **solo `holographic` y Honcho**, fijados a un commit, desde sus flujos guiados; el catálogo sigue oculto | F10-19 |
+| D9 | Versión `1.0.x-janitor.1` con el esquema actual. La etiqueta antigua `v1.0.0` del fork **se retira**; borrarla es una acción sobre algo publicado: la hace el dueño o la ordena expresamente | F10-58 (nueva) |
+| Base | La **`0.21.5-janitor.6`**, que se está publicando, es la base del salto. Después **se pausan las publicaciones** hasta terminar, salvo la `.7` de corte. Las tareas decididas y sin implementar (F1-34, F8-27 a F8-30) se hacen después, sobre la base nueva | regla 5 de la sección 4; F10-02 |
+| Arranque | Plan aprobado. Se registran las decisiones y **se espera** a que el dueño confirme la `.6` publicada antes de cualquier acción remota o rama | etapa 0 |
+
+## 4. Estrategia
+
+1. **Un solo salto a `v1.0.2`.** Parar en versiones intermedias obligaría a dejar verdes
+   todos los gates en cada parada, y los parches del escritorio se re-anclarían varias
+   veces contra código que upstream volvió a mover.
+2. **Rama `upstream-sync-v1.0.2`** desde `main`. El nombre hace que al fusionarla corran
+   `upstream-sync-verify` y `e2e` (directiva #11).
+3. **El merge es mecánico; el trabajo va después.** En el merge, cada touchpoint `reapply`
+   toma la versión de upstream sin más, y cada `ours` conserva la del fork. La rama queda
+   rota a propósito. Cada touchpoint se re-aplica luego en su tarea, y antes de
+   re-aplicar se pregunta si upstream ya cubre el caso: un touchpoint que se puede retirar
+   se retira. La regla vale también para los archivos de touchpoint que git fusionó sin
+   conflicto, y cada entrada de `janitor/overlay.yaml` tiene una tarea dueña (tabla al
+   final de la sección 5).
+4. **Congelar el objetivo.** `v1.0.2` no se mueve durante el trabajo. Si al terminar
+   upstream publicó otra `1.0.x`, se trae en un sync pequeño aparte (F10-55), antes de
+   etiquetar.
+5. **`main` quieto mientras dure (decisión del dueño, 2026-12-12).** La base es la
+   `0.21.5-janitor.6`. Después de ella no se publica nada hasta terminar el salto, salvo
+   la `.7` de corte (F10-35). A `main` solo entran esa versión y arreglos imprescindibles,
+   que la rama del salto recoge con un merge. Las funciones pendientes se implementan
+   después, sobre la base nueva.
+6. **Archivos de un solo escritor.** `janitor/overlay.yaml` y
+   `tests/janitor/test_janitor_overlay_contract.py` los toca casi cada tarea. Solo los
+   escribe el orquestador: cada tarea entrega su fragmento en el informe.
+7. **Seguridad del equipo de desarrollo.** Ninguna orden `janitor`, `hermes` o
+   `python -m janitor…` (ni `--help`) sin `HOME=… HERMES_HOME=…` bajo
+   `/var/tmp/janitor-e2e/` en la misma línea. Sin cargas concurrentes de pruebas.
+
+## 5. Tablero de tareas
+
+Estados y niveles de auditoría: los del tablero general
+([`janitor-desktop-app.md`](janitor-desktop-app.md), sección 5). Todas `pendiente`.
+Tamaño: P (una sesión corta), M (una sesión larga), G (varias).
+
+### Etapa 0 — Preparación (no depende de D1–D4)
+
+| ID | Tarea | Alcance | Verificación | Tam. |
+|---|---|---|---|---|
+| F10-00 | ~~Aprobar este plan y resolver las decisiones. Segunda opinión de Codex~~ **Hecho (2026-12-12)** | este archivo | sección 3.1, sección 10 y bitácora | P |
+| F10-01 | **Hecho (2026-12-14), sin auditar:** cron del sync semanal pausado (queda el disparo manual) y cerrados los issues #115, #124 y #133 enlazando este plan | `.github/workflows/upstream-sync.yml` | el workflow solo tiene `workflow_dispatch` | P |
+| F10-02 | Cuando el dueño confirme que la `0.21.5-janitor.6` está publicada (PR #131 fusionado y etiqueta), crear la rama desde ese commit. Merge de `refs/upstream-tags/v1.0.2` según la regla 3 de la sección 4, poda de workflows, `upstream.base` | todo el árbol de upstream; `janitor/overlay.yaml` (solo `base`) | sin marcadores de conflicto; `git diff refs/upstream-tags/v1.0.2 HEAD` solo muestra `fork_paths`, los touchpoints `ours` y los workflows podados | M |
+| F10-03 | Entorno de pruebas sobre `pm` y Python 3.14: CI y guion de verificación. Referencia: `3513f025ef`, `45329ea4b0`, `5edc7414e9` | `.github/workflows/{tests,janitor-ci}.yml`, `scripts/janitor-sync-verify.sh` | `scripts/run_tests.sh tests/janitor/` arranca y recoge las pruebas (aún con fallos) | M |
+
+### Etapa 1 — Motor (capa Python)
+
+F10-10 va primero porque toca muchos archivos; después, las demás tienen alcances
+disjuntos y pueden ir en paralelo.
+
+| ID | Tarea | Alcance | Depende | Verificación | Tam. |
+|---|---|---|---|---|---|
+| F10-10 | Leer YAML con `hermes_yaml` en la capa Janitor. Referencia: `606b8d86ae` | los 16 módulos de `janitor/` con `import yaml` | F10-02 | ningún `import yaml` en `janitor/`; las pruebas de esos módulos | P |
+| F10-11 | Versión y empaquetado: de dónde sale `1.0.2+janitor.1` con `version = "0.0.0"`; entry points `janitor` y plugin. Referencia: `22e2d96776` | `pyproject.toml`, `uv.lock`, `hermes_cli/__init__.py`, `janitor/version.py` | F10-02 | pruebas `version` y `packaging`; el plugin `janitor` se descubre por los metadatos de una instalación hecha con `pm`, no solo por estar declarado | M |
+| F10-12 | Lanzador y monkey-patches: importar `hermes_bootstrap` primero; parchear solo `get_random_tip`; el lado Janitor del canal sin `_UPDATE_BRANCH` (la sonda nueva sigue la rama del checkout: comprobar si el touchpoint `update-channel` se retira; el cambio en `hermes_cli/banner.py` lo escribe F10-14); quitar el import de Honcho; siembra, migración de layout y entorno hechos **antes** de entregar `gateway ensure`. Referencia: `3274ec8820` | `janitor/cli.py`, `janitor/release_channel.py`, `janitor/tips_es.py` | F10-10 | `tests/janitor/test_janitor_monkeypatch_signatures.py`; `--check-tag v1.0.2-janitor.1`; `gateway ensure --json` a través del lanzador deja la salida legible por la app | M |
+| F10-13 | **Flujo de actualización.** Rediseñar `run_janitor_update`: lo posterior al pull corre en un intérprete nuevo del código descargado y sincroniza con `pm`; sin relevo al actualizador de upstream ni comandos `hermes*` publicados; se conservan `--commit`, los códigos de salida y la rama `stable`; el bloqueo se mantiene hasta comprobar la generación instalada. Incluye el touchpoint `update-single-flight`. Se retiran pip/uv, la búsqueda de `venv/bin/python` y los ayudantes privados del TUI. Referencia: `6bb90602c5`, `b0b386d8b7`, `janitor/update_child.py` del PR #90 | `janitor/update_core.py`, `janitor/update_bootstrap.py`, `janitor/update_child.py` (nuevo), `janitor/plugin/gateway_update.py`, `gateway/slash_commands.py` | F10-12, D1, D2 | `tests/janitor/test_janitor_update_*.py`; en un HOME aislado: actualización real entre dos commits de la rama, fallo de `pm` y reintento, y un segundo actualizador a la vez | G |
+| F10-14 | Re-aplicar los touchpoints de texto y marca del motor: `banner` (4 archivos), `update-channel` (la parte de `hermes_cli/banner.py`), `runtime-copy` (7), `backend-user-copy`, `mcp-dashboard-endpoints`. En cada uno, primero comprobar si upstream ya lo cubre | los archivos de esos cinco touchpoints; no toca `gateway/slash_commands.py` | F10-02 | las pruebas `verify: test:<id>` de cada uno; aserciones de banner según la directiva #12 | G |
+| F10-15 | Persistencia y proyectos: sesiones con `open_persistence_reader` y `persistence.conversation.sessions`; reemplazos de `served_profile_child_env` y `_normalize_approval_mode`; rehacer la prueba de la directiva #15 sobre la capa nueva | `janitor/proyectos/{sesiones,seguridad,ejecucion}.py`, `janitor/desktop_plugin/perfiles.py`, sus pruebas | F10-10 | `tests/janitor/test_janitor_proyectos_*.py`, `test_janitor_no_duplicate_methods.py`; prueba con dos homes (A→B→A) | G |
+| F10-16 | Semilla y catálogo (solo homes nuevos; los existentes son F10-34): `nous.guest: false`, `cli.expose_on_path: false`, plugin por defecto apagado sin apagar la descarga del navegador, arranque al iniciar sesión (D5), nuevo significado de `skills.project_discovery` (revisar la guarda de F8-16); catálogo: `docx`/`xlsx`/`powerpoint` → `microsoft-office`, `notion` | `assets/janitor/config.yaml`, `janitor/seed.py`, `janitor/catalog.yaml`, `janitor/templates/`, `janitor/proyectos/skills.py` | D5, D6 | `python -m janitor.catalog check`; pruebas de semilla; un home sembrado no crea `~/.hermes` | M |
+| F10-17 | Plugin Janitor con gateway único: todo lo que el gateway necesita debe salir de `register()`, no del lanzador (los parches de `argparse` y `cmd_update` no llegan a ese proceso) | `janitor/plugin/`, salvo `gateway_update.py` | F10-12 | pruebas del plugin; un gateway arrancado como lo arranca upstream muestra textos en español, tips, canal y `/update` de Janitor | M |
+| F10-18 | TUI y web: re-aplicar `tui-branding-hook`, `tui-test-timeout` y `web-typecheck`; reubicar la prueba que upstream movió; reemplazo de `resolve_skin` | `ui-tui/src/components/branding.tsx`, `ui-tui/src/theme.ts`, `ui-tui/vitest.config.ts`, la prueba de branding, `web/package.json`, `tests/janitor/test_janitor_skin.py` | F10-02 | `npm run build` y `npm test` en `ui-tui` (directiva #7); job `web-tests` | M |
+| F10-19 | Memoria opcional: Honcho y `holographic` desde el catálogo, fijados a un commit; reescribir el guion de la skill sin `plugins.memory.honcho.*` | `janitor/skills/services/janitor-honcho/`, `assets/janitor/honcho.json`, `janitor/services.py` | D8 | el plugin instala en un HOME aislado; pruebas de servicios | M |
+| F10-20 | Cierre parcial de la etapa: `tests/janitor/` en verde **salvo** las pruebas de contrato de instaladores y de actualización de la app, que dependen de las etapas 2 y 3 y se listan por nombre; el cierre completo es F10-50 | lo que quede, dentro de `fork_paths` | F10-10 a F10-19 | `scripts/run_tests.sh tests/janitor/` con la lista de exclusiones escrita en la bitácora | M |
+
+### Etapa 2 — Instalación
+
+| ID | Tarea | Alcance | Depende | Verificación | Tam. |
+|---|---|---|---|---|---|
+| F10-30 | Reescribir el touchpoint de `install.sh` como capa fina: repo y rama del fork, `~/.janitor`, sin navegador ni `cua-driver`, rechazo de homes `janitor-core`, semilla **antes** de instalar dependencias (para que `cli.expose_on_path: false` ya esté escrito), comando `janitor` publicado de forma explícita, mensajes en español. Repositorio, guion y motor quedan en el **mismo commit del manifiesto firmado**, también al reparar un checkout existente | `scripts/install.sh` | D1, D2, F10-11 | prueba `install-sh`; `bash -n`; con `stable` avanzando entre etapas, el `HEAD` final es el commit pedido | G |
+| F10-31 | Lo mismo en Windows (entra en la primera versión: D4). Allí `cli.expose_on_path` no aplica: comprobar qué comandos deja upstream en la carpeta `bin` del home y retirar los `hermes*` | `scripts/install.ps1` | D4, F10-30 | prueba `install-ps1`; job `install-e2e` de Windows | G |
+| F10-32 | Instalación real por etapas en un HOME vacío | — | F10-20, F10-30 | motor en `~/.janitor/hermes-agent` en el commit pedido; sin `hermes*` en `~/.local/bin`; sin `~/.hermes`; sin Chromium ni `cua-driver`; `janitor --version` → `THE JANITOR v1.0.2-janitor.1`; tiempos y tamaño anotados | M |
+| F10-33 | Camino de las instalaciones actuales según D3: instalar la `0.21.5-janitor.N` vigente en un HOME aislado con datos de prueba (dos perfiles, uno sin usar, y un `config.yaml` editado a mano) y llevarla a la versión nueva. Parar lo que escriba, copiar de forma consistente el `state.db` de **cada perfil**, abrir con el motor nuevo | lo que decida D3 | D3, F10-32 | mensajes, relación entre sesiones, memoria y proyectos siguen ahí; la copia permite volver al motor anterior y se comprueba volviendo; copia en `~/.janitor/.backup/` | G |
+| F10-34 | Homes existentes: llevar a su `config.yaml` las claves que la semilla nueva da a los homes nuevos (`nous.guest: false` y las demás de F10-16) como paso de migración de layout (directiva #10): sube `LAYOUT_VERSION`, copia previa, `--dry-run` | `janitor/home.py`, `janitor/migrations/`, `scripts/migrate-*.sh`, sus pruebas | F10-16 | un home con `config.yaml` editado recibe las claves y conserva lo demás byte a byte | M |
+| F10-35 | Clientes viejos y rama `stable`: diseñar y probar qué ve un cliente `0.21.5-janitor.N` (app, terminal y Telegram `/update`) cuando `stable` pasa a la versión nueva. **Decidido (D3b):** una `0.21.5-janitor.7` de corte, única publicación durante la pausa, cuyo `janitor update` no descarga una versión que exige reinstalar y explica en español qué hacer. No lleva nada más. La etiqueta la ordena el dueño | `janitor/update_core.py` y `janitor/desktop-compat.json` **en `main`, antes del salto** | D3 | un cliente de la versión de corte, con `stable` ya en la versión nueva, no cambia nada en disco y muestra el aviso; un cliente anterior a la de corte queda descrito con su recuperación | M |
+
+### Etapa 3 — Escritorio
+
+| ID | Tarea | Alcance | Depende | Verificación | Tam. |
+|---|---|---|---|---|---|
+| F10-40 | Overlay de build sobre `electron-builder.config.cjs`: identidad del producto, targets según D4, sello de compilación. Referencia: `eee5bef4bf` | `apps/desktop-janitor/scripts/`, `apps/desktop-janitor/electron-builder.janitor.json` | D4 | `node --test apps/desktop-janitor/scripts/*.test.mjs`; `productName` empaquetado sin cambios | G |
+| F10-41 | Parches de arranque (P1, P2, P3, P16) sobre `data-paths.mjs`, `source-backend.ts` y `bootstrap-runner.ts`; la app arranca `gateway ensure` a través de Janitor, por las dos vías que usa upstream (comando publicado y `python -m`) | `apps/desktop-janitor/brand/{patches,install-boot,first-run}.mjs` | D1, F10-12 | `build.mjs --check` para esos ids; con la app compilada: arranque en frío, conexión a un gateway ya vivo, y cambio de perfil A→B→A, todo con un Hermes instalado al lado, sin que nada toque `~/.hermes` | G |
+| F10-42 | Actualización de la app (P13, P19–P22) y guiones `scripts/desktop-update/`: mecanismo de upstream en `external`, actualizador de la Fase 9 encima; subir el número de contrato | `apps/desktop-janitor/brand/{app-update,app-update-patches,compat,release-channel}.mjs`, `scripts/desktop-update/`, `janitor/desktop-compat.json` | F10-13 | pruebas `desktop-update-*`; `tests/scripts/desktop_update/` | G |
+| F10-43 | Texto e idioma (P4, P6, P7, P8, P10): reglas de marca sobre los 35 archivos del catálogo español; español por defecto aunque el sistema esté en otro idioma | `apps/desktop-janitor/brand/{literals,catalog-rules,catalog-overrides,platforms,theme,palette}.mjs`, `brand/plugin-locales/` | F10-02 | la prueba de «Hermes» en texto visible en español | G |
+| F10-44 | Superficies ocultas: P9 y P18 rehechos, más la lista de D6 y D7; preferir `SIDEBAR_NAV_PREFS_AREA` a un parche cuando alcance | `apps/desktop-janitor/brand/hidden-surfaces.mjs`, `brand/inventory/` | D6, D7 | inventario de URLs de Nous sin entradas nuevas visibles | G |
+| F10-45 | Plugin de escritorio en la navegación nueva: Servicios, Skills, Agentes, Obreros en la barra; pestaña Proyectos | `janitor/desktop_plugin/` | F10-15 | pruebas del plugin; capturas de cada pantalla en la app compilada | M |
+| F10-47 | **Pronto, antes que el resto de la etapa:** comprobar en CI que el `.exe` NSIS x64 se puede seguir construyendo sobre el empaquetado de `v1.0.2` y que la app instalada arranca (D4b). Si no es viable, parar y volver al dueño | `apps/desktop-janitor/scripts/`, `electron-builder.janitor.json` | F10-02 | job de Windows: instalador construido, instalado en silencio y prueba de arranque | M |
+| F10-48 | Webapp visible y apagada por defecto (D6c): reglas de marca e idioma sobre sus pantallas; solo equipo y red local; el acceso por URL pública, oculto | `apps/desktop-janitor/brand/` (archivos nuevos propios de la Webapp), `assets/janitor/config.yaml` solo si F10-16 ya cerró | F10-43, F10-16 | la prueba de «Hermes» en texto visible cubre la Webapp; encendida en un HOME aislado, responde en `localhost` y no ofrece URL pública | G |
+| F10-49 | Arranque al iniciar sesión por defecto (D5): servicio con prefijo `janitor-`, interruptor en Ajustes, y que la reinstalación de D3 no deje dos servicios. Hoy la vía por etapas de la app **no** lo activa: hay que activarlo a propósito | `scripts/install.sh`, `scripts/install.ps1` (tras F10-30 y F10-31), `apps/desktop-janitor/brand/first-run.mjs` | F10-30, F10-31 | en un HOME aislado: tras instalar existe el servicio `janitor-…`; apagarlo desde Ajustes lo quita; ninguna unidad `hermes-…` | M |
+| F10-46 | Cierre de la etapa: parches al 100 %, AppImage compilado, instalación desde ese AppImage y un chat que responde | — | F10-40 a F10-45, F10-32 | `build.mjs --check` → 0 `FAIL`; título «Janitor», `lang=es`, sin «Hermes» en la pantalla inicial; del clic en instalar a una respuesta del agente, con tiempos | M |
+
+### Etapa 4 — Integración, aceptación y entrega
+
+| ID | Tarea | Depende | Verificación | Tam. |
+|---|---|---|---|---|
+| F10-50 | Verificación completa y suite de upstream sobre la rama, lanzada a mano | F10-20, F10-33, F10-34, F10-46 | `scripts/janitor-sync-verify.sh`; jobs `upstream-sync-verify` y `e2e`; cada fallo clasificado (del fork → se arregla; también en upstream puro → se deja visible) | M |
+| F10-51 | Documentación: directivas #8, #10, #13 y #14 y el contrato de instalación en `AGENTS.md`; portar a mano los cambios del `AGENTS.md` de upstream (es `merge: ours`); `MERGE_GUIDE.md`, `CHANGELOG.md`, `docs/janitor/upstream-candidates.md` | F10-50 | un revisor comprueba cada ruta y símbolo citado | M |
+| F10-52 | Auditoría por revisor distinto de cada tarea, y revisión de Codex de la actualización y los instaladores | F10-50 | niveles «código» y «pruebas» en el tablero | G |
+| F10-53 | Aceptación en real con el dueño: instalar, elegir proveedor, chatear, TUI, Telegram, un proyecto adoptado, un aplicativo opcional | F10-52 | nivel «aceptación»; lo no probado queda escrito | M |
+| F10-54 | PR a `main`. Fusiona el dueño | F10-53 | CI del PR en verde | P |
+| F10-55 | Si upstream publicó otra `1.0.x`, sync pequeño hasta ella. Cambia la base: se recalcula la versión y se repite la aceptación | F10-54 | como F10-50 y F10-53 | M |
+| F10-57 | Workflow de release sobre el empaquetado nuevo (D4): Linux, Windows x64 (NSIS) y macOS arm64 obligatorios; se retira el build de macOS x64 y su archivo del manifiesto firmado | F10-40, F10-47 | corrida de prueba del workflow sin etiqueta, con los tres sistemas en verde | M |
+| F10-58 | Retirar la etiqueta antigua `v1.0.0` del fork (D9). **La borra el dueño o la ordena expresamente**; ningún agente la toca por su cuenta | F10-54 | la etiqueta no existe en `origin`; el workflow de release no se disparó | P |
+| F10-56 | Etiqueta `v<upstream>-janitor.1`. **Solo la ordena el dueño** (directiva #13) | F10-55, F10-57, F10-35 | workflow de release en verde; `stable` movida | P |
+
+### Dueño de cada entrada de `janitor/overlay.yaml`
+
+| Touchpoint | Tarea |
+|---|---|
+| `version`, `packaging` | F10-11 |
+| `banner`, `update-channel` (archivo de upstream), `runtime-copy`, `backend-user-copy`, `mcp-dashboard-endpoints` | F10-14 |
+| `update-single-flight` | F10-13 |
+| `tui-branding-hook`, `tui-test-timeout`, `web-typecheck` | F10-18 |
+| `install-sh` | F10-30 |
+| `install-ps1` | F10-31 |
+| `desktop-update-posix`, `desktop-update-windows`, `desktop-update-ui` | F10-42 |
+| `fork-docs` | F10-51 |
+| `fork-ci`, `fork-github-meta` | F10-02 (merge) y F10-03 |
+
+## 6. Orden y paralelismo
+
+```
+Etapa 0 ──► F10-10 ──┬─► F10-11 ─► F10-30 ─► F10-31
+                     ├─► F10-12 ─► F10-13 ─► F10-42
+                     │        └──► F10-17, F10-41
+                     ├─► F10-14
+                     ├─► F10-15 ─► F10-45
+                     ├─► F10-16, F10-18, F10-19
+                     └─► F10-40, F10-43, F10-44        (escritorio: no espera al motor)
+todo ──► F10-20 / F10-46 ──► F10-32 ─► F10-33 ──► Etapa 4
+```
+
+F10-35 (versión de corte para los clientes actuales) no vive en la rama del salto: va en
+`main` y se publica antes, así que puede empezar en cuanto el dueño decida D3. F10-34 y
+F10-57 entran antes de la etapa 4.
+
+Las tareas del escritorio que solo re-anclan parches (F10-40, F10-43, F10-44) pueden
+empezar en cuanto exista la rama. Las más largas y con más riesgo son F10-13
+(actualización), F10-30 (instalador) y F10-41/F10-42 (arranque y actualización de la app):
+conviene empezarlas pronto.
+
+## 7. Riesgos
+
+| Riesgo | Qué lo limita |
+|---|---|
+| El salto tarda y upstream sigue publicando | Objetivo congelado (regla 4) y sync corto al final (F10-55) |
+| `main` sigue moviéndose y la rama se desincroniza | Regla 5: solo arreglos en `main` mientras dure |
+| El flujo de actualización de Janitor deja de ser sostenible sobre `pm` | F10-13 se diseña primero en papel y lo revisa Codex antes de escribir código. Si no cabe, se vuelve al dueño con la alternativa (delegar en el actualizador de upstream) |
+| El gateway único arranca sin el lanzador y pierde comportamiento de Janitor | F10-17, con una prueba que arranca el gateway como lo hace upstream |
+| Honcho del catálogo no instala (pasó en `v0.22.5`) | F10-19 lo comprueba pronto. Honcho es opcional: no bloquea el salto, se publica como «no disponible» |
+| Los usuarios actuales no pueden cruzar | D3 y F10-33; son 10 personas como máximo y el dueño las avisa |
+| Un cliente viejo se actualiza solo al moverse `stable` y se queda a medias | F10-35, que se publica **antes** que la versión nueva; F10-56 depende de ella |
+| La app repara un checkout existente siguiendo la rama y no el commit firmado | F10-30 fija repositorio, guion y motor al mismo commit; se prueba con `stable` moviéndose |
+| El gateway arranca sobre el home de Hermes porque la app eligió mal el perfil | F10-41, con un Hermes instalado al lado |
+| Windows queda sin instalador viable y bloquea la versión entera (D4: las tres plataformas a la vez) | F10-47 lo comprueba al principio; si NSIS no sirve, se vuelve al dueño antes de invertir en el resto |
+| El arranque al iniciar sesión deja un servicio vivo que el usuario no pidió, o duplicado tras reinstalar | F10-49, con interruptor visible y prueba de reinstalación |
+| La Webapp abre un puerto en el equipo de un agente que ejecuta órdenes | D6c: apagada por defecto y sin URL pública; F10-48 lo prueba |
+| Upstream instala algo por red sin preguntar en un home nuevo | F10-16 y F10-32 lo miran en una instalación real, no en el código |
+| Se da por hecho algo que solo pasó en pruebas | Niveles de auditoría del tablero general; F10-32, F10-33 y F10-53 son recorridos reales |
+
+## 8. Después del salto: no volver a quedarse atrás
+
+No forman parte del salto. Se aprueban aparte.
+
+| ID | Propuesta | Efecto |
+|---|---|---|
+| F10-60 | El bot apunta a la **siguiente** release estable, no a la más nueva, avanza de una en una con un solo PR abierto, y al fusionarse uno arranca el siguiente sin esperar al lunes (upstream publica más de una por semana). Reactiva el cron que pausa F10-01 | Cada PR de sync es pequeño; un atraso no se convierte en un salto |
+| F10-61 | El bot resuelve solo los touchpoints `merge: ours` leyendo `janitor/overlay.yaml`, como ya hace con `.github/` | Hoy `README.md`, `README.es.md` y `.gitignore` bastan para detenerlo |
+| F10-62 | Aviso temprano: un job semanal que no fusiona nada y corre el ensayo de merge y `build.mjs --check` contra `upstream/main`, y actualiza un único issue con las anclas que se movieron | Se ve qué se va a romper antes de la release |
+| F10-63 | Ante un conflicto o una verificación en rojo, el bot sube la rama como PR en borrador y arranca un agente que re-aplica los touchpoints `reapply` según su `why` y re-ancla parches. El agente repara sin credenciales de escritura; publicar la rama sigue en el job separado que ya existe. Una persona revisa y fusiona | Es lo más cerca de «automático» que admite un fork con parches |
+| F10-64 | Reducir la superficie: mover texto de marca al paquete de idioma que ahora admite upstream; ocultar menús con `SIDEBAR_NAV_PREFS_AREA` en lugar de parches; proponer a upstream los touchpoints marcados `upstream_candidate`. Antes de mover texto al paquete de idioma, comprobar el primer arranque, cuando aún no hay backend que lo sirva | Menos anclas que se rompen en cada release |
+
+Límite que no cambia: mientras Janitor edite archivos de upstream y parchee el escritorio
+al compilar, una release que reescriba esos puntos necesita a alguien que decida. Lo que
+sí se puede automatizar es todo lo demás.
+
+## 9. Bitácora
+
+| Fecha | Quién | Qué |
+|---|---|---|
+| 2026-12-11 | Claude (orquestador), a petición del dueño; dos subagentes Opus de solo lectura | Plan escrito. Evidencia reunida sin tocar el árbol: recuento de commits y releases; ensayo de merge con `git merge-tree` (53 conflictos, 22 fuera de `.github/`); `build.mjs --check` contra el escritorio de `v1.0.2` en una copia temporal (173/286); comprobación de 314 imports de la capa Janitor (5 módulos y 12 nombres desaparecidos); estado de cada touchpoint; lectura de las notas de release `v0.22.0`, `v0.23.0` y `v1.0.0`. Las afirmaciones de los subagentes usadas en la sección 2 se volvieron a comprobar con `git grep` sobre el tag, salvo las de 2.7. Nada ejecutado sobre un Janitor real. Efecto lateral corregido: un `git fetch --tags` dejó 293 etiquetas de upstream en el espacio local de tags; se borraron (siguen en `refs/upstream-tags/`) |
+| 2026-12-12 | Claude (orquestador), por orden del dueño («Sí, pásalo a Codex») | Segunda opinión de Codex (modelo solicitado `gpt-6.2-astra`, solo lectura, una consulta; registro en `.bridge/runs/codex-0vy8327c/`). Nueve hallazgos; los que cambian el plan se comprobaron con `git show` sobre el tag y sobre `origin/main` antes de incorporarlos (sección 10). Corregido el recuento de 2.3: 24 conflictos fuera de `.github/` y 29 dentro, no 22 y 31. Tareas nuevas: F10-34, F10-35 y F10-57. Sin comprobar por nadie: lo de la sección 2.7 |
+| 2026-12-12 | Dueño del proyecto, respondiendo una por una a 16 preguntas con opciones | **Plan aprobado y decisiones tomadas** (sección 3.1). Distintas de lo recomendado: las tres plataformas a la vez en lugar de Linux primero; arranque al iniciar sesión encendido por defecto; Webapp visible (apagada, sin URL pública). Además: la `0.21.5-janitor.6` es la base y después se pausan las publicaciones salvo una `.7` de corte. Tareas nuevas: F10-47, F10-48, F10-49, F10-58. Orden de trabajo: registrar y esperar a que confirme la `.6` publicada; nada remoto ni ramas hasta entonces |
+| 2026-12-14 | Claude (orquestador), tras confirmar el dueño «ya está la .6 publicada» | **Arranca la etapa 0.** Comprobado: release `v0.21.5-janitor.6` publicado (no borrador, 9 archivos); la etiqueta y `origin/stable` apuntan a `0d2a6a80b7`; `origin/main` es `2e846a53fd` (la etiqueta más el PR #132, solo documentación). F10-01: `upstream-sync.yml` queda solo con `workflow_dispatch`; issues #115, #124 y #133 cerrados (el #133, de `v1.0.3`, lo abrió la corrida de ese mismo lunes). **Novedad:** upstream publicó `v1.0.3` (2026-12-12) y `v1.0.4` (2026-12-14), a 1.687 y 2.168 commits de `v1.0.2`. El objetivo del plan sigue siendo `v1.0.2` hasta que el dueño decida si se cambia antes de crear la rama del salto |
+
+## 10. Segunda opinión de Codex (2026-12-12)
+
+Coincide en: un solo merge a `v1.0.2` con historial común (reconstruir la capa Janitor
+sobre un árbol limpio complicaría el siguiente merge); D1(a); D2; D3(b); D4 «Linux
+primero»; y conservar `janitor update` propio en lugar de delegar en el actualizador de
+upstream, cuyo canal estable exige etiquetas `vX.Y.Z` exactas y trata a un fork sin
+configurar como seguidor de `main`.
+
+Lo que añadió, ya incorporado. «Comprobado» quiere decir leído por Claude en el código
+después de recibir la opinión:
+
+| Hallazgo de Codex | Comprobado | Dónde quedó |
+|---|---|---|
+| Ante un checkout existente la app sigue la rama, no el commit empaquetado; la reparación puede instalar otra cosa que la firmada | Sí (`bootstrap-runner.ts:139-145`) | F10-30, D1, riesgos |
+| El instalador acepta un checkout existente (cambia `origin`, respalda commits, `reset --hard`); el lector de persistencia nunca migra | Sí (`install.sh:783-933`, `persistence_assembly.py:263`) | 2.5, F10-33 |
+| La semilla no toca un `config.yaml` existente: `nous.guest: false` no llega a los homes actuales | Sí (`janitor/seed.py`) | F10-34 |
+| El gateway hijo recibe el home que eligió la app; si la app elige mal, el plugin llega tarde | Sí (`gateway_runtime_start.py:163-176`) | F10-12, F10-17, F10-41 |
+| El workflow de release exige Windows y macOS arm64; y una rama `stable` compartida expone el motor nuevo a clientes viejos | Sí lo primero (`janitor-desktop-release.yml:466-471`); lo segundo se deduce de la directiva #13 | F10-57, F10-35, D3, D4 |
+| Dependencias antes que configuración en el instalador; en Windows el publicador ignora `cli.expose_on_path` | Sí (`_launchers.py:1043-1057`); el orden de etapas viene del informe del subagente | 2.5, F10-30, F10-31 |
+| Tareas en paralelo que escribían el mismo archivo; `web-typecheck` sin dueño; F10-20 pedía la suite completa antes de tiempo | Sí, contra este mismo plan | sección 5 y tabla de dueños |
+| El recuento de conflictos de 2.3 no cuadraba | Sí (53 = 29 + 24) | 2.3 |
+| El bot semanal acumula cola si upstream publica dos releases por semana | Sí en cuanto al ritmo (2.1) | F10-60 |
+
+Diferencia que quedaba para el dueño: Codex aplazaría retirar macOS x64 hasta saber si
+alguien lo usa. **Resuelta el 2026-12-12:** el dueño lo retira (D4).
+
+Codex tampoco ejecutó nada: su opinión es lectura de código, igual que el plan.
