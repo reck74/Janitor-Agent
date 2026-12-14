@@ -59,6 +59,11 @@ export function ArtLines({ lines }: { lines: [string, string][] }) {
 // Taglines live in the catalog (chatBits.branding.tagFull/tagMid); the tiny
 // tier is the bare brand name and stays untranslated.
 const TAG_TINY = 'Nous Research'
+
+// A skin's `branding.tagline` / `branding.vendor` override the catalog taglines
+// and the tiny-tier vendor label; skins that set neither keep the stock text.
+const skinTag = (t: Theme, stock: string) => t.brand.tagline ?? stock
+const tagTiny = (t: Theme) => t.brand.vendor ?? TAG_TINY
 const HIDE_BELOW = 34
 const COMPACT_FROM = 58
 
@@ -97,7 +102,7 @@ function CompactBanner({ cols, t }: { cols: number; t: Theme }) {
   return (
     <Box flexDirection="column" height={3} marginBottom={1} width={w}>
       <Text color={t.color.primary}>{ruleIn(t.brand.name, w)}</Text>
-      <Text color={t.color.muted}>{centerIn(T.tagFull, w)}</Text>
+      <Text color={t.color.muted}>{centerIn(skinTag(t, T.tagFull), w)}</Text>
       <Text color={t.color.primary}>{'─'.repeat(w)}</Text>
     </Box>
   )
@@ -134,7 +139,7 @@ export function Banner({ maxWidth, t }: { maxWidth?: number; t: Theme }) {
             {
               children: (
                 <Text color={t.color.muted} wrap="truncate-end">
-                  {t.brand.icon} {T.tagFull}
+                  {t.brand.icon} {skinTag(t, T.tagFull)}
                 </Text>
               ),
               id: 'banner-tagline'
@@ -160,7 +165,7 @@ export function Banner({ maxWidth, t }: { maxWidth?: number; t: Theme }) {
   }
 
   const name = cols >= 52 ? t.brand.name : (t.brand.name.split(' ')[0] ?? t.brand.name)
-  const tag = cols >= 64 ? T.tagFull : cols >= 46 ? T.tagMid : TAG_TINY
+  const tag = cols >= 64 ? skinTag(t, T.tagFull) : cols >= 46 ? skinTag(t, T.tagMid) : tagTiny(t)
 
   return (
     <Box flexDirection="column" marginBottom={1}>
@@ -372,7 +377,7 @@ export function SessionPanel({ info, maxWidth, sid, t }: SessionPanelProps) {
 
       <Text color={t.color.accent}>
         {(info.model ?? '').split('/').pop()}
-        <Text color={t.color.muted}> · Nous Research</Text>
+        <Text color={t.color.muted}> · {tagTiny(t)}</Text>
       </Text>
 
       <Text color={t.color.muted} wrap="truncate-end">
@@ -404,7 +409,7 @@ export function SessionPanel({ info, maxWidth, sid, t }: SessionPanelProps) {
         <Box flexDirection="column" marginBottom={1}>
           <Text color={t.color.accent} wrap="truncate-end">
             {(info.model ?? '').split('/').pop()}
-            <Text color={t.color.muted}> · Nous Research</Text>
+            <Text color={t.color.muted}> · {tagTiny(t)}</Text>
           </Text>
           <Text color={t.color.muted} wrap="truncate-end">
             {info.cwd || process.cwd()}

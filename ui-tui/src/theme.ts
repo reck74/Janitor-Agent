@@ -58,6 +58,10 @@ export interface ThemeBrand {
   goodbye: string
   tool: string
   helpHeader: string
+  /** Banner tagline; unset keeps the catalog tagline tiers. */
+  tagline?: string
+  /** Label after the model name in the session panel and the tiny banner tier. */
+  vendor?: string
 }
 
 export interface Theme {
@@ -959,7 +963,9 @@ export function fromSkin(
         welcome: branding.welcome ?? d.brand.welcome,
         goodbye: branding.goodbye ?? d.brand.goodbye,
         tool: toolPrefix || d.brand.tool,
-        helpHeader: branding.help_header ?? (helpHeader || d.brand.helpHeader)
+        helpHeader: branding.help_header ?? (helpHeader || d.brand.helpHeader),
+        tagline: branding.tagline ?? d.brand.tagline,
+        vendor: branding.vendor ?? d.brand.vendor
       },
 
       bannerLogo,

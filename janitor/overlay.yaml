@@ -132,29 +132,16 @@ touchpoints:
     merge: reapply
     upstream_candidate: true
 
-  - id: web-typecheck
-    files: [web/package.json]
-    why: "`tsc -b --noEmit`; upstream's `tsc -p .` checks no files (tsconfig has `files: []`)."
-    verify: ci:janitor-ci
-    merge: reapply
-    upstream_candidate: true
-
   - id: tui-branding-hook
     files:
       - ui-tui/src/theme.ts
       - ui-tui/src/components/branding.tsx
       - ui-tui/src/__tests__/brandingSkinTagline.test.ts
     why: >-
-      Skin keys `branding.tagline` / `branding.vendor` replace the hardcoded
-      Nous Research tagline and vendor label. The Janitor look itself is the
+      Skin keys `branding.tagline` / `branding.vendor` override the i18n catalog
+      taglines (`chatBits.branding.tagFull/tagMid`) and the hardcoded Nous
+      Research vendor label (tiny banner tier, session panel). The Janitor look itself is the
       `sentry-janitor` skin (assets/janitor/sentry-janitor.yaml).
-    verify: ci:janitor-ci
-    merge: reapply
-    upstream_candidate: true
-
-  - id: tui-test-timeout
-    files: [ui-tui/vitest.config.ts]
-    why: 15s vitest timeout; cursorDriftRegression.test.ts flakes at the 5s default on CI runners.
     verify: ci:janitor-ci
     merge: reapply
     upstream_candidate: true

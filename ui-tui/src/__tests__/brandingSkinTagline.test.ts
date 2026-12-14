@@ -1,14 +1,15 @@
 import { PassThrough } from 'stream'
 
 import { renderSync } from '@hermes/ink'
+import type { SessionInfo } from '@hermes/shared/gateway-types'
 import React from 'react'
 import { describe, expect, it } from 'vitest'
 
 import { Banner, SessionPanel } from '../components/branding.js'
+import { messages } from '../i18n/runtime.js'
 import { DEFAULT_THEME, fromSkin, type Theme } from '../theme.js'
-import type { SessionInfo } from '../types.js'
 
-// A skin's `branding.tagline` / `branding.vendor` replace the stock banner
+// A skin's `branding.tagline` / `branding.vendor` replace the catalog banner
 // tagline tiers and the session-panel vendor label; skins that don't set
 // them keep the stock text.
 
@@ -30,9 +31,9 @@ async function render(node: React.ReactElement, columns: number): Promise<string
 
   const instance = renderSync(node, {
     patchConsole: false,
-    stderr: stderr as NodeJS.WriteStream,
-    stdin: stdin as NodeJS.ReadStream,
-    stdout: stdout as NodeJS.WriteStream
+    stderr: stderr as unknown as NodeJS.WriteStream,
+    stdin: stdin as unknown as NodeJS.ReadStream,
+    stdout: stdout as unknown as NodeJS.WriteStream
   })
 
   try {
@@ -76,11 +77,12 @@ describe('skin-driven banner tagline', () => {
     expect(frame).not.toContain('Nous Research')
   })
 
-  it('keeps the stock tagline when the skin sets none', async () => {
+  it('keeps the catalog tagline when the skin sets none', async () => {
     const plain = fromSkin({}, { agent_name: 'Test Operator' })
+    const stock = messages().chatBits.branding.tagMid
 
     expect(plain.brand.tagline).toBeUndefined()
-    expect(await banner(plain, 120)).toContain('Messenger of the Digital Gods')
-    expect(await banner(DEFAULT_THEME, 120)).toContain('Messenger of the Digital Gods')
+    expect(await banner(plain, 120)).toContain(stock)
+    expect(await banner(DEFAULT_THEME, 120)).toContain(stock)
   })
 })
