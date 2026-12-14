@@ -41,7 +41,7 @@ import shlex
 import sys
 import tempfile
 from pathlib import Path
-from typing import List, Optional
+from typing import Optional
 
 import hermes_yaml as yaml
 
@@ -144,11 +144,11 @@ def _soul_is_replaceable(path: Path) -> bool:
     return _normalize(text) == _normalize(DEFAULT_SOUL_MD) or is_legacy_template_soul(text)
 
 
-def ensure_home(home: Optional[Path] = None) -> List[str]:
+def ensure_home(home: Optional[Path] = None) -> list[str]:
     """Seed ``home`` (default ``~/.janitor``). Returns what changed (empty = no-op)."""
     home = Path(home or janitor_home()).expanduser()
     home.mkdir(parents=True, exist_ok=True)
-    changes: List[str] = []
+    changes: list[str] = []
 
     config_path = home / CONFIG_FILE
     fresh = _config_is_replaceable(config_path)

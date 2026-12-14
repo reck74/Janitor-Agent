@@ -186,7 +186,7 @@ def test_prepare_without_pause_touches_no_gateway(monkeypatch, tmp_path):
 # -- finish ------------------------------------------------------------------
 
 
-def _fake_finish(monkeypatch, *, products_error=None):
+def _fake_finish(monkeypatch, *, products_error=None, command="unchanged"):
     seen = {"stamp": False}
 
     class ProductBuildError(Exception):
@@ -208,6 +208,8 @@ def _fake_finish(monkeypatch, *, products_error=None):
     _module(monkeypatch, "hermes_cli.venv_sync",
             collect_superseded_generations=lambda root: None,
             clear_completion=lambda root: seen.setdefault("cleared", True))
+    monkeypatch.setattr("janitor.seed.ensure_command_link",
+                        lambda link_dir, root: seen.setdefault("command", (link_dir, root)) and command)
     monkeypatch.setattr(uc, "_migrate_configs", list)
     monkeypatch.setattr(uc, "_reapply_skill_catalog", list)
     return seen
@@ -221,6 +223,17 @@ def test_finish_keeps_launchers_inside_the_checkout_and_stamps_last(monkeypatch,
     assert result["ok"] is True
     assert seen["launchers"] == (tmp_path, tmp_path / ".hermes" / "bin")  # nothing reaches the PATH
     assert seen["desktop"] is False and seen["stamp"] and seen["cleared"]
+    # The janitor command, with the helper the installer uses: a Python repin reaches it.
+    assert seen["command"] == (Path.home() / ".local" / "bin", tmp_path)
+
+
+def test_a_janitor_command_left_alone_is_a_warning_not_a_failure(monkeypatch, tmp_path):
+    _fake_finish(monkeypatch, command="kept: /x/janitor no lo publicó Janitor")
+
+    result = uc.step_finish(tmp_path, {})
+
+    assert result["ok"] is True
+    assert result["warnings"] == ["no se publicó el comando janitor (/x/janitor no lo publicó Janitor)"]
 
 
 def test_a_failed_product_is_named_and_the_version_is_not_stamped(monkeypatch, tmp_path):

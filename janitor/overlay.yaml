@@ -164,26 +164,24 @@ touchpoints:
   - id: install-sh
     files: [scripts/install.sh]
     why: >-
-      The desktop app's installer installs the fork: clones reck74/Janitor-Agent
-      into ~/.janitor by default, links `janitor` (never the hermes /
-      hermes-agent / hermes-acp launchers) via `python -m janitor.seed
-      --link-command`, defaults to --no-skills, and runs `python -m
-      janitor.seed --home` in the config stage before any skills sync. A
-      home that already holds the legacy terminal install (`janitor-core/`)
-      is refused in every --stage, in --ensure and in the monolithic run before anything
-      is written, with a Spanish message (and the {ok:false} JSON frame's
-      reason) telling the user to uninstall the old one first: the app is a clean
-      start and adopts nothing (plan decision 2.9, F1-22). cua-driver (Computer
-      Use) is opt-in (`--with-computer-use`): it writes outside the home and seeds
-      a telemetry id (F1-26). The browser (Playwright Chromium, Browser Use CLI)
-      is opt-in too (`--with-browser`): the base ships none and the engine
-      downloads it on first use (plan decision 2.10, F1-29). The default branch
-      is the release channel (`stable`, `janitor/release_channel.py`): without
-      `--branch` it installs the latest tagged version, never `main` (F1-28). One fork block after `print_success` redefines the
-      banner, the final summary and the log helpers so what the app shows reads in
-      Spanish with `janitor` commands (a message the table does not list prints
-      upstream's English); a failed stage's JSON reason is Spanish. Every changed
-      hunk carries a `# JANITOR:` comment.
+      Thin layer over upstream's PM installer (v1.0): marked lines set the defaults (repo
+      reck74/Janitor-Agent; branch `stable` = janitor/release_channel.py RELEASE_BRANCH;
+      home ~/.janitor, never an inherited HERMES_HOME; no Chromium and no cua-driver: PM
+      records `--without agent-browser --without cua-driver` unless --with-browser /
+      --with-computer-use), a --commit pin lands on the local `stable` branch, never a
+      detached HEAD (clone and repair: the update probe follows the checked-out branch),
+      and janitor_preflight runs right after check_platform. One `# Janitor:` block before
+      the main guard redefines or wraps upstream functions: preflight refuses, before any
+      write and in every --stage and the whole run, a home with `janitor-core/` (Spanish
+      reason in the {ok:false} frame, F1-22), any --channel and --include-desktop;
+      repository refuses an existing checkout whose origin is not the fork; config runs
+      `python -m janitor.seed --home` after upstream's templates on the dependency
+      interpreter; products runs janitor/update_child.py `finish` (none of upstream's
+      maintenance) and publishes `janitor` with `janitor.seed --link-command`, the helper
+      `janitor update` shares; setup runs no wizard; gateway is the D5 hook, off until
+      F10-49; desktop is refused; log helpers, frame reasons, manifest titles, banner and
+      summary are Spanish without Hermes (janitor_tr). `--ensure` no longer exists
+      upstream.
     verify: test:install-sh
     merge: reapply
 

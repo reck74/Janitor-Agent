@@ -152,7 +152,7 @@ def test_user_files_are_never_touched(home):
     (home / "skins").mkdir()
     files = {
         "config.yaml": b"model:\n  default: my-model\nmemory:\n  provider: holographic\n",
-        "SOUL.md": "Eres mi asistente, y punto.\n".encode("utf-8"),
+        "SOUL.md": b"Eres mi asistente, y punto.\n",
         ".env": b"MINIMAX_API_KEY=sk-user\n",
         "skins/sentry-janitor.yaml": b"name: sentry-janitor\n# my tweak\n",
     }
@@ -422,6 +422,7 @@ def test_launcher_version_seeds_a_fresh_home(tmp_path):
         env=env,
         cwd=str(tmp_path),
         timeout=180,
+        check=False,
     )
     assert result.returncode == 0, result.stderr
     assert "THE JANITOR v" in result.stdout

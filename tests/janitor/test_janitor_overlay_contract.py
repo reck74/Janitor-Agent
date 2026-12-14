@@ -51,14 +51,16 @@ def check_install_sh(tmp_path):
     """The config stage the desktop runs leaves a seeded Janitor home and a clean JSON frame."""
     import hermes_yaml as yaml
 
-    from tests.janitor.install_sh_harness import fake_install_dir, run_stage, stage_frame
+    from tests.janitor.install_sh_harness import bootstrap_tools, engine_checkout, run_stage, stage_frame
 
     home = tmp_path / ".janitor"
-    result = run_stage(tmp_path, "config", fake_install_dir(tmp_path), home)
+    bootstrap_tools(tmp_path, home)  # offline: uv and the bootstrap Python are stand-ins
+    result = run_stage(tmp_path, "config", engine_checkout(tmp_path), home)
     assert stage_frame(result.stdout) == {"ok": True, "stage": "config", "skipped": False}, (
         result.stdout + result.stderr
     )
-    assert "janitor" in yaml.safe_load((home / "config.yaml").read_text(encoding="utf-8"))["plugins"]["enabled"]
+    config = yaml.safe_load((home / "config.yaml").read_text(encoding="utf-8"))
+    assert "janitor" in config["plugins"]["enabled"] and config["cli"]["expose_on_path"] is False
     assert (home / ".no-bundled-skills").is_file()
 
 
@@ -377,6 +379,7 @@ def test_overlay_check_cli_passes_on_this_tree():
         ["git", "cat-file", "-e", f"{overlay.upstream_base}^{{commit}}"],
         cwd=REPO_ROOT,
         capture_output=True,
+        check=False,
     ).returncode == 0
     if not has_base:
         pytest.skip("upstream base commit not in this clone (shallow checkout)")
@@ -385,5 +388,6 @@ def test_overlay_check_cli_passes_on_this_tree():
         cwd=REPO_ROOT,
         capture_output=True,
         text=True,
+        check=False,
     )
     assert result.returncode == 0, result.stdout + result.stderr

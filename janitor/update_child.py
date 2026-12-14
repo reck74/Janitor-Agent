@@ -27,15 +27,16 @@ Steps, and the interpreter they need:
   the selected one. Never repairs anything: the parent sets
   ``HERMES_DISABLE_LAZY_INSTALLS`` so ``hermes_bootstrap.prepare_launch`` stays out of it.
 * ``finish`` (dependencies, after the commit point): the checkout's own launchers (never
-  ``publish_launchers``/``expose_cli``: no ``hermes`` command reaches the PATH), the
+  ``publish_launchers``/``expose_cli``: no ``hermes`` command reaches the PATH) and the
+  ``janitor`` command (``janitor.seed.ensure_command_link``, the helper the installer
+  shares, so a Python repin reaches it), the
   products (TUI, web), the config migration of every profile, the Janitor skill catalog
   and the install stamp. Upstream's maintenance routine (bundled skills, default plugins,
   model catalog) never runs.
 * ``resume`` (dependencies): starts the gateways ``prepare`` paused, restarts the ones the
   pause left on the old code and verifies the fleet serves this checkout.
 
-Seams left for other tasks: the ``janitor`` command itself is published by the
-installer (F10-30), not here; a gateway service unit named ``janitor-…`` (F10-49) is
+Seams left for other tasks: a gateway service unit named ``janitor-…`` (F10-49) is
 invisible to upstream's pause and restart, which only know ``hermes-gateway*`` units.
 
 Only the standard library is imported at module level.
@@ -336,11 +337,18 @@ def step_finish(root: Path, request: dict) -> dict:
         except Exception as exc:  # health: allow BLE001 -- every finish step runs; any failure is recorded as a named StepFailed
             failures.append(StepFailed(name, str(exc) or type(exc).__name__))
 
-    def launchers() -> None:
+    def launchers() -> list[str]:
         from hermes_cli._launchers import ensure_install_launchers
+        from janitor.seed import ensure_command_link
 
         local = root / ".hermes" / "bin"
         ensure_install_launchers(root, local)  # out_dir == the checkout's own: nothing reaches the PATH
+        if sys.platform == "win32":
+            return []  # install.ps1 owns the Windows command
+        published = ensure_command_link(Path.home() / ".local" / "bin", root)
+        if published.startswith("kept: "):
+            return [f"no se publicó el comando janitor ({published.removeprefix('kept: ')})"]
+        return []
 
     def products() -> None:
         from hermes_cli.source_build import ProductBuildError, build_update_products
