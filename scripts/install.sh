@@ -20,14 +20,15 @@ set -u
 # hygiene can't break the locked sync the way it used to before pm owned it.
 export UV_NO_CONFIG=1
 
-REPO_URL="${HERMES_REPO_URL:-https://github.com/NousResearch/hermes-agent.git}"
-BRANCH="main"
+# Janitor: the fork, on its release channel (janitor/release_channel.py RELEASE_BRANCH).
+REPO_URL="${HERMES_REPO_URL:-https://github.com/reck74/Janitor-Agent.git}"
+BRANCH="stable"
 INSTALL_COMMIT=""
 # The update channel to install: stable (the latest published release, the default for the
 # official repository's main line) or main (every commit). An explicit choice is persisted.
-CHANNEL="${HERMES_INSTALL_CHANNEL:-}"
+CHANNEL=""  # Janitor: upstream's release channels do not apply; --channel is refused (janitor_preflight)
 INSTALL_DIR="${HERMES_INSTALL_DIR:-}"
-HERMES_HOME="${HERMES_HOME:-$HOME/.hermes}"
+HERMES_HOME="$HOME/.janitor"  # Janitor: never an inherited HERMES_HOME (a Hermes install's); --hermes-home sets it
 STAGE=""
 WANT_MANIFEST=false
 JSON=false
@@ -37,8 +38,8 @@ INCLUDE_DESKTOP=false
 # --non-interactive (Hermes-Setup's checked box); decline: record the opt-out, install nothing.
 GATEWAY_SERVICE=""
 VERBOSE=false
-SKIP_BROWSER=false
-SKIP_COMPUTER_USE=false
+SKIP_BROWSER=true  # Janitor: no Chromium in the base; it downloads the first time the agent browses (--with-browser)
+SKIP_COMPUTER_USE=true  # Janitor: no cua-driver in the base (--with-computer-use)
 INSTALL_LADDER=false
 INSTALL_STARTED=0
 INSTALL_RUN_ID=""
@@ -69,6 +70,8 @@ while [ $# -gt 0 ]; do
         --skip-setup) NON_INTERACTIVE=true; shift ;;
         --skip-browser|--no-playwright|-SkipBrowser) SKIP_BROWSER=true; shift ;;
         --skip-computer-use|-SkipComputerUse) SKIP_COMPUTER_USE=true; shift ;;
+        --with-browser|-WithBrowser) SKIP_BROWSER=false; shift ;;  # Janitor: opt in
+        --with-computer-use|-WithComputerUse) SKIP_COMPUTER_USE=false; shift ;;  # Janitor: opt in
         --include-desktop|-IncludeDesktop) INCLUDE_DESKTOP=true; shift ;;
         --install-gateway-service|-InstallGatewayService) GATEWAY_SERVICE=install; shift ;;
         --no-gateway-service|-NoGatewayService) GATEWAY_SERVICE=decline; shift ;;
@@ -79,6 +82,7 @@ while [ $# -gt 0 ]; do
             echo "                  [--manifest] [--stage NAME] [--json]"
             echo "                  [--non-interactive] [--include-desktop] [--verbose]"
             echo "                  [--skip-browser] [--skip-computer-use]"
+            echo "                  [--with-browser] [--with-computer-use]"  # Janitor: both off by default
             echo "                  [--install-gateway-service | --no-gateway-service]"
             echo
             echo "  --channel       stable (default): the latest published release, then release"
@@ -997,7 +1001,8 @@ stage_repository() {
         if [ -n "$INSTALL_COMMIT$release" ] || [ "$cloned" = deferred ]; then
             # The checkout step is where throttled downloads die: retry it alone.
             # A pin detaches HEAD and leaves the branch at its tip, as the published pin did.
-            [ -z "$INSTALL_COMMIT" ] || materialize=(checkout --force --detach "$INSTALL_COMMIT")
+            # Janitor: on the branch at the pin, never detached: the update probe follows the checked-out branch.
+            [ -z "$INSTALL_COMMIT" ] || materialize=(checkout --force -B "$BRANCH" "$INSTALL_COMMIT")
             cloned=false
             for attempt in 1 2; do
                 if run_logged "Checking out ${INSTALL_COMMIT:-${release:-files}} (attempt $attempt of 2)" \
@@ -1037,7 +1042,8 @@ stage_repository() {
         # make the next plain rerun "update" onto a different line.
         git -C "$INSTALL_DIR" merge-base --is-ancestor "$INSTALL_COMMIT" "origin/$BRANCH" 2>/dev/null \
             || fail "commit $INSTALL_COMMIT is not on branch $BRANCH" commit_not_on_branch
-        run_logged "Pinning $INSTALL_COMMIT" git -C "$INSTALL_DIR" checkout "$INSTALL_COMMIT" \
+        # Janitor: the branch moves to the pin (not a detached HEAD), whatever origin/$BRANCH reached meanwhile.
+        run_logged "Pinning $INSTALL_COMMIT" git -C "$INSTALL_DIR" checkout -B "$BRANCH" "$INSTALL_COMMIT" \
             || fail "could not pin commit $INSTALL_COMMIT$(native_detail)" git_checkout_failed
     fi
 }
@@ -1320,6 +1326,304 @@ run_stage() (
     esac
 )
 
+# Janitor: begin -- the fork's layer over upstream's installer (touchpoint install-sh,
+# janitor/overlay.yaml). Bash keeps the last definition of a function, so the functions
+# below replace or wrap upstream's without editing them; janitor_wrap keeps an upstream
+# body callable as upstream_<name>. Visible text is Spanish and never says Hermes:
+# janitor_tr maps upstream's messages on the Linux and macOS paths; one it does not list
+# prints as upstream wrote it. Paths and child-process output pass through untouched.
+janitor_wrap() { eval "upstream_$1() $(declare -f "$1" | sed '1d')"; }
+
+janitor_display_home() {
+    case "$HERMES_HOME" in
+        "$HOME"/*) printf '~/%s' "${HERMES_HOME#"$HOME"/}" ;;
+        *) printf '%s' "$HERMES_HOME" ;;
+    esac
+}
+
+janitor_tr() {
+    local m="$1" x y
+    if [[ "$m" =~ ^(.*)\ \(attempt\ ([0-9]+)\ of\ ([0-9]+)\)$ ]]; then
+        printf '%s (intento %s de %s)' "$(janitor_tr "${BASH_REMATCH[1]}")" "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}"
+        return
+    fi
+    if [[ "$m" =~ ^(.*)\ failed\ \(exit\ ([0-9]+)\)\.\ Last\ output:$ ]]; then
+        printf 'Falló: %s (código de salida %s). Últimas líneas:' "$(janitor_tr "${BASH_REMATCH[1]}")" "${BASH_REMATCH[2]}"
+        return
+    fi
+    case "$m" in
+        # Frames and the stage runner
+        "stage failed (exit "*")") x="${m#stage failed (exit }"; m="la etapa falló (código de salida ${x%)})" ;;
+        "unknown stage: "*) m="Etapa desconocida: ${m#unknown stage: }" ;;
+        "needs user input") m="necesita respuestas tuyas; se hace después" ;;
+        # Platform and prerequisites
+        "unsupported platform: "*) x="${m#unsupported platform: }"; m="Sistema no compatible: ${x%%.*}. En Windows se usa install.ps1." ;;
+        "Termux is installed from its APT repository"*) m="Janitor no se instala en Termux." ;;
+        "git is required. Install it with your system package manager.") m="Hace falta git: instálalo con el gestor de paquetes del sistema." ;;
+        "git is installed but cannot run: "*) m="git está instalado pero no funciona: ${m#git is installed but cannot run: }" ;;
+        "curl is required. Install it with your system package manager.") m="Hace falta curl: instálalo con el gestor de paquetes del sistema." ;;
+        "musl host: "*) m="Sistema con musl: Node.js necesita la libstdc++ del sistema. Instálala (Alpine: apk add libstdc++, Void: xbps-install libstdc++) y vuelve a intentarlo." ;;
+        "Node.js needs libatomic.so.1; sudo may ask for your password to install it") m="Node.js necesita libatomic.so.1: sudo puede pedirte la contraseña para instalarla" ;;
+        "sudo failed; if Node.js fails"*) m="sudo falló; si Node.js no arranca, instala libatomic (Debian/Ubuntu: libatomic1) y vuelve a intentarlo" ;;
+        "prerequisites ok (git, curl)") m="Requisitos listos (git, curl)" ;;
+        "Installing git with Homebrew") m="Instalando git con Homebrew" ;;
+        "git needs Apple's Command Line Tools: "*) m="git necesita las Command Line Tools de Apple: pulsa Instalar en el diálogo de macOS y acepta la licencia" ;;
+        "git needs Apple's Command Line Tools. "*|"Command Line Tools did not finish within 15 minutes. "*|"The developer tools at "*) m="git necesita las Command Line Tools de Apple: ejecuta xcode-select --install y vuelve a abrir la app." ;;
+        "Still waiting for the Command Line Tools install ("*) m="Sigo esperando a las Command Line Tools (${m#Still waiting for the Command Line Tools install (}" ;;
+        # uv and the bootstrap Python
+        "Downloading uv "*) m="Descargando uv ${m#Downloading uv }" ;;
+        "uv ready ("*) m="uv listo (${m#uv ready (}" ;;
+        "no pinned uv "*|"pinned uv staged but does not run on this host") m="Este equipo no es compatible: no hay un uv fijado que funcione en $(uname -s) $(uname -m)." ;;
+        "uv download digest mismatch from "*) m="La descarga de uv no coincide con su huella fijada; no se usó. Vuelve a intentarlo." ;;
+        "failed to download pinned uv from "*|"failed to extract pinned uv archive"|"uv binary not found in the downloaded archive") m="No se pudo descargar uv. Revisa la conexión y vuelve a intentarlo." ;;
+        "Downloading Python "*) m="Descargando Python ${m#Downloading Python }" ;;
+        "bootstrap Python ready; PM prepares the dependency environment") m="Python de arranque listo; las dependencias se instalan en la etapa siguiente" ;;
+        "bootstrap Python installation failed"|"bootstrap Python lookup failed") m="No se pudo instalar el Python de arranque" ;;
+        "bootstrap Python is not executable: "*) m="El Python de arranque no se puede ejecutar: ${m#bootstrap Python is not executable: }" ;;
+        # repository
+        *" is not a usable git checkout "*) x="${m%% is not a usable git checkout *}"; m="$x no es una copia de git utilizable (clonado interrumpido o .git dañado): la aparto en ${m##*; moving it aside to }" ;;
+        "cannot move "*" aside") x="${m#cannot move }"; m="No se pudo apartar ${x% aside}" ;;
+        "Repairing "*" update channel it chose") x="${m#Repairing }"; m="Reparando ${x%% on the *} en el canal de actualización que eligió" ;;
+        "Keeping its checkout: "*) m="Se conserva la copia: la mueve janitor update" ;;
+        "Updating "*" ("*")") x="${m#Updating }"; m="Actualizando ${x% (*} (${m##* (}" ;;
+        "Fetching directory history once (treeless checkout)") m="Descargando una vez el historial de carpetas" ;;
+        "could not fetch the directory history; the next hermes update retries it") m="No se pudo descargar el historial de carpetas; lo reintenta el próximo janitor update" ;;
+        "could not mark "*|"could not disable "*|"could not record the blobless filter in "*) m="No se pudo ajustar la configuración de git de la copia (${m})" ;;
+        "Fetching origin/"*) m="Descargando origin/${m#Fetching origin/}" ;;
+        "git fetch failed"*) m="Falló la descarga con git${m#git fetch failed}" ;;
+        "clearing unmerged index entries from a previous conflict") m="Limpiando el índice de un conflicto anterior" ;;
+        "cannot clear the unmerged index in "*) m="No se pudo limpiar el índice de ${m#cannot clear the unmerged index in }" ;;
+        "Stashing local changes") m="Guardando los cambios locales en el stash" ;;
+        "could not stash local changes in "*) x="${m#could not stash local changes in }"; m="No se pudieron guardar los cambios locales de ${x%%; *}: confírmalos o apártalos y vuelve a intentarlo" ;;
+        "local changes stashed as "*) m="Cambios locales guardados en el stash como ${m#local changes stashed as }" ;;
+        "Checking out "*) m="Sacando ${m#Checking out }" ;;
+        "git checkout failed"*) m="Falló git checkout${m#git checkout failed}" ;;
+        "Fast-forwarding to origin/"*) m="Avanzando hasta origin/${m#Fast-forwarding to origin/}" ;;
+        "cannot count commits before reset"|"cannot identify commits before reset") m="No se pudieron contar los commits locales; no se reinició nada" ;;
+        "cannot back up "*) x="${m#cannot back up }"; m="No se pudieron respaldar ${x%% *} commits locales; no se reinició nada" ;;
+        *" not on origin/"*" backed up to "*) x="${m%% commit(s) *}"; m="$x commits que no están en origin respaldados en ${m##* backed up to }" ;;
+        "List them with: "*) m="Para verlos: ${m#List them with: }" ;;
+        "Resetting to origin/"*) m="Reiniciando a origin/${m#Resetting to origin/}" ;;
+        "git reset failed"*) m="Falló git reset${m#git reset failed}" ;;
+        "not fast-forwardable; reset to origin/"*) m="No se podía avanzar sin más: reiniciado a origin/${m#not fast-forwardable; reset to origin/}" ;;
+        *" exists and is not a Hermes git checkout. "*) m="${m%% exists and is not *} existe y no es una copia de Janitor. Apártala o instala en otra carpeta con --dir <ruta>." ;;
+        "cannot replace empty "*) m="No se pudo reemplazar la carpeta vacía ${m#cannot replace empty }" ;;
+        "cannot stage clone") m="No se pudo preparar el clonado" ;;
+        "Cloning "*" ("*") into "*) x="${m#Cloning }"; y="${x%% (*}"; x="${x#* (}"; m="Clonando $y (${x%%) into *}) en ${x#*) into }" ;;
+        "direct clone failed; trying deferred checkout") m="El clonado directo falló; pruebo a sacar los archivos aparte" ;;
+        "Cloning history") m="Clonando el historial" ;;
+        "git clone failed; no checkout published"*) m="Falló el clonado con git; no se dejó ninguna copia${m#git clone failed; no checkout published}" ;;
+        "commit "*" is not on branch "*) x="${m#commit }"; m="El commit ${x%% is not on branch *} no está en la rama ${m##* is not on branch }" ;;
+        "could not check out "*"; no checkout published"*) x="${m#could not check out }"; m="No se pudo sacar ${x%%; no checkout published*}; no se dejó ninguna copia${m#*; no checkout published}" ;;
+        "cannot publish cloned checkout") m="No se pudo dejar en su sitio la copia clonada" ;;
+        "Hermes Agent cloned") m="Janitor descargado" ;;
+        "Pinning "*) m="Fijando el commit ${m#Pinning }" ;;
+        "could not pin commit "*) m="No se pudo fijar el commit ${m#could not pin commit }" ;;
+        # python-deps
+        "Installing dependencies (hash-verified via uv.lock)") m="Instalando dependencias (verificadas por hash con uv.lock)" ;;
+        "pm install failed") m="Falló la instalación de dependencias" ;;
+        "dependencies installed") m="Dependencias instaladas" ;;
+        # config, products, complete
+        "config prepared in "*) m="Configuración preparada en ${m#config prepared in }" ;;
+        "added ~/.local/bin to PATH in "*) m="Añadido ~/.local/bin al PATH en ${m#added ~/.local/bin to PATH in }" ;;
+        "cannot update PATH in "*) m="No se pudo añadir ~/.local/bin al PATH en ${m#cannot update PATH in }" ;;
+        "Hermes Agent install complete. Run: hermes") m="Instalación de Janitor terminada. Ejecuta: janitor" ;;
+        "Reload your shell to use hermes: open a new terminal, or run: "*) m="Para usar janitor, abre una terminal nueva o ejecuta: ${m#*, or run: }" ;;
+    esac
+    printf '%s' "$m"
+}
+
+log() { printf '%s→%s %s\n' "$C_CYAN" "$C_NC" "$(janitor_tr "$1")"; }
+log_success() { printf '%s✓%s %s\n' "$C_GREEN" "$C_NC" "$(janitor_tr "$1")"; }
+log_warn() { printf '%s⚠%s %s\n' "$C_YELLOW" "$C_NC" "$(janitor_tr "$1")"; }
+log_error() { printf '%s✗%s %s\n' "$C_RED" "$C_NC" "$(janitor_tr "$1")" >&2; }
+
+json_frame() {
+    # The app shows the reason under a failed or skipped stage.
+    local reason="${4:-}"
+    [ -z "$reason" ] || reason="$(janitor_tr "$reason")"
+    if [ -n "$reason" ]; then
+        printf '{"ok":%s,"stage":%s,"skipped":%s,"reason":%s}\n' "$1" "$(json_string "$2")" "$3" "$(json_string "$reason")"
+    else
+        printf '{"ok":%s,"stage":%s,"skipped":%s}\n' "$1" "$(json_string "$2")" "$3"
+    fi
+}
+
+print_banner() {
+    printf '\n%s%s' "$C_MAGENTA" "$C_BOLD"
+    printf '%s\n' "┌─────────────────────────────────────────────────────────┐"
+    printf '%s\n' "│  THE JANITOR · instalador                               │"
+    printf '%s\n' "├─────────────────────────────────────────────────────────┤"
+    printf '%s\n' "│  Tu agente para toda la tecnología. Sin filtro.         │"
+    printf '%s\n' "└─────────────────────────────────────────────────────────┘"
+    printf '%s\n' "$C_NC"
+}
+
+stage_record() {
+    case "$1" in
+        prerequisites) echo "Requisitos del sistema|runtime|false" ;;
+        repository)    echo "Descargar Janitor|runtime|false" ;;
+        venv)          echo "Preparar Python|runtime|false" ;;
+        python-deps)   echo "Instalar dependencias de Python|runtime|false" ;;
+        config)        echo "Preparar el home de Janitor|configuration|false" ;;
+        products)      echo "Instalar el comando janitor y el TUI|runtime|false" ;;
+        setup)         echo "Elegir el proveedor de IA|configuration|true" ;;
+        gateway)       echo "Servicio en segundo plano|configuration|true" ;;
+        desktop)       echo "App de escritorio|runtime|false" ;;
+        complete)      echo "Terminar la instalación|runtime|false" ;;
+    esac
+}
+
+append_shell_path() {
+    local rc="$1" line="$2" pattern="$3"
+    if [ -f "$rc" ] && grep -E "$pattern" "$rc" >/dev/null 2>&1; then
+        return 0
+    fi
+    mkdir -p "$(dirname "$rc")"
+    printf '\n# Janitor command\n%s\n' "$line" >> "$rc" || fail "cannot update PATH in $rc" filesystem_error
+    log_success "added ~/.local/bin to PATH in $rc"
+}
+
+janitor_legacy_home_message() {
+    printf '%s' "Alto ahí: en $HERMES_HOME hay una instalación antigua de Janitor por terminal (janitor-core). Esta versión parte de cero y no adopta nada viejo, así que no toqué nada. Desinstala lo antiguo primero (docs/janitor/desinstalar-instalacion-antigua.md en el repositorio) y vuelve a abrir la app."
+}
+
+# Refusals that must come before anything is written, in every stage and the whole run.
+janitor_preflight() {
+    if [ -d "$HERMES_HOME/janitor-core" ]; then
+        INSTALL_RUN_ID=""  # not even upstream's install receipt goes into the old home
+        fail "$(janitor_legacy_home_message)" legacy_home
+    fi
+    [ -z "$CHANNEL" ] || fail "Janitor sigue solo su canal de versiones, la rama $BRANCH: --channel no se admite." other
+    [ "$INCLUDE_DESKTOP" = false ] || fail "La app de escritorio de Janitor se instala aparte: este instalador no la compila (--include-desktop no se admite)." other
+}
+
+janitor_is_fork_url() {
+    printf '%s' "$1" | tr '[:upper:]' '[:lower:]' \
+        | grep -Eq '^(https://github\.com/|git@github\.com:|ssh://git@github\.com/)reck74/janitor-agent(\.git)?/?$'
+}
+
+janitor_wrap stage_repository
+stage_repository() {
+    # An existing checkout of something else is refused before upstream stashes, fetches or
+    # resets it; HERMES_REPO_URL, when set, names the source on purpose (upstream re-points origin).
+    local origin
+    drop_git_location_env
+    if [ -d "$INSTALL_DIR/.git" ] && [ -z "${HERMES_REPO_URL:-}" ]; then
+        origin="$(git -C "$INSTALL_DIR" config --get remote.origin.url 2>/dev/null)" || origin=""
+        janitor_is_fork_url "$origin" \
+            || fail "$INSTALL_DIR es una copia de git de otro repositorio (${origin:-sin origin}), no de Janitor: no toqué nada. Apártala o instala en otra carpeta con --dir <ruta>." dir_not_checkout
+    fi
+    upstream_stage_repository
+}
+
+# Engine code on the checkout's dependency interpreter, from the bootstrap one, the way
+# upstream's source_completion re-enters it (PM's activation environment). "finish" runs
+# janitor/update_child.py's finish step, the tail `janitor update` ends with; anything
+# else is passed to that interpreter as arguments.
+JANITOR_ENGINE_PY='
+import json, os, subprocess, sys, tempfile
+from pathlib import Path
+root = Path.cwd().resolve()
+sys.path.insert(0, str(root))
+from pm.environments import activation_environment, project_python
+env = activation_environment(root)
+env["HERMES_DISABLE_LAZY_INSTALLS"] = "1"
+python = str(project_python(root))
+def run(*args):
+    return subprocess.call([python, *args], cwd=root, env=env, stdin=subprocess.DEVNULL)
+if sys.argv[1:2] != ["finish"]:
+    sys.exit(run(*sys.argv[1:]))
+with tempfile.TemporaryDirectory(prefix="janitor-install-") as tmp:
+    request, result = Path(tmp, "request.json"), Path(tmp, "result.json")
+    request.write_text(json.dumps({"schema": 1, "root": str(root), "home": os.environ["HERMES_HOME"]}), encoding="utf-8")
+    code = run("-I", "-S", "-u", "-X", "utf8", str(root / "janitor" / "update_child.py"), "finish", str(request), str(result))
+    try:
+        outcome = json.loads(result.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        outcome = {"ok": False, "error": f"el paso terminó con código {code} sin dejar resultado"}
+for warning in outcome.get("warnings") or ():
+    print(f"⚠ {warning}", flush=True)
+if not outcome.get("ok"):
+    Path(sys.argv[2]).write_text(str(outcome.get("error") or "sin detalle"), encoding="utf-8")
+    sys.exit(1)
+'
+janitor_engine() {
+    local boot_py
+    bootstrap_python
+    (cd "$INSTALL_DIR" && "$boot_py" -I -B -X utf8 -c "$JANITOR_ENGINE_PY" "$@")
+}
+
+janitor_wrap stage_config
+stage_config() {
+    # Upstream's folders and templates, then the Janitor seed over them (minimal config.yaml
+    # with cli.expose_on_path: false, SOUL.md, skin, .no-bundled-skills; never .env or a
+    # file the user edited). It needs the dependencies (ruamel), so it runs here, after
+    # python-deps -- whose PM only maintains launchers it already owns (create=False) and
+    # reads no setting this seed writes -- and before products, the first stage that
+    # publishes commands.
+    upstream_stage_config
+    janitor_engine -s -B -X utf8 -m janitor.seed --home "$HERMES_HOME" >/dev/null \
+        || fail "No se pudo preparar el home de Janitor en $HERMES_HOME" seed_failed
+    log_success "Home de Janitor listo en $(janitor_display_home)"
+}
+
+stage_products() {
+    # Not upstream's source_completion: its maintenance (bundled skills, default plugins,
+    # model catalog) and its PATH exposure of hermes* are what Janitor leaves out. The
+    # installer ends the way `janitor update` does (update_child.py finish: the checkout's
+    # own launchers, TUI and web, config migration, skill catalog, install stamp), then
+    # publishes `janitor` with the helper the updater shares (janitor.seed --link-command).
+    local err reason=""
+    err="$(mktemp 2>/dev/null)" || err=""
+    if ! janitor_engine finish "${err:-/dev/null}"; then
+        [ -z "$err" ] || reason="$(cat "$err" 2>/dev/null)" || reason=""
+        rm -f "$err"
+        fail "No se pudo terminar la instalación del motor${reason:+: $reason}" products_build_failed
+    fi
+    rm -f "$err"
+    janitor_engine -s -B -X utf8 -m janitor.seed --link-command "$HOME/.local/bin" \
+        || fail "No se pudo publicar el comando janitor en ~/.local/bin" products_build_failed
+    wire_shell_path
+    log_success "Comando janitor y TUI listos"
+}
+
+stage_desktop() {
+    fail "La app de escritorio de Janitor se instala aparte: este instalador no la compila." other
+}
+
+stage_setup() {
+    # The provider is picked in the app's first start (directive #8); upstream's wizard is not run.
+    [ "$NON_INTERACTIVE" = true ] || log "El proveedor de IA se elige al abrir la app; en una terminal: janitor model"
+}
+
+stage_gateway() {
+    # D5 hook, OFF until F10-49. Upstream installs a login service named hermes-gateway*
+    # (--install-gateway-service: `hermes gateway install --if-missing --start-on-login
+    # --no-start-now`, then `hermes gateway service-status --json`) and saves a refusal with
+    # `hermes gateway install --decline` (--no-gateway-service). Janitor's service must carry
+    # the janitor- prefix (directive #5; owner decision D5: on at login by default, with a
+    # switch), so this stage installs and records nothing yet.
+    if [ "$GATEWAY_SERVICE" = install ]; then
+        STAGE_REASON="servicio en segundo plano no instalado: llega con una versión próxima"
+        log_warn "El arranque de Janitor al iniciar sesión todavía no lo instala este instalador"
+    fi
+}
+
+janitor_wrap stage_complete
+stage_complete() {
+    local link_dir
+    upstream_stage_complete
+    link_dir="$HOME/.local/bin"
+    printf '\n%s%sEn una terminal:%s\n' "$C_CYAN" "$C_BOLD" "$C_NC"
+    printf '   %sjanitor%s                  Abre Janitor en la terminal, con las mismas sesiones que la app\n' "$C_GREEN" "$C_NC"
+    printf '   %sjanitor config%s           Ver o cambiar la configuración\n' "$C_GREEN" "$C_NC"
+    printf '   %sjanitor services list%s    Aplicativos opcionales (necesitan Docker)\n' "$C_GREEN" "$C_NC"
+    printf '   %sjanitor update%s           Actualiza a la última versión publicada\n' "$C_GREEN" "$C_NC"
+    printf '   Tus archivos: %s (configuración, claves y datos); el motor: %s\n' "$(janitor_display_home)" "$INSTALL_DIR"
+}
+# Janitor: end
+
 # Main. Guarded so the script can be SOURCED for its functions (the
 # installer-test harness sources it with --manifest, which must define
 # the functions and stop before main). Under `curl | bash` BASH_SOURCE is
@@ -1346,6 +1650,7 @@ if [ "${BASH_SOURCE[0]:-$0}" = "$0" ]; then
         trap 'install_signal HUP' HUP
     fi
     check_platform
+    janitor_preflight  # Janitor: every stage and the whole run, before anything is written
     trap - EXIT
 
     if [ -n "$STAGE" ]; then

@@ -1,9 +1,17 @@
 """The fork's ``scripts/install.sh`` (touchpoint ``install-sh``), run offline.
 
+Upstream's v1.0 installer bootstraps uv and Python, installs with PM and ends with a
+products stage; the fork's layer (one block plus a few marked lines) keeps the Janitor
+contract on top: the fork on its ``stable`` channel, ``~/.janitor``, no browser and no
+``cua-driver`` in the base, legacy homes refused, the Janitor seed, the ``janitor``
+command and nothing of ``hermes`` on the PATH, Spanish output.
+
 The desktop app drives it stage by stage (``--manifest``, then ``--stage <name>
---non-interactive --json``). These runs use a temp HOME, a fake checkout and,
-for the repository stage, a fake ``git``: nothing is downloaded and the real
-home is never touched.
+--non-interactive --json``). These runs use a temp HOME and stand-ins: a checkout made
+of links to this repository (``engine_checkout``), a uv in the store slot the installer
+looks in, and a "bootstrap Python" that records every call and only runs the real
+interpreter when the stage needs it. The repository stage runs real git against a
+local origin. Nothing is downloaded and the real home is never touched.
 """
 
 from __future__ import annotations
@@ -11,45 +19,131 @@ from __future__ import annotations
 import json
 import os
 import re
-import shutil
+import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 import hermes_yaml as yaml
 
 from janitor.home import ASSETS_ROOT
 from janitor.release_channel import RELEASE_BRANCH
-from tests.janitor.install_sh_harness import (
-    fake_install_dir,
-    run_install_sh,
-    run_stage,
-    stage_frame,
-    tree_snapshot,
-    write_fakes,
-)
+from tests.janitor.install_sh_harness import INSTALL_SH, REPO_ROOT, stage_frame, tree_snapshot, write_fakes
 
 pytestmark = pytest.mark.platforms("linux")
 
+_UV_TARGETS = ("linux-x64", "linux-arm64", "linux-x64-musl", "linux-arm64-musl")
+# Not linked into the stand-in checkout: git state, environments, build output.
+_NOT_LINKED = {".git", "venv", ".venv", "node_modules", ".hermes", "install-stamp.json", "__pycache__"}
 
-def test_manifest_is_json_and_installs_nothing(tmp_path):
+
+def _uv_pin_version() -> str:
+    match = re.search(r'^UV_PIN_VERSION="([^"]+)"', INSTALL_SH.read_text(encoding="utf-8"), re.MULTILINE)
+    assert match, "install.sh no longer declares UV_PIN_VERSION"
+    return match.group(1)
+
+
+def engine_checkout(root: Path) -> Path:
+    """A checkout the config stage can run the real seed from: every top-level entry of this
+    repository linked in, and a ``venv/bin/python`` (what PM's ``project_python`` resolves
+    when no generation is recorded) that runs this test interpreter."""
+    install = root / "install"
+    install.mkdir()
+    for entry in REPO_ROOT.iterdir():
+        if entry.name not in _NOT_LINKED:
+            (install / entry.name).symlink_to(entry)
+    write_fakes(install / "venv" / "bin", {"python": f'#!/bin/sh\nexec "{sys.executable}" "$@"\n'})
+    return install
+
+
+def bootstrap_tools(root: Path, home: Path) -> Path:
+    """A uv in every store slot install.sh may look in, whose ``python find`` answers with a
+    bootstrap Python that logs its argv to ``calls.log`` and stands in for ``-m pm.cli``."""
+    calls = root / "calls.log"
+    python = root / "fakebin" / "python3"
+    write_fakes(python.parent, {
+        "python3": (
+            "#!/bin/sh\n"
+            f'echo "$*" >> "{calls}"\n'
+            'if [ "$1 $2" = "-m pm.cli" ]; then exit 0; fi\n'
+            f'exec "{sys.executable}" "$@"\n'
+        ),
+    })
+    uv = f'#!/bin/sh\ncase "$1" in --version) echo "uv {_uv_pin_version()}" ;; python) echo "{python}" ;; esac\n'
+    for target in _UV_TARGETS:
+        write_fakes(home / "tools" / f"uv-{_uv_pin_version()}-{target}", {"uv": uv})
+    return calls
+
+
+def run_sh(root: Path, *args: str, env: dict | None = None) -> subprocess.CompletedProcess:
+    base = {k: v for k, v in os.environ.items() if not k.startswith(("HERMES_", "GIT_"))}
+    base.update({"HOME": str(root), "SHELL": "/bin/bash", "PATH": "/usr/bin:/bin", "LC_ALL": "C"})
+    base.update(env or {})
+    return subprocess.run(["bash", str(INSTALL_SH), *args], env=base, cwd=str(root),
+                          stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=300, check=False)
+
+
+def stage(root: Path, name: str, install: Path, home: Path, *extra: str, env: dict | None = None):
+    return run_sh(root, "--stage", name, "--non-interactive", "--json", "--dir", str(install),
+                  "--hermes-home", str(home), *extra, env=env)
+
+
+def _ok(result, name: str) -> None:
+    assert stage_frame(result.stdout) == {"ok": True, "stage": name, "skipped": False}, (
+        result.stdout + result.stderr
+    )
+
+
+# ── manifest and channel ──────────────────────────────────────────────────
+
+
+def test_manifest_is_json_in_spanish_and_installs_nothing(tmp_path):
     root = tmp_path / "home"
     root.mkdir()
-    result = run_install_sh(root, "--manifest", "--dir", str(root / "install"), "--hermes-home", str(root / ".janitor"))
+    result = run_sh(root, "--manifest", "--dir", str(root / "install"), "--hermes-home", str(root / ".janitor"))
+
     assert result.returncode == 0, result.stderr
-    manifest = json.loads(result.stdout.strip().splitlines()[-1])
-    names = [stage["name"] for stage in manifest["stages"]]
-    assert {"repository", "venv", "path", "config"} <= set(names)
+    stages = json.loads(result.stdout.strip().splitlines()[-1])["stages"]
+    names = [s["name"] for s in stages]
+    assert {"repository", "venv", "python-deps", "config", "products", "complete"} <= set(names)
+    assert names.index("config") < names.index("products"), names
+    assert not [s["title"] for s in stages if "hermes" in s["title"].lower()], stages
     assert list(root.iterdir()) == []
 
 
-def test_repository_stage_clones_the_fork(tmp_path):
-    """A fake ``git`` records every clone and fails it; fake ``sleep`` skips backoff.
+@pytest.mark.parametrize("args", [("--channel", "stable"), ("--channel", "main"), ("--include-desktop",)])
+def test_upstream_channels_and_the_desktop_build_are_refused_before_any_write(tmp_path, args):
+    """Upstream's ``stable`` channel is the latest vX.Y.Z of upstream: never Janitor's."""
+    root = tmp_path / "home"
+    root.mkdir()
+    result = stage(root, "config", root / "install", root / ".janitor", *args)
 
-    With no ``--branch`` every clone targets the release channel, never ``main``.
-    """
-    bin_dir = tmp_path / "fakebin"
-    bin_dir.mkdir()
+    frame = stage_frame(result.stdout)
+    assert result.returncode != 0 and frame["ok"] is False, result.stdout + result.stderr
+    assert "no se admite" in frame["reason"], frame
+    assert list(root.iterdir()) == []
+
+
+def test_an_inherited_hermes_home_is_not_where_janitor_installs(tmp_path):
+    """A Hermes user's exported HERMES_HOME never redirects the install (nor creates ~/.hermes)."""
+    install = engine_checkout(tmp_path)
+    bootstrap_tools(tmp_path, tmp_path / ".janitor")
+
+    result = run_sh(tmp_path, "--stage", "config", "--non-interactive", "--json", "--dir", str(install),
+                    env={"HERMES_HOME": str(tmp_path / ".hermes")})
+
+    _ok(result, "config")
+    assert (tmp_path / ".janitor" / "config.yaml").is_file()
+    assert not (tmp_path / ".hermes").exists()
+
+
+# ── repository: the fork, on stable, at the signed commit ─────────────────
+
+
+def test_repository_stage_clones_the_fork_on_the_release_channel(tmp_path):
+    """A fake ``git`` records every clone and fails it; fake ``sleep`` skips the backoff."""
     log = tmp_path / "git.log"
-    fakes = {
+    write_fakes(tmp_path / "fakebin", {
         "git": (
             "#!/bin/sh\n"
             f'echo "$@" >> "{log}"\n'
@@ -58,45 +152,157 @@ def test_repository_stage_clones_the_fork(tmp_path):
             "exit 0\n"
         ),
         "sleep": "#!/bin/sh\nexit 0\n",
-    }
-    for name, body in fakes.items():
-        (bin_dir / name).write_text(body, encoding="utf-8")
-        (bin_dir / name).chmod(0o755)
+    })
 
-    result = run_stage(tmp_path, "repository", tmp_path / "install", tmp_path / ".janitor", path_prefix=bin_dir)
+    result = stage(tmp_path, "repository", tmp_path / "install", tmp_path / ".janitor",
+                   env={"PATH": f"{tmp_path / 'fakebin'}:/usr/bin:/bin"})
 
-    assert stage_frame(result.stdout)["ok"] is False
-    clones = [line for line in log.read_text(encoding="utf-8").splitlines() if line.startswith("clone")]
+    frame = stage_frame(result.stdout)
+    assert frame["ok"] is False and "clonado" in frame["reason"], frame
+    clones = [line.split() for line in log.read_text(encoding="utf-8").splitlines() if line.startswith("clone")]
     assert clones, result.stdout + result.stderr
-    assert all("reck74/Janitor-Agent" in line for line in clones), clones
-    assert {"git@github.com:reck74/Janitor-Agent.git", "https://github.com/reck74/Janitor-Agent.git"} <= {
-        word for line in clones for word in line.split()
-    }
-    branches = {line.split()[line.split().index("--branch") + 1] for line in clones}
-    assert branches == {RELEASE_BRANCH}, clones
+    assert {words[-2] for words in clones} == {"https://github.com/reck74/Janitor-Agent.git"}, clones
+    assert {words[words.index("--branch") + 1] for words in clones} == {RELEASE_BRANCH}, clones
+
+
+def _git(*args, cwd: Path) -> str:
+    env = {**{k: v for k, v in os.environ.items() if not k.startswith("GIT_")},
+           "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
+           "GIT_COMMITTER_EMAIL": "t@t", "GIT_CONFIG_NOSYSTEM": "1", "HOME": str(cwd)}
+    return subprocess.run(["git", *args], cwd=cwd, env=env, check=True, capture_output=True,
+                          text=True).stdout.strip()
+
+
+class Origin:
+    """A local origin with a ``stable`` branch that can move forward."""
+
+    def __init__(self, root: Path):
+        self.bare = root / "origin.git"
+        self.work = root / "work"
+        self.work.mkdir()
+        _git("init", "--bare", "-b", "main", str(self.bare), cwd=root)
+        _git("init", "-b", "main", cwd=self.work)
+        _git("remote", "add", "origin", str(self.bare), cwd=self.work)
+
+    def release(self, name: str) -> str:
+        (self.work / "VERSION").write_text(name, encoding="utf-8")
+        _git("add", "VERSION", cwd=self.work)
+        _git("commit", "-m", name, cwd=self.work)
+        _git("push", "-q", "origin", "HEAD:main", f"HEAD:{RELEASE_BRANCH}", cwd=self.work)
+        return _git("rev-parse", "HEAD", cwd=self.work)
+
+    def unreleased(self, name: str) -> str:
+        """A commit on main that stable never reached."""
+        (self.work / "NEXT").write_text(name, encoding="utf-8")
+        _git("add", "NEXT", cwd=self.work)
+        _git("commit", "-m", name, cwd=self.work)
+        _git("push", "-q", "origin", "HEAD:main", cwd=self.work)
+        return _git("rev-parse", "HEAD", cwd=self.work)
+
+
+def _repository(tmp_path, origin: Origin, *extra: str):
+    return stage(tmp_path, "repository", tmp_path / ".janitor" / "hermes-agent", tmp_path / ".janitor",
+                 *extra, env={"HERMES_REPO_URL": str(origin.bare)})
+
+
+def _checkout_state(install: Path) -> tuple[str, str]:
+    return _git("rev-parse", "HEAD", cwd=install), _git("symbolic-ref", "-q", "HEAD", cwd=install)
+
+
+def test_fresh_install_lands_on_the_stable_branch_at_the_signed_commit(tmp_path):
+    """stable moved past the app's commit before the install ran: HEAD is still the app's
+    commit, on the local branch (the update probe follows it), never detached."""
+    origin = Origin(tmp_path)
+    signed = origin.release("1")
+    origin.release("2")
+
+    result = _repository(tmp_path, origin, "--branch", RELEASE_BRANCH, "--commit", signed)
+
+    _ok(result, "repository")
+    install = tmp_path / ".janitor" / "hermes-agent"
+    assert _checkout_state(install) == (signed, f"refs/heads/{RELEASE_BRANCH}")
+    assert _git("rev-parse", "--abbrev-ref", f"{RELEASE_BRANCH}@{{upstream}}", cwd=install) == f"origin/{RELEASE_BRANCH}"
+
+
+def test_repairing_a_checkout_keeps_the_signed_commit_while_stable_moves(tmp_path):
+    origin = Origin(tmp_path)
+    first = origin.release("1")
+    _ok(_repository(tmp_path, origin, "--commit", first), "repository")
+    install = tmp_path / ".janitor" / "hermes-agent"
+    second = origin.release("2")
+    origin.release("3")
+
+    # An app signed at `first` repairs after stable reached 3: back to `first`, on the branch.
+    _ok(_repository(tmp_path, origin, "--commit", first), "repository")
+    assert _checkout_state(install) == (first, f"refs/heads/{RELEASE_BRANCH}")
+    # The app signed at `second` repairs it: exactly `second`, not stable's tip.
+    _ok(_repository(tmp_path, origin, "--commit", second), "repository")
+    assert _checkout_state(install) == (second, f"refs/heads/{RELEASE_BRANCH}")
+
+
+def test_without_a_commit_the_install_follows_the_stable_tip(tmp_path):
+    origin = Origin(tmp_path)
+    tip = origin.release("1")
+    origin.unreleased("main only")
+
+    _ok(_repository(tmp_path, origin), "repository")
+
+    assert _checkout_state(tmp_path / ".janitor" / "hermes-agent") == (tip, f"refs/heads/{RELEASE_BRANCH}")
+
+
+def test_a_commit_stable_never_reached_is_refused(tmp_path):
+    origin = Origin(tmp_path)
+    origin.release("1")
+    loose = origin.unreleased("main only")
+
+    result = _repository(tmp_path, origin, "--commit", loose)
+
+    frame = stage_frame(result.stdout)
+    assert frame["ok"] is False and f"no está en la rama {RELEASE_BRANCH}" in frame["reason"], frame
+    assert not (tmp_path / ".janitor" / "hermes-agent").exists()
+
+
+def test_a_checkout_of_another_repository_is_refused_untouched(tmp_path):
+    install = tmp_path / ".janitor" / "hermes-agent"
+    install.mkdir(parents=True)
+    _git("init", "-b", "main", cwd=install)
+    _git("remote", "add", "origin", "https://github.com/NousResearch/hermes-agent.git", cwd=install)
+    (install / "mine.txt").write_text("trabajo local\n", encoding="utf-8")
+    before = tree_snapshot(install)
+
+    result = stage(tmp_path, "repository", install, tmp_path / ".janitor")
+
+    frame = stage_frame(result.stdout)
+    assert frame["ok"] is False and "no toqué nada" in frame["reason"], frame
+    assert tree_snapshot(install) == before
+
+
+# ── config: the Janitor seed ──────────────────────────────────────────────
 
 
 def test_config_stage_leaves_a_seeded_janitor_home(tmp_path):
-    install = fake_install_dir(tmp_path)
+    install = engine_checkout(tmp_path)
     home = tmp_path / ".janitor"
+    bootstrap_tools(tmp_path, home)
 
-    result = run_stage(tmp_path, "config", install, home)
+    result = stage(tmp_path, "config", install, home)
 
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert stage_frame(result.stdout) == {"ok": True, "stage": "config", "skipped": False}
+    _ok(result, "config")
     config = yaml.safe_load((home / "config.yaml").read_text(encoding="utf-8"))
     assert "janitor" in config["plugins"]["enabled"]
+    # Written before products, the first stage that publishes commands (D2).
+    assert config["cli"]["expose_on_path"] is False
     assert (home / "SOUL.md").read_bytes() == (ASSETS_ROOT / "SOUL.md").read_bytes()
     assert (home / "skins" / "sentry-janitor.yaml").is_file()
     assert (home / ".no-bundled-skills").is_file()
-    # No upstream bundled skill was copied in.
     assert not list((home / "skills").rglob("SKILL.md"))
+    assert not (tmp_path / ".hermes").exists()
 
 
 def test_config_stage_rerun_keeps_user_files(tmp_path):
-    install = fake_install_dir(tmp_path)
+    install = engine_checkout(tmp_path)
     home = tmp_path / ".janitor"
-    home.mkdir()
+    bootstrap_tools(tmp_path, home)
     user = {
         "config.yaml": b"model:\n  default: mine\n",
         "SOUL.md": b"Mi alma.\n",
@@ -105,36 +311,25 @@ def test_config_stage_rerun_keeps_user_files(tmp_path):
     for name, data in user.items():
         (home / name).write_bytes(data)
 
-    result = run_stage(tmp_path, "config", install, home)
+    _ok(stage(tmp_path, "config", install, home), "config")
 
-    assert stage_frame(result.stdout)["ok"] is True, result.stdout + result.stderr
     for name, data in user.items():
-        if name == ".env":
-            # install.sh may append a detected browser override; never drop the key.
-            assert (home / name).read_bytes().startswith(data)
-        else:
-            assert (home / name).read_bytes() == data, name
+        assert (home / name).read_bytes() == data, name
 
 
-def test_path_stage_installs_janitor_and_no_hermes_commands(tmp_path):
-    install = fake_install_dir(tmp_path)
-    link_dir = tmp_path / ".local" / "bin"
-    link_dir.mkdir(parents=True)
-    real_hermes = link_dir / "hermes"
-    real_hermes.write_bytes(b"#!/bin/sh\necho real hermes\n")
+def test_a_seed_that_cannot_run_fails_the_config_stage(tmp_path):
+    install = engine_checkout(tmp_path)
+    home = tmp_path / ".janitor"
+    bootstrap_tools(tmp_path, home)
+    (install / "venv" / "bin" / "python").write_text("#!/bin/sh\nexit 3\n", encoding="utf-8")
 
-    for _ in range(2):  # idempotent
-        result = run_stage(tmp_path, "path", install, tmp_path / ".janitor")
-        assert stage_frame(result.stdout) == {"ok": True, "stage": "path", "skipped": False}, (
-            result.stdout + result.stderr
-        )
+    result = stage(tmp_path, "config", install, home)
 
-    janitor = link_dir / "janitor"
-    assert janitor.is_symlink()
-    assert os.path.basename(os.readlink(janitor)) == "janitor"
-    assert real_hermes.read_bytes() == b"#!/bin/sh\necho real hermes\n"
-    assert not (link_dir / "hermes-agent").exists()
-    assert not (link_dir / "hermes-acp").exists()
+    frame = stage_frame(result.stdout)
+    assert frame["ok"] is False and "home de Janitor" in frame["reason"], frame
+
+
+# ── legacy terminal installs (F1-22) ──────────────────────────────────────
 
 
 def _legacy_home(root):
@@ -150,143 +345,134 @@ def _legacy_home(root):
     return home
 
 
-@pytest.mark.parametrize("stage", ["path", "config"])
-def test_stage_refuses_a_home_with_the_terminal_install(tmp_path, stage):
-    """F1-22: a home with janitor-core is left byte for byte as it was."""
-    install = fake_install_dir(tmp_path)
+@pytest.mark.parametrize("name", ["prerequisites", "repository", "python-deps", "config", "products", "complete"])
+def test_stage_refuses_a_home_with_the_terminal_install(tmp_path, name):
+    """A home with janitor-core is left byte for byte as it was, the checkout too."""
+    install = engine_checkout(tmp_path)
     home = _legacy_home(tmp_path)
     before = tree_snapshot(tmp_path)
 
-    result = run_stage(tmp_path, stage, install, home)
+    result = stage(tmp_path, name, install, home)
 
     assert result.returncode != 0
     frame = stage_frame(result.stdout)
-    assert frame is not None and frame["ok"] is False and frame["stage"] == stage, result.stdout
+    assert frame is not None and frame["ok"] is False and frame["stage"] == name, result.stdout
     reason = frame["reason"]
     assert str(home) in reason and "janitor-core" in reason and "no toqué nada" in reason, reason
     assert reason in result.stderr
     assert tree_snapshot(tmp_path) == before
 
 
-def test_ensure_mode_refuses_a_home_with_the_terminal_install(tmp_path):
-    """``--ensure`` installs packages: it stops at the same guard, before doing anything."""
+def test_the_whole_run_refuses_a_home_with_the_terminal_install(tmp_path):
+    """The ladder stops before its banner, its first stage and its install receipt."""
     home = _legacy_home(tmp_path)
     before = tree_snapshot(tmp_path)
 
-    result = run_install_sh(tmp_path, "--ensure", "node", "--hermes-home", str(home))
+    result = run_sh(tmp_path, "--non-interactive", "--dir", str(home / "hermes-agent"), "--hermes-home", str(home))
 
     assert result.returncode != 0
     assert "janitor-core" in result.stderr and "no toqué nada" in result.stderr
+    assert "THE JANITOR" not in result.stdout
+    assert tree_snapshot(tmp_path) == before
+
+
+def test_the_retired_ensure_mode_writes_nothing(tmp_path):
+    """Upstream v1.0 dropped ``--ensure``: the option is refused before anything happens."""
+    home = _legacy_home(tmp_path)
+    before = tree_snapshot(tmp_path)
+
+    result = run_sh(tmp_path, "--ensure", "node", "--hermes-home", str(home))
+
+    assert result.returncode != 0
     assert tree_snapshot(tmp_path) == before
 
 
 def test_stage_without_the_terminal_install_is_not_refused(tmp_path):
-    install = fake_install_dir(tmp_path)
+    install = engine_checkout(tmp_path)
     home = tmp_path / ".janitor"
-    (tmp_path / ".local" / "bin").mkdir(parents=True)
+    bootstrap_tools(tmp_path, home)
 
-    result = run_stage(tmp_path, "path", install, home)
+    result = stage(tmp_path, "config", install, home)
 
-    assert stage_frame(result.stdout) == {"ok": True, "stage": "path", "skipped": False}, (
-        result.stdout + result.stderr
-    )
+    _ok(result, "config")
     assert "janitor-core" not in result.stdout + result.stderr
 
 
-# ── optional installs: the base installs nothing it was not asked for (F1-26) ──
-
-# Only the system dirs: the developer's ~/.local/bin may hold a real cua-driver,
-# which the node-deps stage would otherwise find and run (`--version`, `manifest`).
-_SYSTEM_PATH = "/usr/bin:/bin"
+# ── optional installs: the base installs nothing it was not asked for (F1-26, F1-29) ──
 
 
-def _node_deps_run(tmp_path, *extra):
-    """The node-deps stage with fake node/npm/uv/curl: each records its argv; curl fails."""
-    install = fake_install_dir(tmp_path)  # no package.json, no ui-tui: npm installs nothing
+def _pm_install_args(tmp_path, *extra) -> tuple[subprocess.CompletedProcess, list[str]]:
+    install = engine_checkout(tmp_path)
     home = tmp_path / ".janitor"
-    calls = tmp_path / "calls.log"
-    record = f'#!/bin/sh\necho "$(basename "$0") $*" >> "{calls}"\n'
-    bin_dir = tmp_path / "fakebin"
-    write_fakes(bin_dir, {
-        "node": record + 'echo v26.12.0\n',
-        "npm": record + 'echo 10.9.0\n',
-        "curl": record + "exit 22\n",
-    })
-    write_fakes(home / "bin", {"uv": record + 'echo "uv 0.0.0"\n'})
-    path = f"{bin_dir}{os.pathsep}{_SYSTEM_PATH}"
-    assert shutil.which("cua-driver", path=path) is None, "a cua-driver on the system PATH skews this test"
-    before = set(os.listdir(tmp_path))
-    result = run_stage(tmp_path, "node-deps", install, home, *extra, path=path)
-    seen = calls.read_text(encoding="utf-8") if calls.exists() else ""
-    return result, seen, set(os.listdir(tmp_path)) - before - {"calls.log"}
+    calls = bootstrap_tools(tmp_path, home)
+    result = stage(tmp_path, "python-deps", install, home, *extra)
+    _ok(result, "python-deps")
+    runs = [line.split() for line in calls.read_text(encoding="utf-8").splitlines() if " pm.cli " in f" {line} "]
+    assert len(runs) == 1, runs
+    return result, runs[0][runs[0].index("pm.cli") + 1:]
 
 
-def test_node_deps_stage_does_not_install_computer_use_by_default(tmp_path):
-    """cua-driver writes ~/.cua-driver (telemetry id), ~/.cursor and ~/.agents: never unasked."""
-    result, seen, new_entries = _node_deps_run(tmp_path)
-
-    assert stage_frame(result.stdout) == {"ok": True, "stage": "node-deps", "skipped": False}, (
-        result.stdout + result.stderr
-    )
-    assert "curl" not in seen and "cua" not in seen, seen
-    assert not new_entries, new_entries  # nothing new in HOME: no .cua-driver, .cursor, .agents
-    assert "cua-driver" in result.stdout  # the user is told it was left out, in Spanish
-    assert "Skipping" not in result.stdout
+def _declined(args: list[str]) -> set[str]:
+    return {args[i + 1] for i, word in enumerate(args) if word == "--without"}
 
 
-def test_node_deps_stage_does_not_install_the_browser_by_default(tmp_path):
-    """The base ships no browser (decision 2.10): no Playwright, no Browser Use, and the user is told."""
-    result, seen, _ = _node_deps_run(tmp_path)
+def test_python_deps_declines_the_browser_and_computer_use_by_default(tmp_path):
+    """PM records the refusal, so later installs and updates keep both off."""
+    _, args = _pm_install_args(tmp_path)
 
-    assert stage_frame(result.stdout)["ok"] is True, result.stdout + result.stderr
-    assert "playwright" not in seen and "browser-use" not in seen, seen
-    assert "la primera vez que Janitor navegue" in result.stdout
-    assert "Browser tools will be unavailable" not in result.stdout
+    assert args[0] == "install"
+    assert _declined(args) == {"agent-browser", "cua-driver"}
 
 
-def test_with_browser_flag_installs_the_browser_use_cli(tmp_path):
-    result, seen, _ = _node_deps_run(tmp_path, "--with-browser")
+@pytest.mark.parametrize(("flag", "kept"), [("--with-browser", "cua-driver"), ("--with-computer-use", "agent-browser")])
+def test_each_optional_tool_is_installed_only_on_request(tmp_path, flag, kept):
+    _, args = _pm_install_args(tmp_path, flag)
 
-    assert any(line.startswith("uv ") and "browser-use" in line for line in seen.splitlines()), seen
-    assert stage_frame(result.stdout)["ok"] is True, result.stdout + result.stderr
-
-
-def test_with_computer_use_flag_runs_the_cua_driver_installer(tmp_path):
-    result, seen, _ = _node_deps_run(tmp_path, "--with-computer-use")
-
-    assert any(line.startswith("curl ") and "cua-driver" in line for line in seen.splitlines()), seen
-    # A failed download stays non-fatal, as upstream designed it.
-    assert stage_frame(result.stdout)["ok"] is True, result.stdout + result.stderr
+    assert _declined(args) == {kept}
 
 
-# ── what the app shows under «Mostrar salida del instalador» ──────────────────
+# ── products and setup: only `janitor`, nothing of upstream's tail ────────
 
-# Words of upstream's English messages and summary; none may survive in a stage
-# the app runs. Paths are removed first (they may legitimately say anything).
+
+def test_setup_and_gateway_stages_touch_nothing(tmp_path):
+    """No upstream wizard; the login service (D5) waits for F10-49 and installs nothing."""
+    install = engine_checkout(tmp_path)
+    home = tmp_path / ".janitor"
+    before = tree_snapshot(tmp_path)
+
+    skipped = stage(tmp_path, "setup", install, home)
+    asked = stage(tmp_path, "gateway", install, home, "--install-gateway-service")
+
+    assert stage_frame(skipped.stdout)["skipped"] is True
+    frame = stage_frame(asked.stdout)
+    assert frame["ok"] is True and "no instalado" in frame["reason"], frame
+    assert tree_snapshot(tmp_path) == before
+
+
+def test_the_desktop_stage_is_refused(tmp_path):
+    result = stage(tmp_path, "desktop", engine_checkout(tmp_path), tmp_path / ".janitor")
+
+    frame = stage_frame(result.stdout)
+    assert frame["ok"] is False and "se instala aparte" in frame["reason"], frame
+
+
+# ── what the app shows under «Mostrar salida del instalador» ──────────────
+
+# Words of upstream's English messages; none may survive in a stage the app runs.
+# Paths are removed first (they may legitimately say anything).
 _ENGLISH = re.compile(
-    r"\b(Created|Setting up|ready|already|Skipping|Could not|found|installed|Installation|"
-    r"Commands|Your files|Reload your shell|Start chatting|Update to latest|Note:)\b"
+    r"\b(ready|installed|complete|prepared|failed|Downloading|Cloning|Fetching|Checking|Pinning|"
+    r"Installing|cloned|Run:|Reload|stage)\b"
 )
 _PATHISH = re.compile(r"(~|/)[^\s:]*")
 
 
-def _visible(stdout: str) -> list[str]:
-    """Lines the installer itself prints: everything except the JSON frame and the
-    `janitor.seed` lines (Python output, not part of install.sh)."""
-    return [
-        line for line in stdout.splitlines()
-        if line.strip() and not line.startswith("{") and not line.lower().startswith("janitor ")
-    ]
+def _visible(text: str) -> list[str]:
+    """Lines the installer prints: everything except the JSON frame."""
+    return [line for line in text.splitlines() if line.strip() and not line.startswith("{")]
 
 
-@pytest.mark.parametrize("stage", ["config", "path", "complete"])
-def test_stage_output_is_spanish_and_never_says_hermes(tmp_path, stage):
-    install = fake_install_dir(tmp_path)
-    home = tmp_path / ".janitor"
-
-    result = run_stage(tmp_path, stage, install, home)
-
-    assert stage_frame(result.stdout)["ok"] is True, result.stdout + result.stderr
+def _assert_spanish(result) -> None:
     lines = _visible(result.stdout + result.stderr)
     assert lines, result.stdout
     words = [_PATHISH.sub("", line) for line in lines]
@@ -294,20 +480,53 @@ def test_stage_output_is_spanish_and_never_says_hermes(tmp_path, stage):
     assert not leaks, leaks
 
 
-def test_complete_stage_suggests_janitor_commands(tmp_path):
-    install = fake_install_dir(tmp_path)
-    result = run_stage(tmp_path, "complete", install, tmp_path / ".janitor")
+def test_stage_output_is_spanish_and_never_says_hermes(tmp_path):
+    install = engine_checkout(tmp_path)
+    home = tmp_path / ".janitor"
+    bootstrap_tools(tmp_path, home)
 
+    for name in ("venv", "python-deps", "config", "complete"):
+        result = stage(tmp_path, name, install, home)
+        _ok(result, name)
+        _assert_spanish(result)
+
+
+def test_repository_output_is_spanish_and_never_says_hermes(tmp_path):
+    origin = Origin(tmp_path)
+    signed = origin.release("1")
+
+    first = _repository(tmp_path, origin, "--commit", signed)
+    origin.release("2")
+    rerun = _repository(tmp_path, origin, "--commit", signed)
+
+    for result in (first, rerun):
+        _ok(result, "repository")
+        # git's own lines pass through (third-party output); the installer's own start with its glyphs.
+        own = [line for line in (result.stdout + result.stderr).splitlines() if line[:1] in "→✓⚠✗"]
+        _assert_spanish(subprocess.CompletedProcess(result.args, 0, "\n".join(own), ""))
+
+
+def test_complete_stage_suggests_janitor_commands(tmp_path):
+    result = stage(tmp_path, "complete", engine_checkout(tmp_path), tmp_path / ".janitor")
+
+    _ok(result, "complete")
     text = re.sub(r"\x1b\[[0-9;]*m", "", result.stdout)
     commands = re.findall(r"^\s+(janitor|hermes)\b", text, re.MULTILINE)
     assert commands and set(commands) == {"janitor"}, text
     assert "source ~/" not in text
 
 
-def test_failed_stage_reason_is_spanish(tmp_path):
+def test_failed_stage_reasons_are_spanish(tmp_path):
     """The app shows the frame's reason under a failed stage."""
-    result = run_stage(tmp_path, "no-such-stage", fake_install_dir(tmp_path), tmp_path / ".janitor")
+    unknown = stage(tmp_path, "no-such-stage", tmp_path / "install", tmp_path / ".janitor")
+    assert stage_frame(unknown.stdout)["reason"] == "Etapa desconocida: no-such-stage"
 
-    frame = stage_frame(result.stdout)
-    assert frame["ok"] is False and not re.search(r"\bexit code\b", frame["reason"]), frame
-    assert str(frame["reason"]).split()[-1].isdigit(), frame
+    # A stage that dies without a reason of its own gets upstream's generic one. The script is
+    # sourced (its documented test entry: functions defined, main skipped) to emit that frame.
+    sourced = subprocess.run(
+        ["bash", "-c", f'source "{INSTALL_SH}" --manifest; JSON=true; STAGE=venv; INSTALL_LADDER=false; stage_result 3'],
+        capture_output=True, text=True, timeout=60, check=False, env={"PATH": "/usr/bin:/bin", "HOME": str(tmp_path)},
+    )
+    frame = stage_frame(sourced.stdout)
+    assert frame == {"ok": False, "stage": "venv", "skipped": False,
+                     "reason": "la etapa falló (código de salida 3)"}, sourced.stdout + sourced.stderr

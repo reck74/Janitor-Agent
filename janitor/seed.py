@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import shlex
 import sys
 import tempfile
 from pathlib import Path
@@ -191,39 +192,105 @@ def ensure_home(home: Optional[Path] = None) -> List[str]:
     return changes
 
 
-def ensure_command_link(link_dir: Path, target: Optional[Path] = None,
-                        platform: str = sys.platform) -> str:
-    """Put ``janitor`` in ``link_dir`` as a symlink to this venv's console script.
+#: Second line of both files :func:`ensure_command_link` writes: a ``janitor`` in the
+#: PATH directory without it was not published here and is left alone.
+COMMAND_MARKER = "# janitor command, published by `python -m janitor.seed --link-command` (do not edit)"
 
-    Returns ``created``, ``updated``, ``unchanged`` or ``kept: <reason>``.
-    A ``janitor`` this installer did not create is left alone, except a
-    dangling link, which is replaced (the new target exists, so the command
-    keeps working). On Windows nothing is touched: symlinks need privileges
-    there and ``scripts/install.ps1`` puts the command on ``PATH`` itself.
+
+def _command_launcher(root: Path, python: Path) -> str:
+    """``<root>/.hermes/bin/janitor``: ``janitor.cli`` as ``__main__`` on PM's store Python.
+
+    The launcher runs the Janitor entry module itself, never upstream's ``hermes`` launcher
+    first: ``janitor update`` is intercepted before ``hermes_bootstrap`` (directive #13), so a
+    stale dependency generation is repaired by Janitor's updater, not by upstream's English
+    tail. ``HERMES_HOME`` gets the value ``janitor.home.resolve_hermes_home`` gives it, for the
+    fallback below. When the store Python is gone (a Python repin this file has not followed
+    yet) it goes through upstream's ``.hermes/bin/hermes``, which every update republishes.
+    """
+    script = (
+        "import os, runpy, sys; "
+        "os.environ.pop('PYTHONHOME', None); os.environ.pop('PYTHONPATH', None); "
+        "os.environ.pop('VIRTUAL_ENV', None); "
+        f"sys.path.insert(0, {str(root)!r}); "
+        "runpy.run_module('janitor.cli', run_name='__main__', alter_sys=True)"
+    )
+    upstream = root / ".hermes" / "bin" / "hermes"
+    return (
+        "#!/bin/sh\n"
+        f"{COMMAND_MARKER}\n"
+        'case "${HERMES_HOME:-}" in "$HOME"/.janitor/profiles/?*) ;; *) HERMES_HOME="$HOME/.janitor" ;; esac\n'
+        "export HERMES_HOME\n"
+        f"if [ -x {shlex.quote(str(python))} ]; then\n"
+        f'    exec {shlex.join([str(python), "-I", "-c", script])} "$@"\n'
+        "fi\n"
+        f'exec {shlex.quote(str(upstream))} --run-module janitor.cli "$@"\n'
+    )
+
+
+def _is_ours(path: Path) -> bool:
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError):
+        return False
+    return len(lines) > 1 and lines[1] == COMMAND_MARKER
+
+
+def _publish(path: Path, body: str) -> bool:
+    """Write ``body`` as an executable script; False when it was already there."""
+    if not path.is_symlink() and _is_ours(path) and path.read_text(encoding="utf-8") == body:
+        return False
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.is_symlink():
+        path.unlink()
+    _atomic_write(path, body.encode("utf-8"), mode=0o755)
+    return True
+
+
+def ensure_command_link(link_dir: Path, root: Optional[Path] = None, *, python: Optional[Path] = None,
+                        platform: str = sys.platform) -> str:
+    """Publish the ``janitor`` command of the checkout ``root`` (default: this one) in ``link_dir``.
+
+    The one helper the installer (``scripts/install.sh``, products stage) and ``janitor update``
+    call, in the shape upstream publishes ``hermes`` (``hermes_cli._launchers``): the
+    checkout's own ``.hermes/bin/janitor`` (:func:`_command_launcher`), rewritten on every
+    call because it names PM's store Python, and in ``link_dir`` a forwarder to it that never
+    changes. Python comes from ``python`` or PM's store (``resolve_store_python``).
+
+    Returns ``created``, ``updated``, ``unchanged`` or ``kept: <reason>``. A ``janitor`` in
+    ``link_dir`` is replaced only when it is this helper's forwarder or a link into ``root``
+    (the ``venv/bin/janitor`` the pre-PM installers linked) or to nothing; anything else is
+    left alone. On Windows nothing is touched: ``scripts/install.ps1`` owns the command there.
     """
     if platform == "win32":
-        return "kept: on Windows the janitor command is installed by install.ps1"
-    target = Path(target or Path(sys.prefix) / "bin" / COMMAND_NAME)
-    if not target.is_file():
-        return f"kept: {target} does not exist"
-    link_dir.mkdir(parents=True, exist_ok=True)
-    link = link_dir / COMMAND_NAME
+        return "kept: en Windows el comando janitor lo instala install.ps1"
+    root = Path(root or REPO_ROOT).resolve()
+    if python is None:
+        from hermes_cli._launchers import resolve_store_python
 
+        python = resolve_store_python(root, publication=True)
+    if python is None:
+        return f"kept: {root} todavía no tiene el Python de PM"
+    launcher = root / ".hermes" / "bin" / COMMAND_NAME
+    _publish(launcher, _command_launcher(root, Path(python)))
+
+    link = link_dir / COMMAND_NAME
     if link.is_symlink():
         current = Path(os.readlink(link))
-        if not current.is_absolute():
-            current = link_dir / current
-        if current == target or (current.exists() and current.resolve() == target.resolve()):
-            return "unchanged"
-        if current.exists():
-            return f"kept: {link} points to {current}"
-        link.unlink()
-        link.symlink_to(target)
-        return "updated"
-    if link.exists():
-        return f"kept: {link} is not a link created by the Janitor installer"
-    link.symlink_to(target)
-    return "created"
+        current = current if current.is_absolute() else link_dir / current
+        if current.exists() and not current.resolve().is_relative_to(root):
+            return f"kept: {link} apunta a {current}"
+        state = "updated"
+    elif link.exists():
+        if not _is_ours(link):
+            return f"kept: {link} no lo publicó Janitor"
+        state = "updated"
+    else:
+        state = "created"
+    forwarder = f"#!/bin/sh\n{COMMAND_MARKER}\nexec {shlex.quote(str(launcher))} \"$@\"\n"
+    return state if _publish(link, forwarder) else "unchanged"
+
+
+_LINK_RESULTS = {"created": "creado", "updated": "actualizado", "unchanged": "sin cambios"}
 
 
 def main(argv: Optional[list] = None) -> int:
@@ -234,13 +301,15 @@ def main(argv: Optional[list] = None) -> int:
         type=Path,
         default=None,
         metavar="DIR",
-        help="only create DIR/janitor pointing at this venv's janitor script",
+        help="only publish the janitor command of this checkout in DIR (see ensure_command_link)",
     )
     args = parser.parse_args(argv)
 
     if args.link_command is not None:
-        result = ensure_command_link(args.link_command.expanduser())
-        print(f"janitor command ({args.link_command}/{COMMAND_NAME}): {result}")
+        link_dir = args.link_command.expanduser()
+        result = ensure_command_link(link_dir)
+        shown = _LINK_RESULTS.get(result, result.removeprefix("kept: ") + "; no se tocó")
+        print(f"Comando janitor en {link_dir / COMMAND_NAME}: {shown}")
         return 0
 
     home = (args.home or janitor_home()).expanduser()

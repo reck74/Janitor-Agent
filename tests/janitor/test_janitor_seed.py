@@ -7,6 +7,7 @@ Hermes' own config loader and skills resolver, the way the backend will.
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import subprocess
 import sys
@@ -282,41 +283,91 @@ def test_seeding_never_creates_a_hermes_home(tmp_path, monkeypatch):
 
 
 # ── janitor command on PATH ────────────────────────────────────────────────
+# The helper the installer (products stage) and `janitor update` share. A stand-in checkout
+# whose janitor.cli prints what it was started with shows what the published command runs.
 
 
 @pytest.fixture
-def venv_script(tmp_path):
-    target = tmp_path / "new-venv" / "bin" / "janitor"
-    target.parent.mkdir(parents=True)
-    target.write_text("#!/bin/sh\n", encoding="utf-8")
-    target.chmod(0o755)
-    return target
+def checkout(tmp_path):
+    root = tmp_path / "checkout"
+    (root / "janitor").mkdir(parents=True)
+    (root / "janitor" / "__init__.py").write_text("", encoding="utf-8")
+    (root / "janitor" / "cli.py").write_text(
+        "import json, os, sys\n"
+        "print(json.dumps({'argv': sys.argv[1:], 'home': os.environ.get('HERMES_HOME'),"
+        " 'pythonpath': os.environ.get('PYTHONPATH')}))\n",
+        encoding="utf-8",
+    )
+    return root.resolve()
+
+
+def _run_command(command: Path, tmp_path: Path, *args: str, **env: str) -> dict:
+    base = {"PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "PYTHONPATH": "/elsewhere", **env}
+    result = subprocess.run([str(command), *args], capture_output=True, text=True, env=base, timeout=60, check=False)
+    assert result.returncode == 0, result.stderr
+    return json.loads(result.stdout.strip().splitlines()[-1])
 
 
 @pytest.mark.platforms("linux")
-def test_command_link_is_created_and_idempotent(tmp_path, venv_script):
+def test_command_is_published_and_idempotent(tmp_path, checkout):
     link_dir = tmp_path / "bin"
-    assert seed.ensure_command_link(link_dir, venv_script) == "created"
-    assert os.readlink(link_dir / "janitor") == str(venv_script)
-    assert seed.ensure_command_link(link_dir, venv_script) == "unchanged"
+    assert seed.ensure_command_link(link_dir, checkout, python=Path(sys.executable)) == "created"
+    assert seed.ensure_command_link(link_dir, checkout, python=Path(sys.executable)) == "unchanged"
+
+    seen = _run_command(link_dir / "janitor", tmp_path, "sessions", "--json")
+    assert seen == {"argv": ["sessions", "--json"], "home": str(tmp_path / ".janitor"), "pythonpath": None}
+    assert (checkout / ".hermes" / "bin" / "janitor").is_file()
 
 
 @pytest.mark.platforms("linux")
-def test_command_link_keeps_the_old_link_without_a_new_target(tmp_path):
-    old = tmp_path / "old-venv" / "bin" / "janitor"
-    old.parent.mkdir(parents=True)
-    old.write_text("#!/bin/sh\n", encoding="utf-8")
+def test_command_keeps_a_janitor_profile_and_drops_a_hermes_home(tmp_path, checkout):
     link_dir = tmp_path / "bin"
-    link_dir.mkdir()
-    (link_dir / "janitor").symlink_to(old)
+    seed.ensure_command_link(link_dir, checkout, python=Path(sys.executable))
+    profile = str(tmp_path / ".janitor" / "profiles" / "investigador")
 
-    result = seed.ensure_command_link(link_dir, tmp_path / "missing" / "janitor")
-    assert result.startswith("kept")
-    assert os.readlink(link_dir / "janitor") == str(old)
+    assert _run_command(link_dir / "janitor", tmp_path, HERMES_HOME=profile)["home"] == profile
+    hermes = _run_command(link_dir / "janitor", tmp_path, HERMES_HOME=str(tmp_path / ".hermes"))
+    assert hermes["home"] == str(tmp_path / ".janitor")
 
 
 @pytest.mark.platforms("linux")
-def test_command_link_leaves_a_foreign_janitor_alone(tmp_path, venv_script):
+def test_command_follows_a_python_repin_and_survives_a_missing_python(tmp_path, checkout):
+    """The PATH entry never changes; the checkout's launcher is rewritten for the new Python, and
+    one left behind by a repin goes through upstream's launcher, which every update republishes."""
+    link_dir = tmp_path / "bin"
+    seed.ensure_command_link(link_dir, checkout, python=Path(sys.executable))
+    forwarder = (link_dir / "janitor").read_bytes()
+    gone = tmp_path / "old-store" / "bin" / "python3"
+
+    assert seed.ensure_command_link(link_dir, checkout, python=gone) == "unchanged"
+    assert (link_dir / "janitor").read_bytes() == forwarder
+    assert str(gone) in (checkout / ".hermes" / "bin" / "janitor").read_text(encoding="utf-8")
+
+    log = tmp_path / "hermes.log"
+    hermes = checkout / ".hermes" / "bin" / "hermes"
+    hermes.write_text(f'#!/bin/sh\necho "$HERMES_HOME $*" > "{log}"\necho "{{}}"\n', encoding="utf-8")
+    hermes.chmod(0o755)
+    _run_command(link_dir / "janitor", tmp_path, "chat")
+    assert log.read_text(encoding="utf-8").split() == [str(tmp_path / ".janitor"), "--run-module", "janitor.cli", "chat"]
+
+
+@pytest.mark.platforms("linux")
+def test_command_replaces_what_this_install_left_and_nothing_else(tmp_path, checkout):
+    """A dangling link, or one into this checkout (the pre-PM ``venv/bin/janitor``), is replaced."""
+    old_venv = checkout / "venv" / "bin" / "janitor"
+    old_venv.parent.mkdir(parents=True)
+    old_venv.write_text("#!/bin/sh\n", encoding="utf-8")
+    for name, target in (("into-checkout", old_venv), ("dangling", tmp_path / "gone" / "janitor")):
+        link_dir = tmp_path / name
+        link_dir.mkdir()
+        (link_dir / "janitor").symlink_to(target)
+        assert seed.ensure_command_link(link_dir, checkout, python=Path(sys.executable)) == "updated", name
+        assert not (link_dir / "janitor").is_symlink()
+        assert _run_command(link_dir / "janitor", tmp_path, "x")["argv"] == ["x"]
+
+
+@pytest.mark.platforms("linux")
+def test_command_leaves_a_foreign_janitor_alone(tmp_path, checkout):
     link_dir = tmp_path / "bin"
     link_dir.mkdir()
     other = tmp_path / "elsewhere" / "janitor"
@@ -326,33 +377,32 @@ def test_command_link_leaves_a_foreign_janitor_alone(tmp_path, venv_script):
     (tmp_path / "bin2").mkdir()
     (tmp_path / "bin2" / "janitor").write_bytes(b"#!/bin/sh\necho mine\n")
 
-    assert seed.ensure_command_link(link_dir, venv_script).startswith("kept")
+    assert seed.ensure_command_link(link_dir, checkout, python=Path(sys.executable)).startswith("kept")
     assert os.readlink(link_dir / "janitor") == str(other)
-    assert seed.ensure_command_link(tmp_path / "bin2", venv_script).startswith("kept")
+    assert seed.ensure_command_link(tmp_path / "bin2", checkout, python=Path(sys.executable)).startswith("kept")
     assert (tmp_path / "bin2" / "janitor").read_bytes() == b"#!/bin/sh\necho mine\n"
 
 
 @pytest.mark.platforms("linux")
-def test_command_link_replaces_a_dangling_link(tmp_path, venv_script):
+def test_command_waits_for_the_managed_python(tmp_path, checkout):
+    """A checkout PM has not provisioned yet publishes nothing."""
     link_dir = tmp_path / "bin"
-    link_dir.mkdir()
-    (link_dir / "janitor").symlink_to(tmp_path / "gone" / "janitor")
-    assert seed.ensure_command_link(link_dir, venv_script) == "updated"
-    assert os.readlink(link_dir / "janitor") == str(venv_script)
+    assert seed.ensure_command_link(link_dir, checkout).startswith("kept")
+    assert not link_dir.exists() and not (checkout / ".hermes").exists()
 
 
-def test_command_link_on_windows_touches_nothing(tmp_path, venv_script):
-    """Windows gets its command from install.ps1: no symlink, not even the directory."""
+def test_command_on_windows_touches_nothing(tmp_path, checkout):
+    """Windows gets its command from install.ps1: nothing written, not even the directory."""
     link_dir = tmp_path / "bin"
-    result = seed.ensure_command_link(link_dir, venv_script, platform="win32")
+    result = seed.ensure_command_link(link_dir, checkout, python=Path(sys.executable), platform="win32")
     assert result.startswith("kept")
-    assert not link_dir.exists()
+    assert not link_dir.exists() and not (checkout / ".hermes").exists()
 
 
 @pytest.mark.platforms("windows")
-def test_command_link_on_a_real_windows_host_touches_nothing(tmp_path, venv_script):
+def test_command_on_a_real_windows_host_touches_nothing(tmp_path, checkout):
     link_dir = tmp_path / "bin"
-    assert seed.ensure_command_link(link_dir, venv_script).startswith("kept")
+    assert seed.ensure_command_link(link_dir, checkout, python=Path(sys.executable)).startswith("kept")
     assert not link_dir.exists()
 
 
