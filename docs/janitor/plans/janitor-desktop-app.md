@@ -28,12 +28,20 @@ pendiente fuera de `main`.
 `stable` apuntan a ese commit. En <https://github.com/reck74/Janitor-Agent/releases/tag/v0.21.5-janitor.2> están el AppImage,
 el instalador de Windows x64, los `.dmg` de macOS (arm64 y x64) y el paquete de Arch. Sigue **sin probar en un Windows ni un Mac real**.
 
-**Última versión publicada: `v0.21.5-janitor.5`** (2026-11-30; etiqueta, release y `stable` en
-`5f59b42f48`, comprobado con `git tag` y `gh release view` el 2026-12-12). Antes salieron la `.3`
-(2026-11-27, `76cd7cc47b`) y la `.4` (2026-11-29, `88d749fc6d`, primera con actualización firmada en
-Linux). **Siguiente: `0.21.5+janitor.6`** (decisión del dueño, entrevista del 2026-12-12), con
-Proyectos (F8) y obreros (F7) desde la `.5`; preparada en la rama `janitor-app/release-janitor-6`
-(versión subida y entrada en `CHANGELOG.md`); la etiqueta `v0.21.5-janitor.6` solo la ordena el dueño. Windows y macOS siguen **sin probar en equipos reales**;
+**Última versión publicada: `v0.21.5-janitor.6`** (2026-12-12), con Proyectos (F8) y obreros (F7)
+desde la `.5`. PR #131 (`janitor-app/release-janitor-6`, commit `f37bf66873`) fusionado en `main`
+el 2026-12-12 (merge `0d2a6a80b7`; «Tests» y «Janitor CI» en verde sobre ese commit, macOS y
+Windows incluidos). El dueño ordenó la etiqueta de forma expresa («Sí, etiqueta»); Claude creó y
+empujó la etiqueta anotada `v0.21.5-janitor.6` sobre `0d2a6a80b7`. El workflow «Janitor Desktop
+release» (run `48991585458`) terminó en verde (prepare, build linux / macos-arm64 / macos-x64 /
+windows-x64, arch-package, release) y fue él, no una persona, quien movió `stable` de `5f59b42f48`
+a `0d2a6a80b7`. Release «Janitor v0.21.5-janitor.6» publicado el 2026-12-12T15:43:13Z, ni borrador
+ni prerelease, con 9 archivos: AppImage, `.dmg` arm64 y x64, instalador de Windows x64, paquete de
+Arch y su fuente, `janitor-update.json`, su firma y `SHA256SUMS`. **Sin verificar:** nadie ha
+instalado ninguno de esos archivos ni ha actualizado una instalación real de la `.5` a la `.6`.
+Antes salieron la `.3` (2026-11-27, `76cd7cc47b`), la `.4` (2026-11-29, `88d749fc6d`, primera con
+actualización firmada en Linux) y la `.5` (2026-11-30, `5f59b42f48`). Windows y macOS siguen
+**sin probar en equipos reales** (solo CI);
 el dueño tiene ambos equipos; F6-13 (guía paso a paso) es propuesta de Claude.
 
 **Qué está hecho.** Fases 1 a 4 y el retiro de lo antiguo (F5-02), en código y pruebas. La
@@ -733,6 +741,7 @@ Windows y macOS (firma de código). WhatsApp como canal.
 | 2026-11-27 | Claude; decisión del dueño | **F8-00 hecha, sin auditar** (prueba previa de Proyectos con la app compilada, sin pantalla): la pestaña queda junto a Sesiones y Bots, el selector de carpetas responde (no se vio el diálogo real) y las sesiones nacen en la carpeta y el agente pedidos (sin enviar mensajes). Hallazgo: «Sesiones» solo muestra las del agente activo. **El dueño decide que muestre por defecto las de todos los agentes** (decisión 15 de [`proyectos.md`](proyectos.md), tarea F8-09). Evidencia en la fila F8-00 de ese documento |
 | 2026-12-01 | Claude (orquestador); recorrido por un subagente Opus | **Hito: Fase 8 (Proyectos), entrega 1: F8-00 a F8-10 auditadas; recorrido de aceptación 2026-12-01: aceptada con salvedades; rama `janitor-app/proyectos-1`, sin PR ni etiqueta todavía; detalle en `docs/janitor/plans/proyectos.md` §6.1** |
 | 2026-12-12 | Dueño del proyecto (entrevista del 2026-12-11/12); registrado por Claude | **43 decisiones del dueño registradas** en cada plan: aquí, sección 9 (y la confirmación de las provisionales de la Fase 6); en [`proyectos.md`](proyectos.md) §7, «Entrevista con el dueño (2026-12-12)»; en [`obreros-claude-codex.md`](obreros-claude-codex.md) §7, decisión 10; y en [`actualizacion-automatica.md`](actualizacion-automatica.md) §7 y §9.4. Destacan: próxima versión `0.21.5+janitor.6` (preparada en el repositorio, sin etiqueta); excepción escrita a la directiva #19 para las skills del repo de un proyecto adoptado (redactada en `AGENTS.md`); aceptación de las entregas 2 y 3 de Proyectos con las pruebas manuales del dueño, como excepción a la regla de §6 de `proyectos.md`. **Declaraciones del dueño sin evidencia registrada:** la prueba real de actualización en Linux (F9-10) y la de memoria con MiniMax (F1-25) «funcionan». Tareas nuevas, todas pendientes: F1-32 a F1-36, F4-08 y F6-13 (aquí), F8-27 a F8-32 y F7-15 a F7-18. F7-10 queda cerrada (semilla sin tocar, propuesta aceptada) y F7-09 pasa a «auditada» (fusionada con el PR #125) |
+| 2026-12-12 | Claude, por orden del dueño | **Publicada `v0.21.5-janitor.6`.** PR #131 fusionado en `main` (merge `0d2a6a80b7`; «Tests» y «Janitor CI» en verde, macOS y Windows incluidos). Con la orden expresa del dueño («Sí, etiqueta»), Claude creó y empujó la etiqueta anotada sobre `0d2a6a80b7`; el workflow «Janitor Desktop release» (run `48991585458`) terminó en verde y movió `stable` de `5f59b42f48` a `0d2a6a80b7`. Release publicado el 2026-12-12T15:43:13Z, ni borrador ni prerelease, con 9 archivos. **Sin verificar:** nadie ha instalado los archivos publicados ni actualizado una instalación real de la `.5` a la `.6`; Windows y macOS siguen sin probar en equipos reales (solo CI) |
 
 ## 9. Decisiones pendientes del dueño
 
@@ -747,7 +756,7 @@ que abren; el valor provisional sigue aplicado hasta que esa tarea se haga.
 | Frase bajo el banner de la bienvenida | La de upstream traducida («Envía el problema…») | **Cerrada el 2026-12-12, entrevista con el dueño:** una frase del personaje → F1-34 (al hacerla se matiza la directiva #18, que dice que esas frases viven solo en el terminal) |
 | Frases nuevas de «pensando» | No aplicadas | **Cerrada el 2026-12-12, entrevista con el dueño:** aplicarlas → F1-35 (el texto de las diez frases no está en el repositorio) |
 | `.claude/agents/janitor-dev-boss-autonomous.md` | Sin tocar | Importa `OpenCodeOrchestrator`, que ya no existe. Borrarlo o reescribirlo |
-| Release | Publicadas de `v0.21.5-janitor.1` a `v0.21.5-janitor.5` (sección 0) | **Cerrada el 2026-12-12, entrevista con el dueño:** la próxima es `0.21.5+janitor.6` (etiqueta `v0.21.5-janitor.6`, que solo ordena el dueño) |
+| Release | Publicadas de `v0.21.5-janitor.1` a `v0.21.5-janitor.6` (sección 0) | **Cerrada el 2026-12-12, entrevista con el dueño:** la próxima es `0.21.5+janitor.6` (etiqueta `v0.21.5-janitor.6`, que solo ordena el dueño). **Publicada el 2026-12-12** por orden expresa del dueño (sección 0) |
 | Prueba de memoria con MiniMax (F1-25) | Sin probar | **Cerrada el 2026-12-12, entrevista con el dueño:** el dueño declara que ya la probó y funciona; sin evidencia registrada (F1-25) |
 | `forget` de WAHA (F4-07) | Borra los resúmenes en vez de enviarlos a la papelera | **Cerrada el 2026-12-12, entrevista con el dueño:** pasar a papelera → F4-08 |
 | Tras actualizar el motor desde la app (F1-21) | Aplicado provisionalmente: la app se reabre sola | Confirmar o volver a «la reabre el usuario» |

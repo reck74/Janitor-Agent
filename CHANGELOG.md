@@ -9,7 +9,7 @@ retiró.
 
 ## Sin publicar
 
-## `0.21.5+janitor.6` — pendiente de etiqueta `v0.21.5-janitor.6` (2026-12-12)
+## `0.21.5+janitor.6` — etiqueta `v0.21.5-janitor.6` (2026-12-12)
 
 ### Añadido
 - **Proyectos**, pestaña nueva junto a Sesiones y Bots: eliges una carpeta y
@@ -65,7 +65,7 @@ retiró.
   la skill automática de un canal), siempre la copia aprobada y solo en agentes
   del equipo.
 
-## `0.21.5+janitor.5` — pendiente de etiqueta `v0.21.5-janitor.5` (2026-11-30)
+## `0.21.5+janitor.5` — etiqueta `v0.21.5-janitor.5` (2026-11-30)
 
 ### Mantenimiento
 - Versión de comprobación de la actualización automática de la app en Linux:
@@ -73,7 +73,7 @@ retiró.
   instalada a mano como punto de partida. Sin cambios funcionales.
 - La prueba real `.4` → `.5` sigue **sin verificar** hasta que la haga el dueño.
 
-## `0.21.5+janitor.4` — pendiente de etiqueta `v0.21.5-janitor.4` (2026-11-29)
+## `0.21.5+janitor.4` — etiqueta `v0.21.5-janitor.4` (2026-11-29)
 
 ### Añadido
 - Actualización automática y firmada de la app en **Linux** (AppImage y paquete
