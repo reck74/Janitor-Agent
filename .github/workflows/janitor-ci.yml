@@ -24,24 +24,24 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
-      - name: Install uv
-        uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9  # v9.0.0
+      - name: Set up locked Python and test dependencies
+        # Upstream's setup-pm, as in tests.yml :: test: the Python and uv
+        # pinned in pm/lock.json and the isolated test environment (dev + test
+        # groups), exported as HERMES_PYTHON for scripts/run_tests.sh.
+        uses: ./.github/actions/setup-pm
         with:
-          enable-cache: true
-          cache-dependency-glob: |
-            pyproject.toml
-            uv.lock
-      - name: Set up Python 3.11
-        run: uv python install 3.11
-      - name: Install dependencies
-        run: uv sync --locked --python 3.11 --extra all --extra dev
+          extras: '["all"]'
+          test-environment: 'true'
+          prune-python-cache: true
       - name: Run Python tests
         # The Janitor suite is the tests/janitor/ directory (AGENTS.md
         # directive #11); tests.yml :: test runs the same directory plus the
         # overlay check through scripts/janitor-sync-verify.sh.
-        run: |
-          source .venv/bin/activate
-          scripts/run_tests.sh tests/janitor/
+        env:
+          OPENROUTER_API_KEY: ""
+          OPENAI_API_KEY: ""
+          NOUS_API_KEY: ""
+        run: scripts/run_tests.sh tests/janitor/
 
   react-tests:
     runs-on: ubuntu-latest
@@ -50,47 +50,58 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
-      - name: Set up Node.js
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020  # v7.0.0
+      - name: Set up the locked Node toolchain
+        # Upstream's setup-pm: the Node, npm and pnpm pinned in pm/lock.json
+        # (the root package.json refuses any other pnpm) and pnpm's store cache.
+        uses: ./.github/actions/setup-pm
         with:
-          node-version: '22'
+          toolchain: node
       - name: Install dependencies
-        # From the root lockfile (ui-tui is an npm workspace): exact versions,
-        # nothing rewritten.
-        run: npm ci --workspace ui-tui --workspace ui-tui/packages/hermes-ink --no-audit --no-fund
+        # From the root pnpm-lock.yaml (ui-tui is a pnpm workspace package):
+        # ui-tui with its workspace dependencies (@hermes/ink, @hermes/shared)
+        # plus the root project, which holds the typechecker (tsrs/typescript).
+        uses: ./.github/actions/retry
+        with:
+          command: pnpm install --frozen-lockfile --filter . --filter "{./ui-tui}..." --ignore-scripts
       - name: Build local packages (hermes-ink)
-        working-directory: ./ui-tui
-        run: npm run build --prefix packages/hermes-ink
+        run: pnpm --dir ui-tui run build:ink
       - name: Type Check
-        # Script renamed from type-check to typecheck in upstream sync
-        # (commit 607078d2c). See MERGE_GUIDE.md §10 for details.
-        working-directory: ./ui-tui
-        run: npm run typecheck
+        run: pnpm --dir ui-tui run typecheck
+      - name: Build
+        # Directive #7: the TUI gate is build + test.
+        run: pnpm --dir ui-tui run build
       - name: Run Tests
-        working-directory: ./ui-tui
-        run: npm test
+        run: pnpm --dir ui-tui test
 
   desktop-overlay:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # setup-pm's cold path builds a Python test environment too.
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
-      - name: Set up Node.js
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020  # v7.0.0
+      - name: Set up the locked Node toolchain and the engine's Python
+        # Upstream's setup-pm, as its js-tests job: Node and pnpm from
+        # pm/lock.json, plus a Python with the engine dependencies.
+        # palette.test.mjs reads hermes_cli.commands with `python -I`, and the
+        # engine imports ruamel.yaml (hermes_yaml), which no runner python3
+        # carries; release-channel/app-version tests run python3 from PATH,
+        # which setup-pm points at the same environment.
+        uses: ./.github/actions/setup-pm
         with:
-          node-version: '26'
-          cache: npm
-      - name: Install npm 12
-        run: npm install --global npm@12.2.2
+          toolchain: all
+          extras: '[]'
+          test-environment: 'true'
       - name: Install apps/desktop dependencies (no install scripts)
         # Only for esbuild: `build.mjs --check` transpiles every patched file
         # with it. Without it the .tsx files are skipped (Node's type
         # stripping covers .ts only). No Electron download is needed.
-        run: npm ci --workspace apps/desktop --ignore-scripts --no-audit --no-fund
+        uses: ./.github/actions/retry
+        with:
+          command: pnpm install --frozen-lockfile --filter "{./apps/desktop}..." --ignore-scripts
       - name: apps/desktop-janitor overlay tests
-        run: node --test apps/desktop-janitor/scripts/build.test.mjs
+        run: PYTHON="$HERMES_PYTHON" node --test apps/desktop-janitor/scripts/build.test.mjs
       - name: Brand patches resolve against apps/desktop (drift detector)
         # Fails with the patch id when an upstream sync moves a patch anchor,
         # and when a patched file no longer transpiles.
@@ -112,19 +123,20 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
-      - name: Set up Node.js
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020  # v7.0.0
+      - name: Set up the locked Node toolchain
+        uses: ./.github/actions/setup-pm
         with:
-          node-version: '26'
-          cache: npm
-      - name: Install npm 12
-        run: npm install --global npm@12.2.2
+          toolchain: node
       - name: Install dependencies
-        run: npm ci
+        # web with its workspace dependencies, plus the root project (tsrs,
+        # typescript and oxlint, which `check` runs).
+        uses: ./.github/actions/retry
+        with:
+          command: pnpm install --frozen-lockfile --filter . --filter "{./web}..." --ignore-scripts
       - name: Check web workspace
-        run: npm run check --workspace web
+        run: pnpm --dir web run check
       - name: Build web dashboard
-        run: npm run build --workspace web
+        run: pnpm --dir web run build
       - name: Verify dashboard artifact
         run: |
           test -f hermes_cli/web_dist/index.html
@@ -544,21 +556,16 @@ jobs:
 
   os-compat:
     # OS-specific portability smoke for the Janitor suite (tests/janitor/).
-    # Adapted from upstream tag v2026.9.24's tests-os.yml — preserves the macOS + Windows
-    # matrix, the uv / Python 3.11 / extras setup, the retry composite, and
-    # the cache-pruning step. The test invocation diverges from upstream on
-    # purpose: upstream runs OS-marked tests via the macos_only /
-    # windows_only pytest markers; Janitor's tests are platform-agnostic
-    # Python, so we want to exercise them on every host. Per the human
-    # amendment (recorded in task-11-brief.md), the two runners dispatch
-    # differently:
-    #   - macos-latest: scripts/run_tests.sh (Janitor's canonical runner —
-    #     per-file subprocess isolation, TZ=UTC, env blanking, venv probe).
-    #   - windows-latest: .venv/Scripts/python.exe -m pytest directly,
-    #     because scripts/run_tests.sh uses POSIX-only process-group handling
-    #     that does not work natively on Windows runners.
-    # Both legs run the whole tests/janitor/ directory (AGENTS.md directive
-    # #11); tests marked linux_only are skipped by tests/conftest.py.
+    # Same setup as upstream v1.0.4's tests-os.yml: setup-pm with the locked
+    # Python and an isolated test environment (HERMES_PYTHON), and
+    # scripts/run_tests.sh on both hosts (since v1.0.x it runs natively on
+    # Windows under Git Bash). The selection diverges from upstream on
+    # purpose: upstream narrows each lane to the files
+    # scripts/ci/list_os_marked_tests.py lists and runs `-m platforms`;
+    # Janitor's tests are mostly platform-agnostic Python, so the whole
+    # tests/janitor/ directory runs on every host (AGENTS.md directive #11).
+    # Tests marked @pytest.mark.platforms("linux") are skipped off Linux by
+    # tests/conftest.py.
     name: Janitor tests on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
@@ -574,36 +581,32 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install uv
-        uses: astral-sh/setup-uv@fac544c07dec837d0ccb6301d7b5580bf5edae39  # v8.2.0
+      - name: Set up locked Python and test dependencies
+        # Same inputs as upstream's tests-os.yml (packages, extras). pnpm (and
+        # with it PM's Node) for the tests that drive node; on Windows PM's
+        # verified Git, prepared once before the per-file parallelism.
+        uses: ./.github/actions/setup-pm
         with:
-          # Pinned for the same reason as upstream tests-os.yml.
-          version: "0.9.28"
-          enable-cache: true
-          cache-dependency-glob: |
-            pyproject.toml
-            uv.lock
+          packages: ${{ runner.os == 'Windows' && 'git,ripgrep,pnpm' || 'ripgrep,pnpm' }}
+          extras: '["all", "telegram", "anthropic", "mistral", "fal", "modal", "daytona", "parallel-web", "keychain"]'
+          test-environment: 'true'
+          prune-python-cache: true
 
-      - name: Set up Python 3.11
-        uses: ./.github/actions/retry
-        with:
-          command: uv python install 3.11
+      - name: Warm PowerShell's module analysis cache
+        # As upstream: every PowerShell child a test spawns (install.ps1,
+        # desktop-update/windows.ps1) reads this cache, which run_tests.sh
+        # forwards; cold, each launch re-analyses every installed module.
+        if: runner.os == 'Windows'
+        timeout-minutes: 3
+        shell: cmd
+        run: powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts\ci\warm_powershell_module_cache.ps1
 
-      - name: Install dependencies
-        uses: ./.github/actions/retry
-        with:
-          command: uv sync --locked --python 3.11 --extra all --extra dev --extra anthropic --extra mistral --extra fal --extra modal --extra daytona --extra parallel-web
-
-      - name: Minimize uv cache
-        run: uv cache prune --ci
-
-      - name: Run Janitor tests (macOS)
-        # Same tests/janitor/ suite as the PR gate, dispatched through Janitor's
-        # runner so per-file subprocess isolation + venv/TZ/env blanks are
-        # honored. Wrapper / skin / HOME assertions live inside these tests;
-        # running them on macOS proves the Janitor-specific code paths work
+      - name: Run Janitor tests
+        # Same tests/janitor/ suite as the PR gate, through the canonical
+        # runner (per-file subprocess isolation, TZ=UTC, PYTHONUTF8=1, env
+        # blanks). Wrapper / skin / HOME assertions live inside these tests;
+        # running them here proves the Janitor-specific code paths work
         # outside ubuntu-latest.
-        if: matrix.os == 'macos-latest'
         shell: bash
         env:
           OPENROUTER_API_KEY: ""
@@ -611,31 +614,13 @@ jobs:
           NOUS_API_KEY: ""
         run: |
           set -euo pipefail
-          scripts/run_tests.sh tests/janitor/ -v
-
-      - name: Run Janitor tests (Windows)
-        # Direct .venv/Scripts/python.exe -m pytest invocation (per the human
-        # amendment in task-11-brief.md) — scripts/run_tests_parallel.py uses
-        # POSIX-only process-group handling and does not work natively on
-        # Windows. The suite and the env blanks / verbosity options are
-        # identical to the macOS leg.
-        if: matrix.os == 'windows-latest'
-        shell: bash
-        env:
-          OPENROUTER_API_KEY: ""
-          OPENAI_API_KEY: ""
-          NOUS_API_KEY: ""
-        run: |
-          set -euo pipefail
-          # Windows Python defaults to cp1252 for Path.read_text() without an
-          # explicit encoding; the fork's scripts/tests carry UTF-8 (arrows,
-          # emoji). UTF-8 mode makes every read_text() site decode as UTF-8.
-          export PYTHONUTF8=1
-          # Put Git Bash ahead of System32 so pytest subprocesses spawning
-          # `bash` get Git Bash instead of the WSL launcher (which exits 1
-          # with "no installed distributions" on hosted runners).
-          export PATH="/c/Program Files/Git/bin:$PATH"
-          .venv/Scripts/python.exe -m pytest tests/janitor/ --tb=short -v
+          if [ "$RUNNER_OS" = Windows ]; then
+            # Put Git Bash ahead of System32 so test subprocesses spawning
+            # `bash` get Git Bash instead of the WSL launcher (which exits 1
+            # with "no installed distributions" on hosted runners).
+            export PATH="/c/Program Files/Git/bin:$PATH"
+          fi
+          scripts/run_tests.sh tests/janitor/ -v --tb=short
 
   # F6-10 (docs/janitor/plans/janitor-desktop-app.md, Fase 6): whether
   # install-e2e has to run, and which branch + commit it installs. The
