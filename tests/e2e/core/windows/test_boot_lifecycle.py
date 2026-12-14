@@ -59,7 +59,9 @@ def test_version_reports_checkout_identity(tmp_path: Path) -> None:
     assert res.returncode == 0, res.tail()
     version = get_version_info().derived_version
     assert version != "unknown", "the checkout must have a readable release or commit identity"
-    assert f"Hermes Agent v{version} (" in res.stdout, (
+    # AGENTS.md directive #12: CLI banner/version assertions must use THE JANITOR v.
+    from janitor_version import display_version
+    assert f"THE JANITOR v{display_version(version)} (" in res.stdout, (
         f"--version does not report this checkout's {version}:\n{res.tail()}")
 
 

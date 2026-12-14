@@ -210,8 +210,10 @@ def format_banner_version_label() -> str:
     from hermes_cli.update_channel import is_canary_tag
 
     stamp = read_install_stamp(get_project_root())
+    from janitor_version import display_version  # JANITOR: banner touchpoint (directive #12)
+
     if stamp.get("distribution") == "desktop-app":
-        label = f"Hermes Agent v{get_version_info().derived_version}"
+        label = f"THE JANITOR v{display_version(get_version_info().derived_version)}"  # JANITOR: banner
         if stamp.get("source") == "commit-build":
             return f"{label} · commit-build · {str(stamp.get('commit') or '')[:12]}"
         if stamp.get("tag"):
@@ -224,7 +226,7 @@ def format_banner_version_label() -> str:
             return f"{label} · installer"
         return label
 
-    base = f"Hermes Agent v{get_version_info().derived_version} ({RELEASE_DATE})"
+    base = f"THE JANITOR v{display_version(get_version_info().derived_version)} ({RELEASE_DATE})"  # JANITOR: banner
     from hermes_cli.config_backend import ConfigBackendUnavailable, user_config_ignored
     from hermes_cli.update_channel import read_channel_config, resolve_update_channel
 

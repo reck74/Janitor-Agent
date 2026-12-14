@@ -35,41 +35,16 @@ def check_packaging():
 
 
 def check_banner(capsys=None):
-    from hermes_cli import __version__
     from hermes_cli import _startup_fast
     from hermes_cli.banner import format_banner_version_label
+    from hermes_cli.version_info import get_version_info
     from janitor.version import display_version
 
-    expected = f"THE JANITOR v{display_version(__version__)}"
+    expected = f"THE JANITOR v{display_version(get_version_info().derived_version)}"
     assert format_banner_version_label().startswith(expected)
     if capsys is not None:
         _startup_fast.print_fast_version_info()
         assert capsys.readouterr().out.startswith(expected)
-
-
-def check_update_channel(monkeypatch, tmp_path):
-    """Once the channel is applied, the passive probe of a local checkout asks
-    for the release branch's tip, not main's."""
-    from hermes_cli import banner
-    from janitor.release_channel import RELEASE_BRANCH, apply_to_engine
-
-    monkeypatch.setattr(banner, "_UPDATE_BRANCH", banner._UPDATE_BRANCH)
-    apply_to_engine()
-    asked: list[str] = []
-    monkeypatch.setattr(banner, "_git_stdout", lambda args, **kw: (
-        "https://github.com/example/janitor.git" if args[:2] == ["remote", "get-url"] else "a" * 40))
-    monkeypatch.setattr(banner, "_github_branch_tip", lambda slug, branch: asked.append(branch) or "a" * 40)
-
-    assert banner._check_via_local_git(tmp_path) == 0
-    assert asked == [RELEASE_BRANCH]
-
-
-def check_mcp_dashboard_endpoints():
-    from hermes_cli.web_routers.mcp import router
-
-    routes = {(m, r.path) for r in router.routes for m in getattr(r, "methods", ())}
-    assert ("POST", "/api/mcp/servers/{name}/discover") in routes
-    assert ("GET", "/api/mcp/servers/{name}/logs") in routes
 
 
 def check_install_sh(tmp_path):
@@ -248,7 +223,7 @@ def check_runtime_copy(tmp_path):
     import os
 
     from agent.i18n import reset_language_cache, t_default
-    from hermes_cli.commands import COMMAND_REGISTRY, localized_description
+    from hermes_cli.web_server_messaging import _telegram_onboarding_error_message as telegram_error
     from janitor import locales
 
     home = os.environ["HERMES_HOME"]
@@ -256,15 +231,14 @@ def check_runtime_copy(tmp_path):
     with open(os.path.join(home, "config.yaml"), "w", encoding="utf-8") as f:
         f.write("display:\n  language: es\n")
     saved = os.environ.pop(locales.ENV_VAR, None)
-    update = next(c for c in COMMAND_REGISTRY if c.name == "update")
     try:
         reset_language_cache()
-        assert localized_description(update) == update.description
-        assert t_default("runtime_copy.gateway.restarted", "Back {x}.", x=1) == "Back 1."
+        assert telegram_error("unauthorized", "x") == "Telegram setup service rejected this request."
+        assert t_default("runtime_copy.version.up_to_date", "Up {x}.", x=1) == "Up 1."
         os.environ[locales.ENV_VAR] = str(locales.build(tmp_path / "locales"))
         reset_language_cache()
-        assert localized_description(update) == "Actualiza Janitor a la última versión"
-        assert t_default("runtime_copy.gateway.restarted", "x").startswith("♻ Gateway reiniciado")
+        assert telegram_error("unauthorized", "x") == "El servicio de configuración de Telegram rechazó la petición."
+        assert t_default("runtime_copy.version.up_to_date", "Up to date") == "Al día"
     finally:
         os.environ.pop(locales.ENV_VAR, None)
         if saved is not None:
@@ -301,8 +275,6 @@ CHECKS = {
     "version": check_version,
     "packaging": check_packaging,
     "banner": check_banner,
-    "update-channel": check_update_channel,
-    "mcp-dashboard-endpoints": check_mcp_dashboard_endpoints,
     "install-sh": check_install_sh,
     "desktop-update-posix": check_desktop_update_posix,
     "desktop-update-ui": check_desktop_update_ui,
@@ -338,8 +310,6 @@ def test_touchpoint_contract(check_id, capsys, tmp_path, monkeypatch):
     check = CHECKS[check_id]
     if check is check_banner:
         check(capsys)
-    elif check is check_update_channel:
-        check(monkeypatch, tmp_path)
     elif check in (check_install_sh, check_desktop_update_posix, check_desktop_update_ui, check_backend_user_copy,
                    check_runtime_copy, check_update_single_flight, check_install_ps1,
                    check_desktop_update_windows):

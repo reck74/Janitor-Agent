@@ -264,6 +264,15 @@ def t(key: str, lang: str | None = None, **format_kwargs: Any) -> str:
         return value
 
 
+# JANITOR: (touchpoint runtime-copy) a call site whose text has no key in upstream's en.yaml offers
+# a catalog key with its inline English as the fallback; a catalog without the key keeps the English.
+def t_default(key: str, english: str, /, **format_kwargs: Any) -> str:
+    text = t(key, **format_kwargs)
+    if text != key:
+        return text
+    return english.format(**format_kwargs) if format_kwargs else english
+
+
 __all__ = [
     "DEFAULT_LANGUAGE",
     "SUPPORTED_LANGUAGES",
@@ -275,4 +284,5 @@ __all__ = [
     "supported_languages",
     "surface_catalog",
     "t",
+    "t_default",  # JANITOR: runtime-copy
 ]

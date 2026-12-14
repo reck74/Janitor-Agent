@@ -70,36 +70,15 @@ touchpoints:
       - hermes_cli/cli_render.py
       - hermes_cli/_startup_fast.py
       - tests/hermes_cli/test_startup_fast_guards.py
+      - tests/hermes_cli/test_chat_launch.py
+      - tests/hermes_cli/test_update_channel_root_scope.py
+      - tests/e2e/core/windows/test_boot_lifecycle.py
+      - tests/e2e/core/windows_update/test_fresh_install_update.py
+      - tests/e2e/core/windows_update/test_paths_and_acls.py
     why: >-
       Version label reads `THE JANITOR v<display_version>`; upstream tests
       asserting the label follow AGENTS.md directive #12.
     verify: test:banner
-    merge: reapply
-    upstream_candidate: true
-
-  - id: update-channel
-    files: [hermes_cli/banner.py]
-    why: >-
-      The passive update probe of a local checkout (`_check_via_local_git`,
-      `_compute_git_banner_state`) compares against the module constant
-      `_UPDATE_BRANCH` instead of a fixed `main`. Upstream's value stays
-      `"main"`, so upstream behaviour is unchanged; Janitor's launcher and
-      plugin set it to the release channel (`janitor/release_channel.py`,
-      branch `stable`) so the banner and the TUI badge announce tagged
-      releases only. The nix embedded-revision path (`_upstream_main_sha`,
-      `_check_via_rev`) is untouched. Every changed line carries `# JANITOR:`.
-    verify: test:update-channel
-    merge: reapply
-    upstream_candidate: true
-
-  - id: mcp-dashboard-endpoints
-    files:
-      - hermes_cli/mcp_config.py
-      - hermes_cli/web_routers/mcp.py
-    why: >-
-      `POST /api/mcp/servers/{name}/discover` (tools with inputSchema) and
-      `GET /api/mcp/servers/{name}/logs` (per-server stderr slice).
-    verify: test:mcp-dashboard-endpoints
     merge: reapply
     upstream_candidate: true
 
@@ -138,25 +117,17 @@ touchpoints:
   - id: runtime-copy
     files:
       - agent/i18n.py
-      - gateway/run_turn.py
-      - gateway/run_notifications.py
-      - hermes_cli/commands.py
-      - hermes_cli/commands_platforms.py
       - hermes_cli/web_server_messaging.py
       - hermes_cli/_startup_fast.py
     why: >-
-      English literals the engine sends to a user with no key in upstream's
-      en.yaml ask the i18n catalog first: `agent.i18n.t_default(key,
-      english)` returns the catalog text, else the inline English, so
-      upstream catalogs give upstream output byte for byte. Call sites: the
-      one-time "no home channel" notice (run_turn), the /update watcher and
-      post-update/restart notices (run_notifications), command descriptions
-      in gateway /help, /commands and the Telegram command menu
-      (`commands.localized_description`), and the Telegram QR pairing errors
-      (web_server_messaging; expired/claimed stay English because the app
-      matches those words in the 410 body), and the `--version` lines after the
-      banner (_startup_fast, also in touchpoint banner). Keys live under `runtime_copy.*`
-      in janitor/locales/es.yaml. Every changed line carries `# JANITOR:`.
+      English literals with no key in upstream's en.yaml ask the catalog first via
+      `agent.i18n.t_default(key, english)` (else the inline English, byte for byte).
+      Call sites: the Telegram QR pairing errors (web_server_messaging; expired/claimed
+      stay English because the app matches those words in the 410 body) and the
+      `--version` lines after the banner (_startup_fast, also in touchpoint banner).
+      Notices and command descriptions are upstream catalog keys since v1.0.x,
+      rebranded by `janitor.locales.brand`. Keys live under `runtime_copy.*` in
+      janitor/locales/es.yaml. Every changed line carries `# JANITOR:`.
     verify: test:runtime-copy
     merge: reapply
     upstream_candidate: true

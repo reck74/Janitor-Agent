@@ -940,8 +940,9 @@ def _build_compact_banner() -> str:
     if os.environ.get("HERMES_FAST_STARTUP_BANNER") == "1":
         from hermes_cli import __release_date__ as _release_date
         from hermes_cli.version_info import get_version_info
+        from janitor_version import display_version  # JANITOR: banner touchpoint (directive #12)
 
-        version_line = t("cli.render.banner_version", version=get_version_info().derived_version, date=_release_date)
+        version_line = f"THE JANITOR v{display_version(get_version_info().derived_version)} ({_release_date})"  # JANITOR: banner
     else:
         version_line = format_banner_version_label()
 

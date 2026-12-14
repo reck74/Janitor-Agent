@@ -12,12 +12,24 @@ launcher (a gateway installed as a systemd/launchd service, ``python -m
 hermes_cli.main ...``) gets it from the Janitor plugin's ``register()``
 through :func:`ensure_exported`.
 
+Upstream's own Spanish catalog says "Hermes" and names ``hermes`` commands in
+hundreds of strings, and rewrites them every release. Rather than freezing a
+copy of each one in the overlay (which would silently keep an outdated text when
+upstream changes it), :func:`brand` rewrites the merged catalog at build time
+with a fixed set of rules, like the desktop build does (directive #17): the
+product name and the command become Janitor's, ``~/.hermes`` becomes the home
+``~/.janitor``. Names that must stay as they are (URLs, ``HERMES_*`` variables,
+Hermes Cloud, Slack's ``/hermes`` command, package and module names, a
+project's own ``.hermes/`` folder) are left alone. Keys the overlay sets are
+taken verbatim.
+
 Stdlib + PyYAML only: the launcher runs this before any ``hermes_*`` import.
 """
 
 from __future__ import annotations
 
 import os
+import re
 import sys
 import threading
 from pathlib import Path
@@ -67,6 +79,52 @@ def merge(base: Any, overlay: Any) -> Any:
     return merged
 
 
+# Brand rules (see the module docstring). Protected spans are matched first and copied as they are.
+_BRAND_KEEP = re.compile(
+    r"https?://\S+"  # URLs (docs, repositories, services)
+    r"|\bHERMES_[A-Z0-9_]+\b"  # environment variables
+    r"|\bHermes Cloud\b"  # hosted service name
+    r"|\bHermes[- ]\d[\w.-]*(?: y \d\b)?"  # Nous Research's Hermes models (Hermes 3, Hermes-4-405B, "Hermes 3 y 4")
+    r"|(?<![\w~])/hermes\b"  # Slack's parent slash command is registered as /hermes
+    r"|\bhermes[-_][A-Za-z0-9_-]+"  # package, module and repository names (hermes-agent, hermes_tools)
+    r"|(?<![~\w])\.hermes\b"  # a project's own .hermes/ folder or .hermes.md file (not the home)
+)
+_BRAND_HOME = re.compile(r"~/\.hermes\b")  # the home, rewritten before a project's .hermes/ is protected
+_BRAND_RULES = (
+    (re.compile(r"\bHermes Agent\b"), "Janitor"),
+    (re.compile(r"\bHermes\b"), "Janitor"),
+    (re.compile(r"\bhermes\b"), "janitor"),  # the command: the janitor launcher passes subcommands through
+)
+
+
+def _brand_text(text: str) -> str:
+    text = _BRAND_HOME.sub("~/.janitor", text)
+    out, last = [], 0
+    for keep in _BRAND_KEEP.finditer(text):
+        out.append(_brand_span(text[last:keep.start()]))
+        out.append(keep.group(0))
+        last = keep.end()
+    out.append(_brand_span(text[last:]))
+    return "".join(out)
+
+
+def _brand_span(text: str) -> str:
+    for pattern, replacement in _BRAND_RULES:
+        text = pattern.sub(replacement, text)
+    return text
+
+
+def brand(node: Any, keep: Any = None) -> Any:
+    """``node`` with every text rewritten by the brand rules, except the leaves ``keep`` (the overlay) sets."""
+    if isinstance(node, dict):
+        kept = keep if isinstance(keep, dict) else {}
+        return {key: value if key in kept and not isinstance(value, dict) else brand(value, kept.get(key))
+                for key, value in node.items()}
+    if isinstance(node, list):
+        return [brand(value) for value in node]
+    return _brand_text(node) if isinstance(node, str) else node
+
+
 def _base_dir(output: Path) -> Path:
     """Upstream's catalogs: a sealed-packaging override (Nix) wins unless it is our own output."""
     override = os.environ.get(ENV_VAR, "").strip()
@@ -102,7 +160,8 @@ def build(output: Path | None = None, base: Path | None = None) -> Path:
         if src.stem in overlays:
             upstream = yaml.safe_load(src.read_text(encoding="utf-8")) or {}
             fork = yaml.safe_load(overlays[src.stem].read_text(encoding="utf-8")) or {}
-            data = yaml.safe_dump(merge(upstream, fork), allow_unicode=True, sort_keys=False, width=1 << 16)
+            data = yaml.safe_dump(brand(merge(upstream, fork), fork), allow_unicode=True, sort_keys=False,
+                                  width=1 << 16)
             _write_if_changed(output / src.name, data.encode("utf-8"))
         else:
             _write_if_changed(output / src.name, src.read_bytes())

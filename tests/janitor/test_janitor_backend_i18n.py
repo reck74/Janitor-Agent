@@ -26,11 +26,15 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 UPSTREAM = REPO_ROOT / "locales"
 
 # Mentions a Spanish user may legitimately read: environment variable names,
-# URLs and third-party product names. Anything else saying "hermes" is a leak.
+# URLs, third-party names and paths the engine really uses (directive #17).
+# Anything else saying "hermes" is a leak.
 _ALLOWED_HERMES = (
     re.compile(r"\bHERMES_[A-Z0-9_]+\b"),  # env var names (HERMES_LANGUAGE, ...)
     re.compile(r"https?://\S+"),  # URLs (docs, repos)
     re.compile(r"\bHermes Cloud\b"),  # hosted service name
+    re.compile(r"\bHermes[- ]\d[\w.-]*(?: y \d\b)?"),  # Nous Research's Hermes models ("Hermes 3 y 4")
+    re.compile(r"\bhermes_tools\b"),  # the module execute_code scripts import by that name
+    re.compile(r"(?<![~\w])\.hermes\b"),  # a project's own .hermes/ folder and .hermes.md file
 )
 # Keys whose "hermes" mention is reasoned and accepted: {flat key: reason}.
 _ALLOWED_KEYS: dict[str, str] = {}
@@ -115,8 +119,19 @@ def test_overlay_brand_fixes_name_live_upstream_keys():
     upstream_en = _load(UPSTREAM / "en.yaml")
     for lang, path in janitor_locales.overlay_files().items():
         assert (UPSTREAM / f"{lang}.yaml").is_file(), f"overlay for a language upstream lacks: {lang}"
-        stale = [k for k in _load(path) if not k.startswith(janitor_locales.FORK_NAMESPACES) and k not in upstream_en]
+        stale = [k for k in _load(path) if not k.startswith(janitor_locales.FORK_NAMESPACES) and k not in upstream_en
+                 and not _describes_a_live_command(k)]
         assert not stale, f"{path.name}: keys not in upstream en.yaml: {stale}"
+
+
+def _describes_a_live_command(key: str) -> bool:
+    """``slash.<name>.description`` for a registered command: ``CommandDef.describe()`` reads it even
+    when upstream's catalogs have no such key (commands added without one)."""
+    from hermes_cli.commands import COMMAND_REGISTRY
+
+    parts = key.split(".")
+    return (len(parts) == 3 and parts[0] == "slash" and parts[2] == "description"
+            and parts[1] in {c.name for c in COMMAND_REGISTRY})
 
 
 def test_merged_spanish_catalog_lacks_no_key_upstream_spanish_has(janitor_spanish):
@@ -201,7 +216,7 @@ def test_upstream_catalogs_keep_upstream_english_copy(upstream_spanish):
 
     exc = _missing_credentials_error()
     assert agent_init_failed_message(exc) == (
-        f"Hermes could not start the assistant for this session. Details: {exc}. "
+        f"Hermes could not start the assistant for this session. Details: {str(exc).rstrip('. ')}. "
         "Check the model and provider with /model, or run `hermes setup` in a terminal to reconfigure.")
     assert turn_error_text("boom", {"layer": "provider", "provider": "minimax"}, recoverable=False) == (
         "The model provider returned an error (minimax). Your message was not answered.\n"

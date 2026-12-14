@@ -10,6 +10,7 @@ on (``Session busy``) are part of the wire contract — keep them.
 
 from __future__ import annotations
 
+import re  # JANITOR: backend-user-copy
 from typing import Any
 
 from persistence import StoreContention
@@ -68,6 +69,41 @@ _TURN_ERROR_DEFAULT = ("The request failed", "Send /retry, or switch with /model
 _DETAIL_LIMIT = 400
 
 
+# JANITOR: (touchpoint backend-user-copy) every sentence below is looked up in the i18n catalog
+# under ``tui_gateway.*`` first; a catalog without the key (upstream's) keeps the English text.
+def _catalog_text(key: str) -> str | None:
+    from agent.i18n import t
+    text = t(key)
+    return None if text == key else text
+
+
+def _copy(key: str, english: str, **fields: Any) -> str:
+    text = _catalog_text(f"tui_gateway.{key}") or english
+    return text.format(**fields) if fields else text
+
+
+# Raw exception text shown after "Details:" that users hit on a normal path (first run without a key).
+_DETAIL_COPY = (
+    (re.compile(r"No usable credentials found for provider '(?P<provider>[^']+)'\. Set (?P<env>[^.]+)\."),
+     "detail.missing_credentials"),
+)
+
+
+def _localized_detail(detail: str) -> str:
+    for pattern, key in _DETAIL_COPY:
+        if (match := pattern.fullmatch(detail)) and (text := _catalog_text(f"tui_gateway.{key}")):
+            return text.format(**match.groupdict())
+    return detail
+
+
+def _turn_copy(surface: dict) -> tuple[str, str]:
+    code, layer = str(surface.get("code") or ""), str(surface.get("layer") or "")
+    key, (title, hint) = (f"code.{code}", _TURN_ERROR_CODE_COPY[code]) if code in _TURN_ERROR_CODE_COPY \
+        else (f"layer.{layer}", _TURN_ERROR_LAYER_COPY[layer]) if layer in _TURN_ERROR_LAYER_COPY \
+        else ("default", _TURN_ERROR_DEFAULT)
+    return _copy(f"turn_error.{key}.title", title), _copy(f"turn_error.{key}.hint", hint)
+
+
 def _identity(surface: dict | None) -> str:
     provider = str((surface or {}).get("provider") or "").strip()
     return f" ({provider})" if provider else ""
@@ -76,30 +112,30 @@ def _identity(surface: dict | None) -> str:
 def turn_error_title(surface: dict | None) -> str:
     """Plain title for a failed turn, picked from ``error_surface`` code then layer."""
     surface = surface if isinstance(surface, dict) else {}
-    title, _ = _TURN_ERROR_CODE_COPY.get(str(surface.get("code") or "")) \
-        or _TURN_ERROR_LAYER_COPY.get(str(surface.get("layer") or "")) or _TURN_ERROR_DEFAULT
+    title, _ = _turn_copy(surface)  # JANITOR: backend-user-copy
     return f"{title}{_identity(surface)}"
 
 
 def turn_error_hint(surface: dict | None, recoverable: bool = True) -> str:
     surface = surface if isinstance(surface, dict) else {}
     code = str(surface.get("code") or "")
-    _, hint = _TURN_ERROR_CODE_COPY.get(code) \
-        or _TURN_ERROR_LAYER_COPY.get(str(surface.get("layer") or "")) or _TURN_ERROR_DEFAULT
+    _, hint = _turn_copy(surface)  # JANITOR: backend-user-copy
     if code in _TURN_ERROR_NO_RETRY_HINT and (not recoverable or surface.get("retryable") is False):
-        return _TURN_ERROR_NO_RETRY_HINT[code]
-    return hint if recoverable else hint.replace("Send /retry", "Pick another model with /model")
+        return _copy(f"turn_error.no_retry.{code}", _TURN_ERROR_NO_RETRY_HINT[code])  # JANITOR: backend-user-copy
+    return hint if recoverable else hint.replace(  # JANITOR: backend-user-copy
+        _copy("turn_error.retry_step", "Send /retry"), _copy("turn_error.switch_step", "Pick another model with /model"))
 
 
 def turn_error_text(error: Any, surface: dict | None = None, *, recoverable: bool = True) -> str:
     """The assistant-slot text for a turn that produced no reply: title, what it means for the
     user, the raw provider detail on its own dimmed-able line, and the next step."""
-    detail = " ".join(str(error or "").split())
+    detail = _localized_detail(" ".join(str(error or "").split()))  # JANITOR: backend-user-copy
     if len(detail) > _DETAIL_LIMIT:
         detail = detail[:_DETAIL_LIMIT - 1] + "…"
-    lines = [f"{turn_error_title(surface)}. Your message was not answered."]
+    lines = [_copy("turn_error.not_answered", "{title}. Your message was not answered.",  # JANITOR: backend-user-copy
+                   title=turn_error_title(surface))]
     if detail:
-        lines.append(f"Details: {detail}")
+        lines.append(_copy("details", "Details: {detail}", detail=detail))  # JANITOR: backend-user-copy
     lines.append(turn_error_hint(surface, recoverable))
     return "\n".join(lines)
 
@@ -135,12 +171,17 @@ def agent_init_failed_message(exc: Any) -> str:
         # `hermes setup`" after it would point away from the install or sign-in step.
         return str(exc)
     detail = str(exc).rstrip(". ")  # resolver messages end in a sentence; no ".." before the hint
+    sentence = " ".join(detail.split()) + "."  # JANITOR: backend-user-copy
+    shown = detail if (local := _localized_detail(sentence)) == sentence else local.rstrip(". ")  # JANITOR: backend-user-copy
     if any(prefix in detail for prefix in _AUTH_LOCK_TIMEOUT_PREFIXES):
-        return (f"Hermes could not start the assistant for this session. Details: {detail}. "
-                "Wait for the other process to release the lock (or exit it — check for a running "
-                "dashboard or background hermes process), then retry.")
-    return (f"Hermes could not start the assistant for this session. Details: {detail}. "
-            "Check the model and provider with /model, or run `hermes setup` in a terminal to reconfigure.")
+        return _copy("agent_init_failed_lock",  # JANITOR: backend-user-copy
+                     "Hermes could not start the assistant for this session. Details: {detail}. "
+                     "Wait for the other process to release the lock (or exit it — check for a running "
+                     "dashboard or background hermes process), then retry.", detail=shown)
+    return _copy("agent_init_failed",  # JANITOR: backend-user-copy
+                 "Hermes could not start the assistant for this session. Details: {detail}. "
+                 "Check the model and provider with /model, or run `hermes setup` in a terminal to reconfigure.",
+                 detail=shown)
 
 
 AGENT_STILL_STARTING = (
