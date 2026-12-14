@@ -106,7 +106,7 @@ class TestJanitorCommand:
              "f\"HERMES_HOME was not set to ~/.janitor: {os.environ['HERMES_HOME']}\""],
             capture_output=True,
             text=True,
-            env={**os.environ, "HOME": str(tmp_path), "HERMES_HOME": str(tmp_path / ".hermes")},
+            env={**os.environ, "HOME": str(tmp_path), "HERMES_HOME": str(tmp_path / ".hermes")}, check=False,
         )
         assert result.returncode == 0, (
             f"HERMES_HOME not set to ~/.janitor in subprocess. "
@@ -132,7 +132,7 @@ class TestJanitorCommand:
                 # production OWASP guard itself is unchanged — it sees a
                 # non-empty HONCHO_API_KEY and returns early.
                 "HOME": str(tmp_path),
-            },
+            }, check=False,
         )
         assert result.returncode in (0, 2), (
             f"`janitor` command not found. Is the package installed? stderr: {result.stderr}"
@@ -157,7 +157,7 @@ class TestJanitorCommand:
                 # production OWASP guard itself is unchanged — it sees a
                 # non-empty HONCHO_API_KEY and returns early.
                 "HOME": str(tmp_path),
-            },
+            }, check=False,
         )
         assert result.returncode in (0, 2), (
             f"janitor --help failed with code {result.returncode}. stderr: {result.stderr}"
@@ -307,7 +307,7 @@ class TestOWASPFailSafe:
 
         def launch(*args):
             return subprocess.run([sys.executable, "-m", "janitor.cli", *args], env=env, cwd=str(tmp_path),
-                                  capture_output=True, text=True, timeout=300, stdin=subprocess.DEVNULL)
+                                  capture_output=True, text=True, timeout=300, stdin=subprocess.DEVNULL, check=False)
 
         blocked = launch("chat", "-q", "hola")
         assert blocked.returncode == 1 and "janitor memory off" in blocked.stderr, blocked.stderr[-2000:]
@@ -426,7 +426,7 @@ class TestJanitorVersionDisplay:
                 # production OWASP guard itself is unchanged — it sees a
                 # non-empty HONCHO_API_KEY and returns early.
                 "HOME": str(tmp_path),
-            },
+            }, check=False,
         )
         from hermes_cli.version_info import _reset_version_info_cache, get_version_info
         from janitor_version import display_version
@@ -472,7 +472,7 @@ class TestLauncherProfiles:
         env["HERMES_HOME"] = str(hermes_home)
         result = subprocess.run(
             [sys.executable, "-c", code, *argv],
-            capture_output=True, text=True, env=env, cwd=str(tmp_path), timeout=180,
+            capture_output=True, text=True, env=env, cwd=str(tmp_path), timeout=180, check=False,
         )
         assert result.returncode == 0, result.stderr
         return result.stdout.strip().splitlines()[-3:]
@@ -482,7 +482,7 @@ class TestLauncherProfiles:
         assert self._resolved(tmp_path, root, "--profile", "coder", "serve") == [str(profile), "-", "coder"]
 
     def test_profile_pinned_hermes_home_is_kept(self, tmp_path):
-        root, profile = self._homes(tmp_path)
+        _root, profile = self._homes(tmp_path)
         assert self._resolved(tmp_path, profile, "serve") == [str(profile), "-", "coder"]
 
     def test_root_home_without_profile_stays_on_the_root(self, tmp_path):
@@ -503,7 +503,7 @@ class TestLauncherCatalog:
         env["HERMES_HOME"] = str(tmp_path / ".janitor")
         result = subprocess.run(
             [sys.executable, "-c", "import sys; sys.argv = ['janitor', *sys.argv[1:]]; import janitor.cli", *argv],
-            capture_output=True, text=True, env=env, cwd=str(tmp_path), timeout=180,
+            capture_output=True, text=True, env=env, cwd=str(tmp_path), timeout=180, check=False,
         )
         assert result.returncode == 0, result.stderr
         return result

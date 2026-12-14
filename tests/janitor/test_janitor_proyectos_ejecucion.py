@@ -39,6 +39,7 @@ from janitor.obreros import procesos, registro
 from janitor.obreros.registro import ahora, escribir_json, nuevo_id
 from janitor.proyectos import adopcion, arranque, copias, ejecucion, ejecutor, equipo, estado, preferencias, tareas
 from janitor.proyectos import registro_tareas as reg
+from datetime import UTC
 
 FICHA = "nombre: Tienda\ndescripcion: Backend de pedidos.\n"
 # Pruebas con repositorios Git reales: sin git en el PATH no tienen sentido, y se dice por qué.
@@ -641,7 +642,7 @@ VIAS = {
     # C1 (ronda 3): la ubicación (HERMES_HOME en el .env movía a mitad de arranque el home y la configuración),
     # las aprobaciones, los hooks, la terminal y la identidad de la sesión. El aviso es temprano; la garantía
     # está en el arranque (test_janitor_proyectos_arranque.py).
-    **{f"env_{v.lower()}": ((lambda v: lambda r, t, m: _env(r, f"{v}=1\n"))(v), f"pone {v} en") for v in (
+    **{f"env_{v.lower()}": ((lambda v: lambda r, t, m: _env(r, f"{v}=1\n"))(v), f"pone {v} en") for v in (  # noqa: PLC3002 -- captures each v
         "HERMES_HOME", "HERMES_PROFILE", "HERMES_CONFIG", "HERMES_ENV", "HERMES_CONFIG_PATH", "HERMES_ENV_PATH",
         "TERMINAL_CWD", "_HERMES_GATEWAY", "HERMES_CRON_SESSION", "HERMES_SESSION_PLATFORM", "HERMES_GATEWAY_SESSION",
         "HERMES_EXEC_ASK", "HERMES_INTERACTIVE", "HERMES_SINGLE_QUERY_SESSION", "HERMES_ACCEPT_HOOKS",
@@ -970,7 +971,7 @@ def test_el_gasto_de_las_tareas_es_el_de_las_ultimas_24_horas(raiz, proyecto):
     viejo = _vivo_ajeno(raiz, agente="a", ruta=proyecto, tokens=90_000, activo=False)
     ruta = ejecucion.base(raiz) / viejo / reg.TRABAJO
     datos = json.loads(ruta.read_text(encoding="utf-8"))
-    datos["creado"] = (datetime.now(timezone.utc) - timedelta(hours=25)).isoformat()
+    datos["creado"] = (datetime.now(UTC) - timedelta(hours=25)).isoformat()
     escribir_json(ruta, datos)
     _vivo_ajeno(raiz, agente="a", ruta=proyecto, tokens=300, activo=False)
     assert ejecucion.uso_de_tareas(_id_de(proyecto), raiz).tokens_ultimas_24h == 300
@@ -1299,7 +1300,7 @@ def test_el_resultado_cuenta_desde_la_primera_sesion_y_el_sobre_es_la_reserva(ra
 # ── Guardar el cambio en la rama ───────────────────────────────────────────
 
 
-def _copia(raiz: Path, proyecto: Path) -> "copias._oc.Copia":
+def _copia(raiz: Path, proyecto: Path) -> copias._oc.Copia:
     plan = copias.planear(proyecto, nuevo_id(), ejecucion.base(raiz))
     return copias.crear(plan, ejecucion.base(raiz))
 
@@ -1377,7 +1378,7 @@ def _objeto_en(proyecto: Path, contenido: bytes) -> bool:
     sha = subprocess.run(["git", "hash-object", "--stdin"], input=contenido, capture_output=True, check=True,
                          env=_ENTORNO_GIT, timeout=ESPERA).stdout.decode().strip()
     return subprocess.run(["git", "-C", str(proyecto), "cat-file", "-e", sha], capture_output=True,
-                          env=_ENTORNO_GIT, timeout=ESPERA).returncode == 0
+                          env=_ENTORNO_GIT, timeout=ESPERA, check=False).returncode == 0
 
 
 def test_lo_que_no_entra_se_decide_antes_de_anadir_y_no_deja_objetos_en_el_git_del_usuario(raiz, proyecto,

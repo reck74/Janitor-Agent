@@ -116,7 +116,7 @@ def test_launcher_main_execs_the_canonical_gateway_with_its_environment(tmp_path
     env["HERMES_HOME"] = str(root)
     code = _LAUNCH.format(argv0=MODULE_ARGV0, args=args)
     result = subprocess.run([sys.executable, "-c", code], env=env, cwd=str(tmp_path),
-                            capture_output=True, text=True, timeout=300)
+                            capture_output=True, text=True, timeout=300, check=False)
     assert result.returncode == 0, result.stderr[-2000:]
     seen = json.loads(result.stdout.strip().splitlines()[-1])
 

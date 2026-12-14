@@ -53,7 +53,7 @@ def test_handoff_without_janitor_script_still_runs_hermes_update(tmp_path):
 # ---------------------------------------------------------------------------
 
 # Records how it was launched, then stays up like an app that booted.
-_FAKE_APPIMAGE = """#!/bin/bash
+_FAKE_APPIMAGE = """#!/usr/bin/env bash
 printf '%s\\n' "$PWD" "$@" > "$JANITOR_TEST_APPIMAGE_RECORD"
 echo $$ > "$JANITOR_TEST_APPIMAGE_RECORD.pid"
 exec sleep 30
@@ -144,7 +144,7 @@ def test_an_untrustworthy_appimage_value_is_ignored(tmp_path, appimage, kind):
 @pytest.mark.platforms("linux")
 def test_an_appimage_that_dies_at_once_downgrades_to_reopen_by_hand(tmp_path, appimage):
     path, record = appimage
-    path.write_text("#!/bin/bash\nexit 1\n", encoding="utf-8")
+    path.write_text("#!/usr/bin/env bash\nexit 1\n", encoding="utf-8")
 
     seen = _from_appimage(tmp_path, str(path), record)
 

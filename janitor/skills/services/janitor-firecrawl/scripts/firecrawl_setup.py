@@ -319,7 +319,7 @@ def http_status(url: str, *, data: bytes | None = None, timeout: float = 5.0) ->
     req = urllib.request.Request(url, data=data, method="POST" if data is not None else "GET",
                                  headers={"Content-Type": "application/json"} if data is not None else {})
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310 — loopback URL we built
+        with urllib.request.urlopen(req, timeout=timeout) as resp:  # loopback URL we built
             return resp.status, resp.read(65536)
     except urllib.error.HTTPError as exc:
         return exc.code, b""
@@ -586,7 +586,7 @@ def cmd_deploy(args, homes: Homes) -> int:
         failing = failing or [API_CONTAINER]
         doc["reason"] = "health_timeout"
         doc["failing"] = [{"container": n, **states[n], "log_tail": tail(
-            (lambda p: (p.stdout or "") + (p.stderr or ""))(run(["docker", "logs", "--tail", "30", n])), 30)}
+            (lambda p: (p.stdout or "") + (p.stderr or ""))(run(["docker", "logs", "--tail", "30", n])), 30)}  # noqa: PLC3002 -- binds one `docker logs` result to read stdout and stderr
             for n in failing]
         hint("Firecrawl no respondió. Los volúmenes se conservan; re-ejecutar deploy reutiliza los datos.")
     return finish(doc)
@@ -645,7 +645,7 @@ def find_hermes_python() -> list[str] | None:
         from pm.environments import selected_venv, venv_command
 
         argv = venv_command(REPO_ROOT, selected_venv(REPO_ROOT))
-    except Exception:  # an install tree PM cannot read: no engine to re-launch under
+    except Exception:  # health: allow BLE001 -- an install tree PM cannot read: no engine to re-launch under
         return None
     return argv if argv and Path(argv[0]).is_file() and os.access(argv[0], os.X_OK) else None
 
@@ -677,7 +677,7 @@ def hermes_resolution() -> dict:
             direct = provider._get_direct_firecrawl_config()
             return {"ok": True, "search_backend": wt._get_search_backend(), "extract_backend": wt._get_extract_backend(),
                     "api_url": (direct[1].get("api_url") if direct else None)}
-    except Exception as exc:  # noqa: BLE001 — diagnostic only; never blocks
+    except Exception as exc:  # health: allow BLE001 -- diagnostic only; never blocks
         return {"ok": None, "error": f"{exc.__class__.__name__}: {exc}"[:300]}
 
 

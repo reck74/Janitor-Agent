@@ -53,7 +53,7 @@ def _is_executable(path: Path) -> bool:
         ["git", "ls-files", "-s", "--", str(path.relative_to(REPO_ROOT))],
         capture_output=True,
         text=True,
-        cwd=REPO_ROOT,
+        cwd=REPO_ROOT, check=False,
     )
     if staged.returncode == 0 and staged.stdout:
         return staged.stdout.startswith("100755")
@@ -305,7 +305,7 @@ def _janitor(root, *args, env=None):
         text=True,
         env=env or launcher_env(root),
         cwd=str(root),
-        timeout=180,
+        timeout=180, check=False,
     )
 
 

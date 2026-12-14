@@ -77,14 +77,14 @@ def janitor_root() -> Path:
     return Path(get_default_hermes_root())
 
 
-def profile_names() -> List[str]:
+def profile_names() -> list[str]:
     """``default`` (the main agent) and every live named profile."""
     from hermes_cli.profiles import list_profile_names
 
     return list_profile_names()
 
 
-def resolve_profile(name) -> Tuple[str, Path]:
+def resolve_profile(name) -> tuple[str, Path]:
     """``(name, directory)`` of the existing profile called exactly ``name``.
 
     No normalisation: the screen only sends back names it received.
@@ -122,7 +122,7 @@ def _profile_row(name: str, home: Path) -> dict:
     }
 
 
-def profiles_view() -> List[dict]:
+def profiles_view() -> list[dict]:
     from hermes_cli.profiles import get_profile_dir
 
     rows = []
@@ -196,7 +196,7 @@ def skills_view(name: str) -> dict:
     }
 
 
-def _validated_ids(ids) -> List[str]:
+def _validated_ids(ids) -> list[str]:
     if not isinstance(ids, list) or len(ids) > MAX_SKILLS:
         raise InvalidSkills("skills must be a list of catalog ids")
     if not all(isinstance(sid, str) for sid in ids):
@@ -205,7 +205,7 @@ def _validated_ids(ids) -> List[str]:
     unknown = [sid for sid in ids if sid not in known]
     if unknown:
         raise InvalidSkills(f"not in the catalog: {', '.join(unknown[:5])}")
-    out: List[str] = []
+    out: list[str] = []
     for sid in ids:
         if sid not in out:
             out.append(sid)
@@ -257,7 +257,7 @@ def templates_view() -> dict:
     return {"plantillas": templates, "perfiles": profiles_view()}
 
 
-def _template_names() -> List[str]:
+def _template_names() -> list[str]:
     from janitor import profile_templates as pt
 
     return [t.name for t in pt.list_templates()]
@@ -346,7 +346,7 @@ def create_agent(template, name, copy_credentials: bool = True) -> dict:
                 argv,
                 capture_output=True, text=True, encoding="utf-8", errors="replace",
                 timeout=CREATE_TIMEOUT, env=_child_env(root),
-                cwd=str(root), stdin=subprocess.DEVNULL,
+                cwd=str(root), stdin=subprocess.DEVNULL, check=False,
             )
         except subprocess.TimeoutExpired:
             return {"ok": False, "error": ERR_TIMEOUT}

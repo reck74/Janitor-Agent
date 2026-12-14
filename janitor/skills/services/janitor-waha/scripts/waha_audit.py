@@ -42,7 +42,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from waha_common import (  # noqa: E402
+from waha_common import (
     DEFAULT_RETENTION_DAYS,
     DEFAULT_WINDOW_DAYS,
     MAX_RETENTION_DAYS,
@@ -119,7 +119,7 @@ def seconds(value) -> float | None:
 def iso(ts: float | None) -> str | None:
     if ts is None:
         return None
-    return _dt.datetime.fromtimestamp(ts, _dt.timezone.utc).isoformat(timespec="seconds")
+    return _dt.datetime.fromtimestamp(ts, _dt.timezone.utc).isoformat(timespec="seconds")  # noqa: UP017 -- the script supports Python 3.10 (SKILL.md)
 
 
 def chat_names(base: str, key: str, session: str, limit: int) -> list[dict]:
@@ -199,7 +199,7 @@ def cmd_status(profile: Path, state: dict, args) -> dict:
 
 
 def cmd_ack_privacy(profile: Path, state: dict, args) -> dict:
-    state["privacy_ack"] = _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds")
+    state["privacy_ack"] = _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds")  # noqa: UP017 -- the script supports Python 3.10 (SKILL.md)
     save_state(profile, state)
     return {"command": "ack-privacy", "ok": True, "privacy_ack": state["privacy_ack"]}
 
@@ -287,7 +287,7 @@ def cmd_save(profile: Path, state: dict, args) -> dict:
                       f"Un hallazgo es un resumen, no un volcado: máximo {MAX_FINDING_CHARS} caracteres.",
                       length=len(text))
     chats = [validate_chat_id(c) for c in args.chat or []]
-    now = _dt.datetime.now(_dt.timezone.utc)
+    now = _dt.datetime.now(_dt.timezone.utc)  # noqa: UP017 -- the script supports Python 3.10 (SKILL.md)
     folder = findings_dir(profile)
     name = f"{now.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(3)}.json"
     atomic_write(folder / name, json.dumps({"saved_at": now.isoformat(timespec="seconds"), "chats": chats,

@@ -72,8 +72,8 @@ class Created:
     name: str
     path: Path
     template: str
-    skills: List[str] = field(default_factory=list)
-    env_keys: List[str] = field(default_factory=list)
+    skills: list[str] = field(default_factory=list)
+    env_keys: list[str] = field(default_factory=list)
 
 
 def _load(directory: Path) -> Template:
@@ -101,7 +101,7 @@ def _load(directory: Path) -> Template:
     )
 
 
-def list_templates(root: Path = TEMPLATES_ROOT) -> List[Template]:
+def list_templates(root: Path = TEMPLATES_ROOT) -> list[Template]:
     return [_load(d) for d in sorted(root.iterdir()) if (d / "template.yaml").is_file()] if root.is_dir() else []
 
 
@@ -145,7 +145,7 @@ def _serving(home_root: Path) -> Iterator[None]:
             os.environ["HERMES_HOME"] = previous
 
 
-def provider_env_keys(config: dict) -> List[str]:
+def provider_env_keys(config: dict) -> list[str]:
     """The ``.env`` variables the model provider of ``config`` reads: its API keys and base URL."""
     model = config.get("model")
     provider = model.get("provider") if isinstance(model, dict) else None
@@ -155,7 +155,7 @@ def provider_env_keys(config: dict) -> List[str]:
     from hermes_cli.providers import get_provider, normalize_provider
 
     canonical = normalize_provider(str(provider))
-    keys: List[str] = list(_UNREGISTERED_PROVIDER_KEYS.get(canonical, ()))
+    keys: list[str] = list(_UNREGISTERED_PROVIDER_KEYS.get(canonical, ()))
     # A custom endpoint (``providers.<name>``) names its own key variable.
     custom = (config.get("providers") or {}).get(str(provider))
     if isinstance(custom, dict):
@@ -171,7 +171,7 @@ def provider_env_keys(config: dict) -> List[str]:
     return keys
 
 
-def _env_values(path: Path) -> Dict[str, str]:
+def _env_values(path: Path) -> dict[str, str]:
     if not path.is_file():
         return {}
     from dotenv import dotenv_values
@@ -179,7 +179,7 @@ def _env_values(path: Path) -> Dict[str, str]:
     return {k: v for k, v in (dotenv_values(path, encoding="utf-8-sig") or {}).items() if v and v.strip()}
 
 
-def _copy_provider_env(root_env: Path, profile_env: Path, keys: List[str]) -> List[str]:
+def _copy_provider_env(root_env: Path, profile_env: Path, keys: list[str]) -> list[str]:
     values = _env_values(root_env)
     copied = [k for k in keys if k in values]
     if not copied:

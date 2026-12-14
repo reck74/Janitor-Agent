@@ -213,7 +213,7 @@ def archivos_env(home: Path) -> list[tuple[Path, bool]]:
 
     try:
         gestionada = managed_scope.get_managed_dir()
-    except Exception as exc:  # noqa: BLE001 — sin saber cuál es, no se puede leer
+    except Exception as exc:  # health: allow BLE001 -- sin saber cuál es, no se puede leer
         raise _no_se_puede("el ámbito gestionado (HERMES_MANAGED_DIR)", exc) from exc
     if gestionada is not None:
         rutas.append((gestionada / ".env", True))

@@ -57,12 +57,12 @@ class Overlay:
                 return touchpoint.id
         return None
 
-    def undeclared(self, changed_paths: Iterable[str]) -> List[str]:
+    def undeclared(self, changed_paths: Iterable[str]) -> list[str]:
         return sorted(p for p in set(changed_paths) if self.owner_of(p) is None)
 
 
 @lru_cache(maxsize=256)
-def _glob_regex(pattern: str) -> "re.Pattern[str]":
+def _glob_regex(pattern: str) -> re.Pattern[str]:
     out = []
     i = 0
     while i < len(pattern):
@@ -127,7 +127,7 @@ def load_overlay(path: Path = OVERLAY_PATH) -> Overlay:
         return parse_overlay(yaml.safe_load(f) or {})
 
 
-def changed_paths(base: str, repo: Path = REPO_ROOT) -> List[str]:
+def changed_paths(base: str, repo: Path = REPO_ROOT) -> list[str]:
     """Paths that differ between ``base`` and the working tree (incl. deletions)."""
     result = subprocess.run(
         ["git", "diff", "--name-only", "--no-renames", base],
@@ -173,7 +173,7 @@ def _cmd_list(_args: argparse.Namespace) -> int:
     return 0
 
 
-def main(argv: Optional[List[str]] = None) -> int:
+def main(argv: Optional[list[str]] = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m janitor.overlay")
     sub = parser.add_subparsers(dest="command", required=True)
     check = sub.add_parser("check", help="fail on undeclared divergences from upstream")

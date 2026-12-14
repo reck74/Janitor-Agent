@@ -25,7 +25,7 @@ def test_bootstrap_module_is_packaged_for_janitor_entrypoint(tmp_path):
         [sys.executable, "-c", "import janitor.update_bootstrap as m; print(callable(m.run_update))"],
         cwd=tmp_path,
         capture_output=True,
-        text=True,
+        text=True, check=False,
     )
 
     assert result.returncode == 0, result.stderr
@@ -75,7 +75,7 @@ def test_update_intercept_runs_before_hermes_imports():
     )
     r = subprocess.run(
         [sys.executable, "-c", probe],
-        capture_output=True, text=True,
+        capture_output=True, text=True, check=False,
     )
     out = r.stdout
     assert sentinel_marker not in out, (
@@ -173,7 +173,7 @@ def _run_launcher_update(tmp_path, *update_args):
     return subprocess.run(
         [sys.executable, "-c", probe],
         capture_output=True, text=True,
-        env={**__import__("os").environ, "HOME": str(tmp_path)},
+        env={**__import__("os").environ, "HOME": str(tmp_path)}, check=False,
     )
 
 

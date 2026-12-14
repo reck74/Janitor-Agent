@@ -316,7 +316,7 @@ def _reapply_skill_catalog() -> list[str]:
 
         for home in janitor_homes(Path(get_hermes_home())):
             apply_quietly(home)
-    except Exception as exc:
+    except Exception as exc:  # health: allow BLE001 -- the catalog is re-applied on next start; the failure is reported as a warning
         return [f"no se reaplicó el catálogo de skills ({exc})"]
     return []
 
@@ -333,7 +333,7 @@ def step_finish(root: Path, request: dict) -> dict:
             warnings.extend(action() or [])
         except StepFailed as exc:
             failures.append(exc)
-        except Exception as exc:
+        except Exception as exc:  # health: allow BLE001 -- every finish step runs; any failure is recorded as a named StepFailed
             failures.append(StepFailed(name, str(exc) or type(exc).__name__))
 
     def launchers() -> None:
@@ -389,7 +389,7 @@ def _gateways_in_update_scope(home: Path) -> list[tuple[int, Path | None]]:
             continue
         try:
             gateway_home = _hermes_home_for_pid(pid)
-        except Exception:
+        except Exception:  # health: allow BLE001 -- an unreadable process home falls back to the update's own home
             gateway_home = None
         rows.append((pid, _gateway_code_root(pid, Path(gateway_home) if gateway_home else home)))
     return rows
@@ -442,7 +442,7 @@ def step_resume(root: Path, request: dict) -> dict:
 
         try:
             _resume_windows_gateways_after_update(token)
-        except Exception as exc:
+        except Exception as exc:  # health: allow BLE001 -- a gateway that does not resume is reported, never aborts the finished update
             notices.append(f"no se reanudó todo lo pausado ({exc})")
         from gateway.status import live_gateway_pid_for_home
 
@@ -495,7 +495,7 @@ def main(argv: list[str]) -> int:
         result, code = {"ok": False, "failed_step": step, "error": "cancelado", "interrupted": True}, 130
     except StepFailed as exc:
         result = {"ok": False, "failed_step": exc.failed_step, "error": str(exc)}
-    except BaseException as exc:
+    except BaseException as exc:  # health: allow BLE001 -- top-level child boundary: every outcome becomes the JSON result the parent reads
         result = {"ok": False, "failed_step": step, "error": f"{type(exc).__name__}: {exc}"}
     if not result.get("ok") and code == 0:
         code = 1

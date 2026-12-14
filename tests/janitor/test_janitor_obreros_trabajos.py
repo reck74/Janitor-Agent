@@ -11,7 +11,7 @@ import json
 import os
 import sys
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import psutil
@@ -357,7 +357,7 @@ def test_reconciliar_respeta_lo_vivo_y_la_gracia_de_arranque(home):
                     estado_extra={"proceso_ejecutor": procesos.identidad_propia()})
     recien = fabricar(home, estado="en_cola")
     viejo = fabricar(home, estado="en_cola",
-                     creado=(datetime.now(timezone.utc) - timedelta(hours=2)).isoformat())
+                     creado=(datetime.now(UTC) - timedelta(hours=2)).isoformat())
     assert trabajos.reconciliar(home) == {viejo: "perdido"}
     assert trabajos.leer(vivo, home).estado == "en_curso"
     assert trabajos.leer(recien, home).estado == "en_cola"
@@ -369,7 +369,7 @@ def test_registros_danados_no_rompen_la_lista(home):
     roto.mkdir()
     (roto / registro.TRABAJO).write_text("{ a medias")
     estado_roto = fabricar(home, estado="en_curso",
-                           creado=(datetime.now(timezone.utc) - timedelta(hours=2)).isoformat())
+                           creado=(datetime.now(UTC) - timedelta(hours=2)).isoformat())
     (trabajos.raiz(home) / estado_roto / registro.ESTADO).write_text("[1, 2")
 
     assert {t.id for t in trabajos.listar(home)} == {bueno, estado_roto}
@@ -532,7 +532,7 @@ def test_tope_de_trabajos_a_la_vez(home):
 
 def test_tope_de_tokens_cuenta_solo_las_ultimas_24_horas(home):
     configurar(home, tope_tokens_dia=1000)
-    hace_dos_dias = (datetime.now(timezone.utc) - timedelta(days=2)).isoformat()
+    hace_dos_dias = (datetime.now(UTC) - timedelta(days=2)).isoformat()
     fabricar(home, resultado=resultado_ok(tokens=(5000, 5000)), creado=hace_dos_dias)
     assert trabajos.tokens_ultimas_24h(home) == 0
     fabricar(home, resultado=resultado_ok(tokens=(900, 100)))

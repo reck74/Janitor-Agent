@@ -69,7 +69,7 @@ class TestSoulMdServedByUpstream:
     """SOUL.md must come from upstream's loader reading the Janitor home."""
 
     def test_load_soul_md_is_not_patched(self):
-        import janitor.cli  # noqa: F401
+        import janitor.cli
         from agent import prompt_builder
 
         assert prompt_builder.load_soul_md.__module__ == "agent.prompt_builder"
@@ -162,8 +162,8 @@ class TestGatewayUpdateSpawner:
 
     @pytest.fixture
     def spawner(self, monkeypatch):
-        import gateway.run  # noqa: F401 — install() only acts in a gateway process
-        import gateway.slash_commands as slash_commands
+        import gateway.run  # install() only acts in a gateway process
+        from gateway import slash_commands
         from janitor.plugin import gateway_update
 
         original = slash_commands._spawn_detached_update
@@ -185,8 +185,8 @@ class TestGatewayUpdateSpawner:
 
     def test_dispatch_hook_installs_the_wrapper_when_registration_came_too_early(self, monkeypatch):
         """Plugins can register before ``gateway.run`` exists; the first message fixes it."""
-        import gateway.run  # noqa: F401
-        import gateway.slash_commands as slash_commands
+        import gateway.run
+        from gateway import slash_commands
         from janitor.plugin import gateway_update
 
         original = getattr(
@@ -228,7 +228,7 @@ class TestGatewayUpdateSpawner:
         helper (output + exit-code files) but hands it ``janitor update``."""
         import sys
 
-        import gateway.slash_commands as slash_commands
+        from gateway import slash_commands
         from janitor.plugin.gateway_update import janitor_update_argv, windows_update_argv
 
         out, code = tmp_path / "out.txt", tmp_path / "code"

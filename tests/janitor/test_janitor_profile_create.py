@@ -38,7 +38,7 @@ def _janitor(tmp_path: Path, *argv: str, check: bool = True) -> subprocess.Compl
     result = subprocess.run(
         [sys.executable, "-m", "janitor.cli", *argv],
         capture_output=True, text=True, encoding="utf-8", errors="replace",
-        env=env, cwd=str(tmp_path), timeout=240, stdin=subprocess.DEVNULL,
+        env=env, cwd=str(tmp_path), timeout=240, stdin=subprocess.DEVNULL, check=False,
     )
     if check:
         assert result.returncode == 0, result.stdout + result.stderr

@@ -62,17 +62,17 @@ class Entry:
     source: str
     path: str
     purpose: str
-    templates: Tuple[str, ...] = ()
-    platforms: Tuple[str, ...] = ()
+    templates: tuple[str, ...] = ()
+    platforms: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
 class Catalog:
-    purposes: Dict[str, str]
-    templates: Dict[str, str]
-    entries: Tuple[Entry, ...]
+    purposes: dict[str, str]
+    templates: dict[str, str]
+    entries: tuple[Entry, ...]
 
-    def by_id(self) -> Dict[str, Entry]:
+    def by_id(self) -> dict[str, Entry]:
         return {e.id: e for e in self.entries}
 
 
@@ -80,26 +80,26 @@ class Catalog:
 class ApplyResult:
     changed: bool = False
     managed: bool = False                                  # False: no ``janitor.skills``, config untouched
-    external_dirs: List[str] = field(default_factory=list)  # the written list (when managed)
-    unknown: List[str] = field(default_factory=list)        # ids not in the catalog
-    unresolved: List[str] = field(default_factory=list)     # ids whose directory is missing here
-    other_platform: List[str] = field(default_factory=list)  # ids gated to another OS
-    added: List[str] = field(default_factory=list)          # template skills offered for the first time
-    dropped: List[str] = field(default_factory=list)        # ids gone from the catalog, removed from janitor.skills
+    external_dirs: list[str] = field(default_factory=list)  # the written list (when managed)
+    unknown: list[str] = field(default_factory=list)        # ids not in the catalog
+    unresolved: list[str] = field(default_factory=list)     # ids whose directory is missing here
+    other_platform: list[str] = field(default_factory=list)  # ids gated to another OS
+    added: list[str] = field(default_factory=list)          # template skills offered for the first time
+    dropped: list[str] = field(default_factory=list)        # ids gone from the catalog, removed from janitor.skills
 
 
 @dataclass
 class SelectionChange:
     """What :func:`evolve_selection` changed in ``janitor.skills``."""
 
-    added: List[str] = field(default_factory=list)
-    dropped: List[str] = field(default_factory=list)
+    added: list[str] = field(default_factory=list)
+    dropped: list[str] = field(default_factory=list)
 
 
 # --- loading -----------------------------------------------------------------
 
 
-def _str_tuple(value, what: str) -> Tuple[str, ...]:
+def _str_tuple(value, what: str) -> tuple[str, ...]:
     if value is None:
         return ()
     if not isinstance(value, list) or not all(isinstance(v, str) and v.strip() for v in value):
@@ -107,7 +107,7 @@ def _str_tuple(value, what: str) -> Tuple[str, ...]:
     return tuple(v.strip() for v in value)
 
 
-def _name_map(value, what: str) -> Dict[str, str]:
+def _name_map(value, what: str) -> dict[str, str]:
     if not isinstance(value, dict) or not value:
         raise CatalogError(f"`{what}` must be a non-empty mapping")
     return {str(k): str(v) for k, v in value.items()}
@@ -126,7 +126,7 @@ def load_catalog(path: Path = CATALOG_PATH) -> Catalog:
     if not isinstance(raw, list):
         raise CatalogError(f"{path}: `skills` must be a list")
 
-    entries: List[Entry] = []
+    entries: list[Entry] = []
     seen: set = set()
     for i, item in enumerate(raw):
         if not isinstance(item, dict):
@@ -179,7 +179,7 @@ def optional_skills_dir() -> Path:
     return get_optional_skills_dir(REPO_ROOT / "optional-skills")
 
 
-def source_roots() -> Dict[str, Path]:
+def source_roots() -> dict[str, Path]:
     return {"janitor": SKILLS_ROOT, "upstream-bundled": bundled_skills_dir(),
             "upstream-optional": optional_skills_dir()}
 
@@ -208,7 +208,7 @@ def matches_platform(entry: Entry, platform: str) -> bool:
 
 
 def skills_for_template(name: str, *, catalog: Optional[Catalog] = None,
-                        platform: Optional[str] = None) -> List[str]:
+                        platform: Optional[str] = None) -> list[str]:
     """Catalog ids of template ``name``, in catalog order, offered on ``platform`` (default: this OS)."""
     catalog = catalog or load_catalog()
     if name not in catalog.templates:
@@ -223,7 +223,7 @@ def read_skill_name(skill_dir: Path) -> Optional[str]:
         text = (skill_dir / "SKILL.md").read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):
         return None
-    match = re.match(r"\A﻿?---\s*\n(.*?)\n---\s*(?:\n|\Z)", text, re.S)
+    match = re.match(r"\A﻿?---\s*\n(.*?)\n---\s*(?:\n|\Z)", text, re.DOTALL)
     if not match:
         return None
     try:
@@ -310,14 +310,14 @@ def _atomic_write(path: Path, text: str) -> None:
 
 
 def plan_external_dirs(selected: Sequence, current: Sequence[str], home: Path,
-                       catalog: Catalog, platform: Optional[str] = None) -> Tuple[List[str], ApplyResult]:
+                       catalog: Catalog, platform: Optional[str] = None) -> tuple[list[str], ApplyResult]:
     """The ``external_dirs`` list for ``selected`` ids, keeping entries apply() does not own."""
     result = ApplyResult(managed=True)
     platform = platform or current_platform()
     by_id = catalog.by_id()
     roots = list(source_roots().values())
     kept = [d for d in current if not _owned(d, home, roots, catalog)]
-    managed: List[str] = []
+    managed: list[str] = []
     for raw_id in selected:
         sid = str(raw_id).strip()
         entry = by_id.get(sid)
@@ -348,14 +348,14 @@ TEMPLATE_KEY = "template"
 SEEN_KEY = "catalog_seen"
 
 
-def _id_list(value) -> List[str]:
+def _id_list(value) -> list[str]:
     if value is None:
         return []
     if isinstance(value, str):
         value = [value]
     if not isinstance(value, list):
         raise CatalogError("janitor.skills / janitor.catalog_seen must be lists of catalog ids")
-    out: List[str] = []
+    out: list[str] = []
     for raw in value:
         sid = str(raw).strip()
         if sid and sid not in out:
@@ -364,7 +364,7 @@ def _id_list(value) -> List[str]:
 
 
 def evolve_selection(config: dict, template_skills: Sequence[str],
-                     catalog_ids: Iterable[str]) -> Tuple[dict, SelectionChange]:
+                     catalog_ids: Iterable[str]) -> tuple[dict, SelectionChange]:
     """Bring a template-managed profile's ``janitor.skills`` up to the current catalog.
 
     Pure: returns a new config dict and what changed; ``config`` is not mutated.
@@ -405,7 +405,7 @@ def evolve_selection(config: dict, template_skills: Sequence[str],
 
 
 def reconcile_config(config: dict, home: Path, *, catalog: Optional[Catalog] = None,
-                     platform: Optional[str] = None) -> Tuple[dict, ApplyResult]:
+                     platform: Optional[str] = None) -> tuple[dict, ApplyResult]:
     """The config ``apply()`` would write for ``home``: evolved selection + generated ``external_dirs``.
 
     No I/O besides checking that skill directories exist. A config with no
@@ -488,7 +488,7 @@ def apply(home: Path, *, catalog: Optional[Catalog] = None, platform: Optional[s
     return result
 
 
-def read_selection(home: Path) -> Optional[List[str]]:
+def read_selection(home: Path) -> Optional[list[str]]:
     """``janitor.skills`` of ``home/config.yaml``; None when the profile does not use the catalog."""
     path = Path(home).expanduser() / "config.yaml"
     if not path.is_file():
@@ -535,7 +535,7 @@ def set_selection(home: Path, ids: Sequence[str], *, catalog: Optional[Catalog] 
     return result
 
 
-def janitor_homes(home: Path) -> List[Path]:
+def janitor_homes(home: Path) -> list[Path]:
     """The Janitor root owning ``home`` (itself or ``<root>/profiles/<name>``) and every profile under it."""
     home = Path(home).expanduser()
     root = home.parent.parent if home.parent.name == "profiles" else home
@@ -549,7 +549,7 @@ def apply_quietly(home: Path) -> Optional[ApplyResult]:
     """:func:`apply` for callers that must never fail (launcher, update): a problem is logged."""
     try:
         return apply(home)
-    except Exception as exc:  # noqa: BLE001 — a broken catalog/config must not stop the caller
+    except Exception as exc:  # health: allow BLE001 -- a broken catalog/config must not stop the caller
         logger.warning("Janitor skill catalog not applied to %s: %s", home, exc)
         return None
 

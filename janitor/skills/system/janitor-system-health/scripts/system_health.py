@@ -44,20 +44,20 @@ BENIGN_UDP_PORTS = frozenset({68, 546, 5353, 5355, 1900})
 
 BACKUP_WORDS = re.compile(
     r"backup|borg|restic|snapper|timeshift|rsnapshot|btrbk|duplicity|duplicati|kopia|"
-    r"rclone|deja-dup|bacula|urbackup|snapshot", re.I)
+    r"rclone|deja-dup|bacula|urbackup|snapshot", re.IGNORECASE)
 
-_SNAPSHOT_ONLY = re.compile(r"snapper|timeshift|snapshot", re.I)
+_SNAPSHOT_ONLY = re.compile(r"snapper|timeshift|snapshot", re.IGNORECASE)
 _OFF_DISK = re.compile(r"backup|borg|restic|rsnapshot|btrbk|duplicity|duplicati|kopia|rclone|"
-                       r"deja-dup|bacula|urbackup", re.I)
+                       r"deja-dup|bacula|urbackup", re.IGNORECASE)
 
 FS_ERROR_PATTERNS = (
-    ("ext4", re.compile(r"EXT4-fs (error|critical)|EXT4-fs warning.*(error|corrupt)", re.I)),
-    ("btrfs", re.compile(r"BTRFS (error|critical)|BTRFS.*(corrupt|csum failed|checksum error)", re.I)),
-    ("xfs", re.compile(r"XFS \(.*\):.*(corrupt|error|shutdown)", re.I)),
+    ("ext4", re.compile(r"EXT4-fs (error|critical)|EXT4-fs warning.*(error|corrupt)", re.IGNORECASE)),
+    ("btrfs", re.compile(r"BTRFS (error|critical)|BTRFS.*(corrupt|csum failed|checksum error)", re.IGNORECASE)),
+    ("xfs", re.compile(r"XFS \(.*\):.*(corrupt|error|shutdown)", re.IGNORECASE)),
     ("io", re.compile(r"I/O error, dev |Buffer I/O error|blk_update_request: I/O error|"
-                      r"critical medium error|Medium Error", re.I)),
-    ("ata", re.compile(r"ata\d+(\.\d+)?: (failed command|exception Emask|status: \{ DRDY ERR)", re.I)),
-    ("nvme", re.compile(r"nvme\d+.*(I/O \d+ .*timeout|controller is down|I/O error)", re.I)),
+                      r"critical medium error|Medium Error", re.IGNORECASE)),
+    ("ata", re.compile(r"ata\d+(\.\d+)?: (failed command|exception Emask|status: \{ DRDY ERR)", re.IGNORECASE)),
+    ("nvme", re.compile(r"nvme\d+.*(I/O \d+ .*timeout|controller is down|I/O error)", re.IGNORECASE)),
 )
 
 
@@ -93,7 +93,7 @@ def run(argv: list[str], timeout: int = CMD_TIMEOUT) -> CmdResult | None:
     env = dict(os.environ, LC_ALL="C", LANG="C", SYSTEMD_PAGER="", PAGER="cat", SYSTEMD_COLORS="0")
     try:
         proc = subprocess.run([exe, *argv[1:]], capture_output=True, text=True, timeout=timeout,
-                              env=env, stdin=subprocess.DEVNULL, errors="replace")
+                              env=env, stdin=subprocess.DEVNULL, errors="replace", check=False)
     except subprocess.TimeoutExpired:
         return CmdResult(-1, "", f"timeout after {timeout}s")
     except OSError as exc:
@@ -311,7 +311,7 @@ def classify_processes(rows: list[dict]) -> list[dict]:
         return []
     top_cpu = sorted(rows, key=lambda r: r["cpu"], reverse=True)[:5]
     top_mem = sorted(rows, key=lambda r: r["mem"], reverse=True)[:5]
-    fmt = lambda r: f"{r['comm']} (pid {r['pid']}) cpu {r['cpu']}% mem {r['mem']}%"  # noqa: E731
+    fmt = lambda r: f"{r['comm']} (pid {r['pid']}) cpu {r['cpu']}% mem {r['mem']}%"
     findings = [make_finding(
         "load", "top-processes", "info", "cpu", "Procesos que más CPU y memoria consumen",
         "CPU: " + "; ".join(fmt(r) for r in top_cpu) + "\nMEM: " + "; ".join(fmt(r) for r in top_mem),
@@ -1018,7 +1018,7 @@ def probe_firewall(ctx: Context) -> list[dict]:
         state = st.out.strip() if st else ""
         if name == "ufw":
             conf = read_text("/etc/ufw/ufw.conf") or ""
-            if re.search(r"^\s*ENABLED\s*=\s*no", conf, re.M):
+            if re.search(r"^\s*ENABLED\s*=\s*no", conf, re.MULTILINE):
                 state = "inactive"
         states[name] = "active" if state == "active" else "inactive"
     if all(v is None for v in states.values()) and not find_tool("systemctl"):
@@ -1214,12 +1214,12 @@ def sort_findings(findings: list[dict]) -> list[dict]:
 def audit(selected: list[str], home: Path, home_budget: float, log=lambda msg: None) -> dict:
     ctx = Context(home, home_budget)
     findings, skipped, probes = [], [], {}
-    for name in PROBES:
+    for name, probe in PROBES.items():
         if name not in selected:
             continue
         started = time.monotonic()
         try:
-            result = PROBES[name](ctx)
+            result = probe(ctx)
             findings += result
             probes[name] = "ok"
             log(f"[{name}] ok: {len(result)} hallazgos ({time.monotonic() - started:.1f}s)")
@@ -1237,7 +1237,7 @@ def audit(selected: list[str], home: Path, home_budget: float, log=lambda msg: N
     os_release = parse_kv(read_text("/etc/os-release") or "")
     return {
         "schema_version": SCHEMA_VERSION,
-        "generated_at": _dt.datetime.now(_dt.timezone.utc).replace(microsecond=0).isoformat(),
+        "generated_at": _dt.datetime.now(_dt.timezone.utc).replace(microsecond=0).isoformat(),  # noqa: UP017 -- the script supports Python 3.10 (SKILL.md)
         "system": {"os": os_release.get("PRETTY_NAME", "").strip('"') or None,
                    "os_id": os_release.get("ID", "").strip('"') or None,
                    "kernel": os.uname().release, "privileged": os.geteuid() == 0},

@@ -222,12 +222,12 @@ class _Dir:
         self.fd = fd
 
     @classmethod
-    def abrir(cls, ruta: Path) -> "_Dir":
+    def abrir(cls, ruta: Path) -> _Dir:
         if not _archivos.es_carpeta_propia(ruta):
             raise _NoEsCarpeta(f"{ruta} no es una carpeta")
         return cls(ruta, os.open(ruta, os.O_RDONLY | os.O_DIRECTORY) if _CON_FD else None)
 
-    def sub(self, nombre: str) -> "_Dir":
+    def sub(self, nombre: str) -> _Dir:
         ruta = self.ruta / nombre
         if self.fd is None:
             if not _archivos.es_carpeta_propia(ruta):
@@ -276,7 +276,7 @@ class _Dir:
             os.close(self.fd)
             self.fd = None
 
-    def __enter__(self) -> "_Dir":
+    def __enter__(self) -> _Dir:
         return self
 
     def __exit__(self, *_exc) -> None:
@@ -522,7 +522,7 @@ def huella(ruta: str, skills, rechazos, bloqueo: str) -> str:
         h.update("\n".join(partes).encode("utf-8", "surrogateescape") + b"\n")
     for rechazo in sorted(rechazos, key=lambda r: r.ruta):
         h.update(f"X\0{rechazo.ruta}\0{rechazo.motivo}\n".encode("utf-8", "surrogateescape"))
-    h.update(f"B\0{bloqueo}".encode("utf-8"))
+    h.update(f"B\0{bloqueo}".encode())
     return h.hexdigest()
 
 

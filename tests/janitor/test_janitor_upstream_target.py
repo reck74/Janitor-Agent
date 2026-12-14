@@ -51,7 +51,7 @@ def _commit(repo: Path, msg: str) -> str:
 def _run(repo: Path, *args: str) -> subprocess.CompletedProcess:
     env = {**os.environ, **_GIT_ENV, "HOME": str(repo.parent)}
     return subprocess.run(
-        ["bash", str(SCRIPT), *args], cwd=repo, env=env, capture_output=True, text=True
+        ["bash", str(SCRIPT), *args], cwd=repo, env=env, capture_output=True, text=True, check=False,
     )
 
 

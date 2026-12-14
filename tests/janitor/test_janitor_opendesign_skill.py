@@ -156,7 +156,7 @@ class Env:
         env.update(HOME=str(self.tmp), HERMES_HOME=str(self.home), PATH=str(bin_dir), FAKE_LOG=str(self.log),
                    FAKE_TREE=json.dumps(OD_TREE))
         proc = subprocess.run([sys.executable, str(SCRIPT), *args], capture_output=True, text=True,
-                              env=env, timeout=120)
+                              env=env, timeout=120, check=False)
         if expect is not None:
             assert proc.returncode == expect, proc.stdout + proc.stderr
         return json.loads(proc.stdout)

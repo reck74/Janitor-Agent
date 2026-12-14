@@ -25,4 +25,4 @@ def skill_index(home: Path, monkeypatch) -> set:
     sync_skills(quiet=True)
     prompt = build_skills_system_prompt()
     block = prompt.split("<available_skills>", 1)[1].split("</available_skills>", 1)[0]
-    return set(re.findall(r"^\s+- ([^:\s]+):", block, re.M))
+    return set(re.findall(r"^\s+- ([^:\s]+):", block, re.MULTILINE))

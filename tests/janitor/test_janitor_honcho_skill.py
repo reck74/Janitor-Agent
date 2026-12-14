@@ -304,7 +304,7 @@ class Env:
 
     def run(self, *args: str, docker: bool = True, expect: int | None = 0):
         proc = subprocess.run([sys.executable, str(SCRIPT), *args], capture_output=True, text=True,
-                              env=self.env(docker=docker), timeout=120)
+                              env=self.env(docker=docker), timeout=120, check=False)
         if expect is not None:
             assert proc.returncode == expect, proc.stdout + proc.stderr
         for value in [*SECRETS.values(), HONCHO_JSON_SECRET]:
@@ -384,7 +384,7 @@ def test_manifest_and_compose_are_consistent_and_prefixed():
 
 
 def test_scripts_parse():
-    assert subprocess.run(["bash", "-n", str(DEPLOY_SH)], capture_output=True).returncode == 0
+    assert subprocess.run(["bash", "-n", str(DEPLOY_SH)], capture_output=True, check=False).returncode == 0
     compile(SCRIPT.read_text(encoding="utf-8"), str(SCRIPT), "exec")
 
 
@@ -776,7 +776,7 @@ def _launcher_fail_safe(root: Path, config: str | None = None) -> subprocess.Com
     env = launcher_env(root)
     env = {k: v for k, v in env.items() if not k.startswith("HONCHO_")}
     return subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=env,
-                          cwd=str(root), timeout=180)
+                          cwd=str(root), timeout=180, check=False)
 
 
 def test_seeded_home_activation_passes_the_launcher_fail_safe(env, honcho_api):

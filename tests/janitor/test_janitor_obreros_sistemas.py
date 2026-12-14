@@ -21,7 +21,7 @@ import pytest
 
 from janitor.obreros import claude, codex, copias, procesos, registro, trabajos
 from janitor.obreros.deteccion import buscar_programa, detectar, ejecutar_programa, lanzable
-from tests.janitor.test_janitor_obreros_trabajos import (  # noqa: F401 (home es un fixture)
+from tests.janitor.test_janitor_obreros_trabajos import (  # home es un fixture
     ENCARGO,
     ESPERA,
     SALIDA_CLAUDE,

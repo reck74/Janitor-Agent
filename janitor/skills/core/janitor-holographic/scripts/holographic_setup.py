@@ -202,7 +202,7 @@ def find_hermes_python() -> list[str] | None:
         from pm.environments import selected_venv, venv_command
 
         argv = venv_command(REPO_ROOT, selected_venv(REPO_ROOT))
-    except Exception:  # an install tree PM cannot read: no engine to re-launch under
+    except Exception:  # health: allow BLE001 -- an install tree PM cannot read: no engine to re-launch under
         return None
     return argv if argv and Path(argv[0]).is_file() and os.access(argv[0], os.X_OK) else None
 
@@ -217,7 +217,7 @@ def ensure_runtime() -> None:
     os.environ[REEXEC_GUARD] = "1"
     command = [*argv, str(Path(__file__).resolve()), *sys.argv[1:]]
     if os.name == "nt":  # execv on Windows detaches: the caller would lose the child's output
-        raise SystemExit(subprocess.call(command))
+        raise SystemExit(subprocess.call(command))  # health: allow HX006 -- re-runs this same script under the engine; it lasts as long as the script
     os.execv(argv[0], command)
 
 
@@ -443,7 +443,7 @@ def cmd_activate(args, homes: Homes) -> int:
     try:
         with quiet_stdout():
             _, dependencies = prepare_memory_provider_dependencies(PLUGIN_NAME)
-    except Exception as exc:  # resolver conflict, no network, PM refusal
+    except Exception as exc:  # health: allow BLE001 -- resolver conflict, no network, PM refusal
         hint("No se pudieron preparar las dependencias: config.yaml queda como estaba.")
         return refuse("activate", "plugin_dependencies_failed", error=f"{exc.__class__.__name__}: {exc}"[:400],
                       memory_provider=previous or "(memoria integrada)")

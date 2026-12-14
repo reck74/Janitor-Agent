@@ -330,7 +330,7 @@ class _Git:
             hecho = subprocess.run(
                 self._argv(args), cwd=self._cwd, env=self._env(indice), stdin=subprocess.DEVNULL,
                 capture_output=True, timeout=_TIEMPO_GIT,
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), check=False,
             )
         except subprocess.TimeoutExpired as exc:
             raise Rechazo(f"Git no terminó en {_TIEMPO_GIT:g} segundos") from exc

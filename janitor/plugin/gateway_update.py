@@ -51,7 +51,7 @@ def install() -> bool:
     if "gateway.run" not in sys.modules:
         return False
 
-    import gateway.slash_commands as slash_commands
+    from gateway import slash_commands
 
     original = slash_commands._spawn_detached_update
     if getattr(original, "_janitor_update", False):
@@ -72,4 +72,3 @@ def install() -> bool:
 def pre_gateway_dispatch(**_kwargs) -> None:
     """``pre_gateway_dispatch`` hook: make sure the wrapper is in place; never drops a message."""
     install()
-    return None

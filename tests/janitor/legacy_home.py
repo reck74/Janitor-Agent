@@ -15,7 +15,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 ASSETS = REPO_ROOT / "assets" / "janitor"
 
 
-def launcher_env(root: Path) -> Dict[str, str]:
+def launcher_env(root: Path) -> dict[str, str]:
     """Environment for running the real ``janitor`` launcher against ``root``."""
     env = {k: v for k, v in os.environ.items() if not k.startswith("HERMES_")}
     env.update(

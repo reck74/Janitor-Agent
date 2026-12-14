@@ -93,7 +93,7 @@ def run_cmd(argv: list[str], cwd: Path, timeout: int = CMD_TIMEOUT,
     try:
         proc = subprocess.run([exe, *argv[1:]], cwd=cwd, capture_output=True, text=True,
                               timeout=timeout, env=env, stdin=subprocess.DEVNULL,
-                              errors="replace")
+                              errors="replace", check=False)
     except subprocess.TimeoutExpired:
         return {"argv": argv, "rc": None, "output_tail": f"tiempo agotado tras {timeout}s"}
     except OSError as exc:
@@ -108,7 +108,7 @@ def tool_version(name: str) -> dict | None:
     flag = "-V" if name == "shellcheck" else "--version"
     try:
         proc = subprocess.run([exe, flag], capture_output=True, text=True, timeout=VERSION_TIMEOUT,
-                              stdin=subprocess.DEVNULL, errors="replace")
+                              stdin=subprocess.DEVNULL, errors="replace", check=False)
         first = (proc.stdout or proc.stderr).strip().splitlines()
         if name == "shellcheck":
             first = [ln for ln in first if ln.startswith("version:")] or first
@@ -151,7 +151,7 @@ def projects_folder() -> Path:
                       "proyectos. Abre la app de Janitor una vez o revisa la instalación.")
     try:
         proc = subprocess.run([exe, "proyectos", "carpeta", "--json"], capture_output=True, text=True,
-                              timeout=ENGINE_TIMEOUT, stdin=subprocess.DEVNULL, errors="replace")
+                              timeout=ENGINE_TIMEOUT, stdin=subprocess.DEVNULL, errors="replace", check=False)
     except subprocess.TimeoutExpired as exc:
         raise Refused(f"`janitor proyectos carpeta` no respondió en {ENGINE_TIMEOUT}s.") from exc
     except OSError as exc:
@@ -471,7 +471,7 @@ def build_plan(inputs: dict, detect: bool = True) -> dict:
         tool_names.append("gh")
     plan = {
         "schema_version": SCHEMA_VERSION,
-        "generated_at": _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds"),
+        "generated_at": _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds"),  # noqa: UP017 -- the script supports Python 3.10 (SKILL.md)
         "inputs": inputs,
         "type_title": type_info["title"],
         "pins": {"refreshed": pins_doc["refreshed"], "file": (type_dir / "pins.json").relative_to(SKILL_DIR).as_posix(),

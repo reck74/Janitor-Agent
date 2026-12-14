@@ -145,7 +145,7 @@ def planear(proyecto: Path, id_copia: str, base: Path) -> Plan:
                 arbol=str(raiz(base) / id_copia / _oc.ARBOL))
 
 
-def crear(plan: Plan, base: Path) -> "_oc.Copia":
+def crear(plan: Plan, base: Path) -> _oc.Copia:
     """Crea la copia del ``plan`` que el usuario confirmó; vuelve a comprobar el commit base.
 
     Sin checkout: los archivos se escriben después con Git configurado en el contexto de la
@@ -184,7 +184,7 @@ def crear(plan: Plan, base: Path) -> "_oc.Copia":
 # ── Leer ───────────────────────────────────────────────────────────────────
 
 
-def leer(id_copia: str, base: Path) -> "_oc.Copia":
+def leer(id_copia: str, base: Path) -> _oc.Copia:
     ruta = _ruta(id_copia, base)
     datos = leer_json(ruta / _oc.DATOS) if archivos.es_carpeta_propia(ruta) else None
     if (

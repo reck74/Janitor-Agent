@@ -49,7 +49,7 @@ import sys
 import threading
 import time
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import hermes_yaml as yaml
@@ -272,7 +272,7 @@ def en_marcha(trabajo: Trabajo) -> bool:
     if ejecutor is not None:
         return False
     creado = instante(trabajo.datos.get("creado"))
-    return creado is not None and (datetime.now(timezone.utc) - creado).total_seconds() < GRACIA_ARRANQUE
+    return creado is not None and (datetime.now(UTC) - creado).total_seconds() < GRACIA_ARRANQUE
 
 
 def mensaje_commit(datos: dict) -> str:
@@ -406,8 +406,7 @@ def _nombres_en_env(home: Path) -> set[str]:
         return nombres
     for linea in lineas:
         linea = linea.strip()
-        if linea.startswith("export "):
-            linea = linea[len("export "):]
+        linea = linea.removeprefix("export ")
         clave, igual, valor = linea.partition("=")
         if igual and clave.strip() and not clave.startswith("#") and valor.strip().strip("'\""):
             nombres.add(clave.strip())
@@ -713,7 +712,7 @@ def uso_de_tareas(id_proyecto: str, raiz: Path, lista: list[Trabajo] | None = No
     Por id, como los obreros: un proyecto retirado y vuelto a adoptar tiene otro id y no
     hereda gasto. Lo suma :func:`janitor.obreros.trabajos.uso_del_proyecto`, la cuenta única.
     """
-    desde = datetime.now(timezone.utc) - timedelta(hours=24)
+    desde = datetime.now(UTC) - timedelta(hours=24)
     tokens = marcha = 0
     sin_leer: tuple[str, ...] = ()
     if lista is None:

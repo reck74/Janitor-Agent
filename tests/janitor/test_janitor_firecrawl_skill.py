@@ -165,7 +165,7 @@ class Env:
                    FAKE_DOCKER_STATE=str(self.state), FAKE_DOCKER_LOG=str(self.logs["docker"]),
                    FAKE_SUDO_LOG=str(self.logs["sudo"]))
         proc = subprocess.run([sys.executable, str(SCRIPT), *args], capture_output=True, text=True,
-                              env=env, timeout=180)
+                              env=env, timeout=180, check=False)
         if expect is not None:
             assert proc.returncode == expect, proc.stdout + proc.stderr
         for value in PROFILE_SECRETS.values():
@@ -213,7 +213,7 @@ def test_frontmatter_and_manifest_follow_the_contract():
     port = meta["metadata"]["hermes"]["config"]["janitor.firecrawl_port"]["default"]
     service = services.get_service("firecrawl")
     assert service.url == f"http://127.0.0.1:{port}"
-    assert subprocess.run(["bash", "-n", str(DEPLOY_SH)], capture_output=True).returncode == 0
+    assert subprocess.run(["bash", "-n", str(DEPLOY_SH)], capture_output=True, check=False).returncode == 0
 
 
 def test_compose_is_prefixed_loopback_only_and_never_sees_the_profile_env():

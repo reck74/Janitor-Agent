@@ -32,7 +32,7 @@ COMMIT = "a" * 40
 NEW_VERSION = "0.21.5-janitor.5"
 
 # Says which build it is, then stays up like an app that booted.
-_APP = """#!/bin/bash
+_APP = """#!/usr/bin/env bash
 printf '%s\\n' "{version}" "$@" > "$JANITOR_TEST_APPIMAGE_RECORD"
 echo $$ > "$JANITOR_TEST_APPIMAGE_RECORD.pid"
 exec sleep 30
@@ -208,7 +208,7 @@ def test_malformed_delivery_arguments_are_refused_before_any_work(tmp_path, bad)
 
     done = subprocess.run(
         ["/bin/bash", str(POSIX_SH), "--install-root", str(tmp_path / "hermes-agent"), "--no-ui", *bad],
-        env=handoff_env(tmp_path), capture_output=True, text=True, timeout=30,
+        env=handoff_env(tmp_path), capture_output=True, text=True, timeout=30, check=False,
     )
 
     assert done.returncode == 64, done.stderr
@@ -219,7 +219,7 @@ def test_malformed_delivery_arguments_are_refused_before_any_work(tmp_path, bad)
 # Arch package (pkexec stand-in)
 # ---------------------------------------------------------------------------
 
-_PKEXEC = """#!/bin/bash
+_PKEXEC = """#!/usr/bin/env bash
 printf '%s\\n' "$@" > "$JANITOR_TEST_PKEXEC_ARGV"
 [ "${JANITOR_TEST_PKEXEC_EXIT:-0}" -eq 0 ] && [ -n "${JANITOR_TEST_PKEXEC_INSTALLS:-}" ] \\
   && cp "$JANITOR_TEST_PKEXEC_INSTALLS" "$JANITOR_TEST_INSTALLED_APP"
@@ -240,7 +240,7 @@ def arch(install, tmp_path, monkeypatch):
     pkexec.write_text(_PKEXEC, encoding="utf-8")
     pkexec.chmod(0o755)
     helper = tmp_path / "helper"
-    helper.write_text("#!/bin/bash\nexit 0\n", encoding="utf-8")
+    helper.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
     helper.chmod(0o755)
     import os
 

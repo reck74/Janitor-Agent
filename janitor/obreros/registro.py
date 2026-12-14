@@ -14,7 +14,7 @@ import re
 import secrets
 import tempfile
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 TRABAJO = "trabajo.json"
@@ -47,7 +47,7 @@ _ID = re.compile(r"\d{8}-\d{6}-[0-9a-f]{8}")
 
 
 def nuevo_id() -> str:
-    return datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S-") + secrets.token_hex(4)
+    return datetime.now(UTC).strftime("%Y%m%d-%H%M%S-") + secrets.token_hex(4)
 
 
 def es_id(valor) -> bool:
@@ -55,7 +55,7 @@ def es_id(valor) -> bool:
 
 
 def ahora() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+    return datetime.now(UTC).isoformat(timespec="seconds")
 
 
 def instante(texto) -> datetime | None:
@@ -65,7 +65,7 @@ def instante(texto) -> datetime | None:
         momento = datetime.fromisoformat(texto)
     except ValueError:
         return None
-    return momento if momento.tzinfo else momento.replace(tzinfo=timezone.utc)
+    return momento if momento.tzinfo else momento.replace(tzinfo=UTC)
 
 
 # En Windows, ``os.replace`` falla con ``PermissionError`` mientras otro proceso tiene abierto el

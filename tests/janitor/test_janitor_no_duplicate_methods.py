@@ -198,7 +198,7 @@ class TestNoDuplicateMethods:
             if dups:
                 all_dups[_rel(path)] = dups
         assert not all_dups, (
-            f"Duplicate method definitions found (last def wins in each):\n"
+            "Duplicate method definitions found (last def wins in each):\n"
             + "\n".join(f"  {f}: {d}" for f, d in all_dups.items())
         )
 
@@ -278,7 +278,7 @@ class TestNoDuplicateModuleLevelFunctions:
             if dups:
                 all_dups[_rel(path)] = dups
         assert not all_dups, (
-            f"Duplicate module-level function definitions found (last def wins):\n"
+            "Duplicate module-level function definitions found (last def wins):\n"
             + "\n".join(f"  {f}: {d}" for f, d in all_dups.items())
         )
 

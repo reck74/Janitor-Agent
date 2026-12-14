@@ -27,7 +27,7 @@ from janitor.proyectos import arranque, ejecucion, estado
 from janitor.proyectos import registro_tareas as reg
 
 # El tope por prueba (F8-23) vale también aquí: una prueba colgada falla con su nombre y su traza.
-from tests.janitor.test_janitor_proyectos_ejecucion import tope_por_prueba  # noqa: F401
+from tests.janitor.test_janitor_proyectos_ejecucion import tope_por_prueba
 
 R = Path(__file__).resolve().parents[2]
 # Importar el motor entero en un runner lento (aquí tarda ~1 s). Más ``ESPERA`` para parar lo lanzado,
@@ -78,7 +78,7 @@ def _solo_comprobar(casa: Path, *, registro: bool = True, delante: Path | None =
         [sys.executable, "-m", "janitor.proyectos.arranque", str(carpeta), "--solo-comprobar", "-p", "default",
          "chat", "--query-file", str(carpeta / reg.ENCARGO)],
         cwd=str(copia), capture_output=True, text=True, timeout=TIEMPO,
-        env={**_entorno(casa), **({"PYTHONPATH": os.pathsep.join((str(delante), str(R)))} if delante else {})})
+        env={**_entorno(casa), **({"PYTHONPATH": os.pathsep.join((str(delante), str(R)))} if delante else {})}, check=False)
     return hecho.returncode, reg.leer_json(carpeta / reg.ARRANQUE), hecho.stdout + hecho.stderr
 
 

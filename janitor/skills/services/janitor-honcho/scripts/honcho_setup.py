@@ -348,7 +348,7 @@ def port_free(port: int) -> bool:
 
 def http_ok(url: str, timeout: float = 3.0) -> bool:
     try:
-        with urllib.request.urlopen(url, timeout=timeout) as resp:  # noqa: S310 — loopback/cloud URL we built
+        with urllib.request.urlopen(url, timeout=timeout) as resp:  # loopback/cloud URL we built
             return 200 <= resp.status < 300
     except (urllib.error.URLError, OSError, ValueError):
         return False
@@ -865,7 +865,7 @@ def cmd_deploy(args, homes: Homes) -> int:
         failing = failing or ["janitor-honcho-api"]
         doc["reason"] = "health_timeout"
         doc["failing"] = [{"container": n, **states[n],
-                           "log_tail": tail((lambda p: (p.stdout or "") + (p.stderr or ""))(
+                           "log_tail": tail((lambda p: (p.stdout or "") + (p.stderr or ""))(  # noqa: PLC3002 -- binds one `docker logs` result to read stdout and stderr
                                run(["docker", "logs", "--tail", "30", n])), 30)} for n in failing]
         hint("Honcho no respondió. Los volúmenes se conservan; re-ejecutar deploy reutiliza los datos.")
     return finish(doc)
@@ -892,7 +892,7 @@ def find_hermes_python() -> list[str] | None:
         from pm.environments import selected_venv, venv_command
 
         argv = venv_command(REPO_ROOT, selected_venv(REPO_ROOT))
-    except Exception:  # an install tree PM cannot read: no engine to re-launch under
+    except Exception:  # health: allow BLE001 -- an install tree PM cannot read: no engine to re-launch under
         return None
     return argv if argv and Path(argv[0]).is_file() and os.access(argv[0], os.X_OK) else None
 
@@ -1293,7 +1293,7 @@ def cmd_activate(args, homes: Homes) -> int:
     if memory_provider(cfg)[0] != PLUGIN_NAME:
         try:
             dependencies = select_provider(homes)
-        except Exception as exc:  # resolver conflict, no network, PM refusal
+        except Exception as exc:  # health: allow BLE001 -- resolver conflict, no network, PM refusal
             undo()
             hint("No se pudieron preparar las dependencias del plugin: se ha deshecho el cambio de honcho.json y .env.")
             return refuse("activate", "plugin_dependencies_failed",

@@ -111,7 +111,7 @@ try:
     from janitor.seed import ensure_home
 
     ensure_home(janitor_home())
-except Exception as _seed_exc:  # noqa: BLE001
+except Exception as _seed_exc:  # health: allow BLE001 -- a failed seed must not stop the launcher; it is reported
     print(f"⚠ Janitor home seeding failed: {_seed_exc}", file=sys.stderr)
 
 # Backend messages (TUI gateway, desktop backend, messaging gateways) read
@@ -123,7 +123,7 @@ try:
     from janitor.locales import ensure_exported as _export_locales
 
     _export_locales()
-except Exception as _locale_exc:  # noqa: BLE001
+except Exception as _locale_exc:  # health: allow BLE001 -- upstream's catalogs are a working fallback; it is reported
     print(f"⚠ Janitor message catalogs unavailable: {_locale_exc}", file=sys.stderr)
 
 # What a gateway hand-off replays (``_hand_off_gateway``): the argv and
@@ -135,17 +135,17 @@ _LAUNCH_ENV = dict(os.environ)
 # Upstream resolves ``--profile`` / ``active_profile`` (and loads that home's
 # .env) when hermes_cli.main is imported; ``cli`` reads the home at import, so
 # it must come second or a profile process starts on the root profile's state.
-import hermes_cli.main  # noqa: E402,F401
+import hermes_cli.main
 
 # The home is final now (root or the ``--profile`` home): bring its skill
 # selection up to the catalog before ``cli`` loads the config. A no-op rewrite
 # is skipped, a config without ``janitor.skills`` is untouched, and a broken
 # catalog/config only warns.
-from janitor.catalog import apply_quietly  # noqa: E402
+from janitor.catalog import apply_quietly
 
 apply_quietly(Path(os.environ["HERMES_HOME"]))
 
-import cli  # noqa: E402
+import cli
 
 
 def _ensure_janitor_skin_file():
@@ -474,7 +474,7 @@ def _finish_profile_create(args, profile: Path) -> int:
             pt.carry_skill_opt_out(profile, source)
             return 0
         pt.complete_created_profile(profile, Path(get_default_hermes_root()))
-    except Exception as exc:  # noqa: BLE001 — the profile exists; say what is missing
+    except Exception as exc:  # health: allow BLE001 -- the profile exists; say what is missing
         print(f"⚠ El agente '{args.profile_name}' se creó, pero sin la configuración de Janitor: {exc}",
               file=sys.stderr)
         return 1

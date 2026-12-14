@@ -53,7 +53,7 @@ def run_install_sh(
         stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,
-        timeout=180,
+        timeout=180, check=False,
     )
 
 

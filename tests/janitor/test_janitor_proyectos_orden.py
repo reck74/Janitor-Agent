@@ -242,7 +242,7 @@ def test_el_plugin_registra_la_orden_y_el_lanzador_la_ejecuta(tmp_path):
         r = subprocess.run(
             [sys.executable, "-m", "janitor.cli", "proyectos", *argv],
             capture_output=True, text=True, encoding="utf-8", errors="replace",
-            env=env, cwd=str(tmp_path), timeout=240, stdin=subprocess.DEVNULL,
+            env=env, cwd=str(tmp_path), timeout=240, stdin=subprocess.DEVNULL, check=False,
         )
         return r.returncode, r.stdout, r.stderr
 

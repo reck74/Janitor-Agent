@@ -43,7 +43,7 @@ sh = _load_module()
 
 def _frontmatter(skill_md: Path) -> dict:
     text = skill_md.read_text(encoding="utf-8")
-    m = re.match(r"^---\n(.*?)\n---\n", text, re.S)
+    m = re.match(r"^---\n(.*?)\n---\n", text, re.DOTALL)
     assert m, f"{skill_md} has no YAML frontmatter"
     return yaml.safe_load(m.group(1))
 
@@ -68,7 +68,7 @@ def _assert_valid_report(doc: dict) -> None:
 
 def _run(env: dict, *args: str) -> subprocess.CompletedProcess:
     return subprocess.run([sys.executable, str(SCRIPT), *args], capture_output=True, text=True,
-                          env=env, timeout=300)
+                          env=env, timeout=300, check=False)
 
 
 def _snapshot(root: Path) -> dict:

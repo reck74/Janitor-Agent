@@ -125,7 +125,7 @@ def test_un_equipo_que_no_sirve_se_rechaza_con_motivo_y_no_cambia_nada(proyecto,
 
 
 def test_el_rol_se_guarda_como_una_linea_limpia(proyecto):
-    equipo.fijar("tienda", [{"agente": "inv", "rol": "  investigador\n\x1b[31m de ‮fallos  "}])
+    equipo.fijar("tienda", [{"agente": "inv", "rol": "  investigador\n\x1b[31m de \u202efallos  "}])
 
     assert _equipo(proyecto) == (equipo.Miembro("inv", "investigador [31m de fallos"),)
     seccion = _seccion(proyecto, "inv")

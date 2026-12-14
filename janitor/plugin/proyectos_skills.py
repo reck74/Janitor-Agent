@@ -87,7 +87,7 @@ def registrar(ctx) -> None:
         _registradas[clave] = {}
     try:
         sincronizar()
-    except Exception as exc:  # noqa: BLE001 — sin skills de proyecto, el resto del plugin sigue
+    except Exception as exc:  # health: allow BLE001 -- sin skills de proyecto, el resto del plugin sigue
         logger.warning("Janitor no pudo registrar las skills de proyecto: %s", exc)
     ctx.register_system_prompt_section(SECCION, seccion, max_chars=PRESUPUESTO)
     ctx.register_hook("pre_tool_call", guardia)
@@ -139,7 +139,7 @@ def seccion(info_sesion: Mapping[str, Any]) -> str:
     """Vacía salvo en una sesión de un proyecto con skills aprobadas, de un agente de su equipo."""
     try:
         sincronizar()
-    except Exception as exc:  # noqa: BLE001 — la guardia vuelve a sincronizar antes de servir
+    except Exception as exc:  # health: allow BLE001 -- la guardia vuelve a sincronizar antes de servir
         logger.warning("Janitor no pudo sincronizar las skills de proyecto: %s", exc)
     if not isinstance(info_sesion, Mapping):
         return ""
@@ -173,6 +173,6 @@ def guardia(tool_name: str = "", args: Any = None, **_contexto: Any) -> dict | N
             return {"action": "block", "message": BLOQUEO}
         sincronizar()  # aprobada después de arrancar: que el motor la encuentre
         return None
-    except Exception:  # noqa: BLE001 — el motor deja pasar una guardia que falla: aquí se bloquea
+    except Exception:  # health: allow BLE001 -- el motor deja pasar una guardia que falla: aquí se bloquea
         logger.warning("Guardia de skills de proyecto: error, se bloquea %s", nombre, exc_info=True)
         return {"action": "block", "message": BLOQUEO}

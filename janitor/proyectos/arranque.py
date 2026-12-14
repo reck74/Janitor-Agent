@@ -124,12 +124,12 @@ def preparar(carpeta: Path, orden: list[str]) -> str | None:
     if not datos or not isinstance(datos.get("home_agente"), str) or not isinstance(datos.get("carpeta"), str):
         return "el registro del trabajo no se puede leer"
     sys.argv = ["janitor", *orden]
-    import janitor.cli  # noqa: F401 — carga .env y configuración con los cargadores del motor
+    import janitor.cli  # carga .env y configuración con los cargadores del motor
 
     try:
         # Vuelve a cargar los .env con prioridad al importarse, y su ``model_tools`` carga los plugins
         # del agente (``discover_plugins``, idempotente): el register() de cada uno corre antes de comprobar.
-        import run_agent  # noqa: F401
+        import run_agent
     except (ImportError, AttributeError) as exc:
         return f"Janitor no pudo cargar el motor para comprobarlo ({type(exc).__name__}: {exc})"
     return verificar(datos["home_agente"], datos["carpeta"])

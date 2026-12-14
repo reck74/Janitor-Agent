@@ -67,7 +67,7 @@ class Env:
 
 
 def digest_of(stdout: str) -> str:
-    m = re.search(r"^DIGEST: ([0-9a-f]+)$", stdout, re.M)
+    m = re.search(r"^DIGEST: ([0-9a-f]+)$", stdout, re.MULTILINE)
     assert m, stdout
     return m.group(1)
 

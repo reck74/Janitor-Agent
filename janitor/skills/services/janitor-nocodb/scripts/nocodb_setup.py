@@ -14,7 +14,7 @@ SKILL_DIR = Path(__file__).resolve().parent.parent
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(SKILL_DIR.parent / "_shared"))
 
-import compose_service as cs  # noqa: E402
+import compose_service as cs
 
 
 def build_env(ctx: cs.Context) -> dict:

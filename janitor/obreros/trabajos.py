@@ -22,7 +22,7 @@ import sys
 import threading
 import time
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Callable
 
@@ -212,7 +212,7 @@ def activos(home=None) -> list[Trabajo]:
 
 
 def tokens_ultimas_24h(home=None) -> int:
-    desde = datetime.now(timezone.utc) - timedelta(hours=24)
+    desde = datetime.now(UTC) - timedelta(hours=24)
     total = 0
     for trabajo in listar(home):
         creado = instante(trabajo.datos.get("creado"))
@@ -237,7 +237,7 @@ def _reconciliar_uno(trabajo: Trabajo) -> str | None:
         return None
     if ejecutor is None:
         creado = instante(trabajo.datos.get("creado"))
-        edad = (datetime.now(timezone.utc) - creado).total_seconds() if creado else GRACIA_ARRANQUE
+        edad = (datetime.now(UTC) - creado).total_seconds() if creado else GRACIA_ARRANQUE
         if edad < GRACIA_ARRANQUE:
             return None
     # Entre la lectura y la comprobación el ejecutor pudo publicar su resultado y salir:
@@ -575,7 +575,7 @@ def en_marcha(trabajo: Trabajo) -> bool:
     if ejecutor is not None:
         return False
     creado = instante(trabajo.datos.get("creado"))
-    return creado is not None and (datetime.now(timezone.utc) - creado).total_seconds() < GRACIA_ARRANQUE
+    return creado is not None and (datetime.now(UTC) - creado).total_seconds() < GRACIA_ARRANQUE
 
 
 @dataclass(frozen=True)
@@ -596,7 +596,7 @@ def uso_del_proyecto(id_proyecto: str, homes, *, raiz: Path) -> UsoDeProyecto:
     from janitor.proyectos import ejecucion
 
     de_tareas = ejecucion.uso_de_tareas(id_proyecto, Path(raiz))
-    desde = datetime.now(timezone.utc) - timedelta(hours=24)
+    desde = datetime.now(UTC) - timedelta(hours=24)
     vistos, sin_leer = set(), []
     marcha = tokens = 0
     for home in homes:

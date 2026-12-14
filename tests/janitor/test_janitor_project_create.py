@@ -76,7 +76,7 @@ COMBOS = [
 
 
 def _frontmatter(skill_md: Path) -> dict:
-    m = re.match(r"^---\n(.*?)\n---\n", skill_md.read_text(encoding="utf-8"), re.S)
+    m = re.match(r"^---\n(.*?)\n---\n", skill_md.read_text(encoding="utf-8"), re.DOTALL)
     assert m, f"{skill_md} has no YAML frontmatter"
     return yaml.safe_load(m.group(1))
 
@@ -137,7 +137,7 @@ class Sandbox:
     def run(self, *args: str, path: str | None = None) -> subprocess.CompletedProcess:
         env = dict(self.env) if path is None else dict(self.env, PATH=path)
         return subprocess.run([sys.executable, "-B", str(SCRIPT), *args], capture_output=True,
-                              text=True, env=env, timeout=600, cwd=self.root)
+                              text=True, env=env, timeout=600, cwd=self.root, check=False)
 
     def calls(self, tool: str) -> list[str]:
         log = self.state / f"{tool}.log"
@@ -424,7 +424,7 @@ def test_apply_without_git_identity_writes_nothing_and_never_commits(box):
 # --- verify ---------------------------------------------------------------------------------------
 
 def test_verify_reports_missing_toolchain_as_not_verified(box):
-    _, plan_path, target = _generate(box)
+    _, plan_path, _target = _generate(box)
     only_git = box.root / "only-git"
     only_git.mkdir()
     (only_git / "git").symlink_to(box.bin / "git")
@@ -602,7 +602,7 @@ def test_bytes_that_are_not_utf8_are_refused_cleanly(box):
         [sys.executable, "-B", str(SCRIPT), "plan", "--name", "inventario-red", "--type", "python",
          "--license", "MIT", "--output", str(out), "--users", "El equipo de infraestructura",
          b"--problem", b"Inventaria \xff los equipos de la red"],
-        capture_output=True, text=True, env=box.env, timeout=120, cwd=box.root)
+        capture_output=True, text=True, env=box.env, timeout=120, cwd=box.root, check=False)
     assert proc.returncode == 2 and "RECHAZADO" in proc.stderr and "Traceback" not in proc.stderr
     assert not out.exists() and list(box.work.iterdir()) == []
 
@@ -625,7 +625,7 @@ def _real_engine(box: Sandbox) -> None:
 
 def _engine(box: Sandbox, *args: str) -> dict:
     proc = subprocess.run([str(box.bin / "janitor"), "proyectos", *args, "--json"], capture_output=True,
-                          text=True, env=box.env, timeout=300, cwd=box.root)
+                          text=True, env=box.env, timeout=300, cwd=box.root, check=False)
     assert proc.returncode == 0, proc.stdout + proc.stderr
     return json.loads(proc.stdout)
 

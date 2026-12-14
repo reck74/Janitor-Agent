@@ -22,7 +22,7 @@ import stat
 from dataclasses import dataclass
 from pathlib import Path
 
-from janitor.obreros.registro import ACTIVOS, ESTADOS, FINALES, ahora  # noqa: F401  (los comparten)
+from janitor.obreros.registro import ACTIVOS, ESTADOS, FINALES, ahora  # los comparten
 from janitor.obreros.registro import ESPERAS_LEER, reintentar_si_ocupado
 
 TRABAJO = "trabajo.json"

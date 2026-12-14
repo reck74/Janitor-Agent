@@ -140,7 +140,7 @@ def port_free(port: int) -> bool:
 
 def http_get(url: str, timeout: float = 5.0) -> tuple[int | None, bytes]:
     try:
-        with urllib.request.urlopen(url, timeout=timeout) as resp:  # noqa: S310 — loopback URL we built
+        with urllib.request.urlopen(url, timeout=timeout) as resp:  # loopback URL we built
             return resp.status, resp.read(262144)
     except urllib.error.HTTPError as exc:
         return exc.code, b""

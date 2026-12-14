@@ -25,7 +25,7 @@ def skin_home(tmp_path, monkeypatch):
     (home / "config.yaml").write_text("display:\n  skin: sentry-janitor\n", encoding="utf-8")
     monkeypatch.setenv("HERMES_HOME", str(home))
 
-    import hermes_cli.skin_engine as skin_engine
+    from hermes_cli import skin_engine
 
     monkeypatch.setattr(skin_engine, "_active_skin", None, raising=False)
     return home
@@ -50,7 +50,7 @@ def test_seeded_home_selects_the_shipped_janitor_skin(tmp_path, monkeypatch):
     from janitor.seed import ensure_home
     from tui_gateway.server import resolve_skin
 
-    import hermes_cli.skin_engine as skin_engine
+    from hermes_cli import skin_engine
 
     home = tmp_path / ".janitor"
     ensure_home(home)

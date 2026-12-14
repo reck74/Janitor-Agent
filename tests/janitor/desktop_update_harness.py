@@ -22,7 +22,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[2]
 POSIX_SH = REPO_ROOT / "scripts" / "desktop-update" / "posix.sh"
 
-_FAKE_HERMES = """#!/bin/bash
+_FAKE_HERMES = """#!/usr/bin/env bash
 case "$*" in *--help*) echo "--keep-stash"; exit 0 ;; esac
 printf '%s\\n' "$*" >> "$JANITOR_TEST_HERMES_ARGV"
 exit 0
@@ -71,7 +71,7 @@ def run_posix_handoff(
     if with_janitor:
         _write_exe(
             bin_dir / "janitor",
-            f"#!/bin/bash\nexec {sys.executable!s} -c \"$JANITOR_TEST_CORE\" \"$@\"\n",
+            f"#!/usr/bin/env bash\nexec {sys.executable!s} -c \"$JANITOR_TEST_CORE\" \"$@\"\n",
         )
 
     hermes_argv = root / "hermes-argv.txt"

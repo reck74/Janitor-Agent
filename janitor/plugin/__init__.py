@@ -27,7 +27,7 @@ def _export_message_catalogs() -> None:
         from janitor.locales import ensure_exported
 
         ensure_exported()
-    except Exception as exc:  # noqa: BLE001 — upstream's catalogs are a working fallback
+    except Exception as exc:  # health: allow BLE001 -- upstream's catalogs are a working fallback
         logger.warning("Janitor message catalogs unavailable, using upstream's: %s", exc)
 
 
@@ -48,7 +48,7 @@ def _route_gateway_update() -> None:
         from janitor.plugin import gateway_update
 
         gateway_update.install()
-    except Exception as exc:  # noqa: BLE001 — the gateway must still start; /update then runs upstream's flow
+    except Exception as exc:  # health: allow BLE001 -- the gateway must still start; /update then runs upstream's flow
         logger.warning("Janitor could not route /update through `janitor update`: %s", exc)
 
 

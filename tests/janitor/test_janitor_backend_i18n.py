@@ -305,7 +305,7 @@ def test_plain_engine_process_keeps_upstream_catalog(tmp_path):
     """A process started without the launcher (no variable) reads upstream's Spanish."""
     env = {k: v for k, v in os.environ.items() if k != janitor_locales.ENV_VAR}
     result = subprocess.run(
-        [sys.executable, "-c", _CHILD], env=env, cwd=str(REPO_ROOT), capture_output=True, text=True, timeout=120,
+        [sys.executable, "-c", _CHILD], env=env, cwd=str(REPO_ROOT), capture_output=True, text=True, timeout=120, check=False,
     )
     assert result.stdout.strip() == _load(UPSTREAM / "es.yaml")["gateway.status.header"], result.stderr
 
@@ -358,7 +358,7 @@ def test_plugin_gives_a_launcherless_gateway_the_janitor_catalog(tmp_path):
     to ``janitor update``."""
     home, env = _service_home(tmp_path)
     result = subprocess.run(
-        [sys.executable, "-c", _PLUGIN_ONLY], env=env, cwd=str(tmp_path), capture_output=True, text=True, timeout=300,
+        [sys.executable, "-c", _PLUGIN_ONLY], env=env, cwd=str(tmp_path), capture_output=True, text=True, timeout=300, check=False,
     )
     assert result.returncode == 0, result.stderr[-2000:]
     seen = json.loads(result.stdout.strip().splitlines()[-1])

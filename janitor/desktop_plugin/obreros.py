@@ -37,7 +37,7 @@ import json
 import os
 import threading
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 from janitor.obreros import ajustes as ajustes_mod
@@ -325,7 +325,7 @@ def sin_confirmar(trabajo: trabajos.Trabajo) -> bool:
         return False
     if ejecutor is None:
         creado = registro.instante(trabajo.datos.get("creado"))
-        if creado is not None and (datetime.now(timezone.utc) - creado).total_seconds() < trabajos.GRACIA_ARRANQUE:
+        if creado is not None and (datetime.now(UTC) - creado).total_seconds() < trabajos.GRACIA_ARRANQUE:
             return False
     return True
 

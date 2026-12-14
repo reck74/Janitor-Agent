@@ -190,7 +190,7 @@ def _git(root: Path, *args: str, check: bool = False) -> subprocess.CompletedPro
                                   errors="replace")
     try:
         from hermes_cli.update_custody import run_git
-    except Exception:
+    except Exception:  # health: allow BLE001 -- an engine without update_custody (older tree) still runs git directly
         return subprocess.run(_git_cmd() + list(args), check=check, **kwargs)
     return run_git(_git_cmd(), list(args), check=check, **kwargs)
 
@@ -400,7 +400,7 @@ def _spawn(argv: list[str], **kwargs) -> int:
     """Run a child in the update's custody (lock fd inherited on POSIX, job-bound on Windows)."""
     try:
         from hermes_cli.update_custody import run as custody_run
-    except Exception:
+    except Exception:  # health: allow BLE001 -- an engine without update_custody (older tree) still runs the child directly
         return subprocess.run(argv, **kwargs).returncode  # noqa: PLW1510 — the code is the result
     return custody_run(argv, inherit_lock=True, **kwargs).returncode
 

@@ -55,7 +55,7 @@ class Programa:
         return self.ruta is not None and self.sesion is True
 
 
-def entorno_hijo(base: "os._Environ[str] | dict[str, str] | None" = None) -> dict[str, str]:
+def entorno_hijo(base: os._Environ[str] | dict[str, str] | None = None) -> dict[str, str]:
     """El mismo entorno con el que después se lanza al obrero.
 
     Si la detección mirase otro entorno (otro ``CODEX_HOME``, sin el proxy), diría
@@ -131,7 +131,7 @@ def ejecutar_programa(argv: list[str], timeout: float) -> tuple[int, str, str]:
         timeout=timeout,
         env=entorno_hijo(),
         # Sin esto, en Windows cada comprobación abre una consola visible.
-        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), check=False,
     )
     return resultado.returncode, resultado.stdout or "", resultado.stderr or ""
 
