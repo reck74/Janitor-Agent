@@ -1,7 +1,7 @@
 ---
 name: janitor-honcho
 description: "Instalación guiada de la memoria Honcho, nube o local."
-version: 2.0.0
+version: 3.0.0
 author: Janitor Agent
 license: MIT
 platforms: [linux, macos]
@@ -21,25 +21,36 @@ metadata:
 # Janitor Honcho Skill
 
 Installs Honcho — the advanced memory level — when the user asks for it: checks the
-machine, deploys the local `janitor-honcho-*` containers or connects Honcho Cloud,
-verifies a real round trip and only then switches the profile's `memory.provider` to
-`honcho`. The user talks; you run the scripts. The base memory stays Hermes' built-in
-memory until this skill finishes successfully. It never runs `sudo`, never removes a
-container or a Docker volume, and never asks for a secret in the chat.
+machine, installs the Honcho plugin at a pinned commit, deploys the local
+`janitor-honcho-*` containers or connects Honcho Cloud, verifies a real round trip and
+only then switches the profile's `memory.provider` to `honcho`. The user talks; you run
+the scripts. The base memory stays Hermes' built-in memory until this skill finishes
+successfully. It never runs `sudo`, never removes a container or a Docker volume, and
+never asks for a secret in the chat.
+
+Honcho is not part of the engine: it is the plugin `honcho` of Hermes' plugin catalog
+(code from `github.com/plastic-labs/honcho`, folder `hermes-plugin-honcho`). Janitor
+installs only that entry, at the commit the script pins (`install-plugin`), never the
+catalog's browser or any other plugin; the local server is built from the same commit.
 
 ## When to Use
 
 - "Install / set up / activate Honcho", "I want better long-term memory".
 - "Is Honcho working?", "turn Honcho off", "go back to the normal memory".
 
-Not for: other memory providers, deleting Honcho data (give the user the commands in
-Pitfalls; never run them).
+Not for: other memory providers (`holographic` has no guided flow yet: do not install
+it from here), deleting Honcho data (give the user the commands in Pitfalls; never run
+them).
 
 ## Prerequisites
 
-- Linux or macOS, `python3` on `PATH`. The scripts re-launch themselves with the Janitor
-  runtime (the install tree's venv) for steps that use Hermes code.
+- Linux or macOS, `python3` on `PATH`. The script re-launches itself with the engine's
+  interpreter (the environment the install tree's package manager selected) when the one
+  that started it cannot import the engine.
 - `HERMES_HOME` set (the agent's `terminal` exports the active profile's home).
+- Both modes: `git` and network access to GitHub for `install-plugin` (it runs
+  `janitor plugins install honcho --ref <commit> --no-deps`); `activate` then prepares the
+  plugin's Python packages (`honcho-ai`, `httpx`) through the engine, also over the network.
 - Local mode: Docker with `docker compose` v2, `git`, ~5 GB free, the port free, and an
   `OPENAI_API_KEY` in the profile `.env` (Honcho's LLM and embeddings; with
   `MINIMAX_API_KEY` also present the LLM part uses MiniMax). Cloud mode: an account at
@@ -52,6 +63,7 @@ All steps run one script with the `terminal` tool:
 ```bash
 S=${HERMES_SKILL_DIR}/scripts/honcho_setup.py
 python3 $S preflight [--port N]                   # read-only
+python3 $S install-plugin                         # download the plugin (pinned, disabled)
 python3 $S deploy [--port N] [--llm auto|openai|minimax]
 python3 $S verify --mode local|cloud [--port N]   # prove it, write nothing
 python3 $S activate --mode local|cloud [--port N] [--peer-name NAME]
@@ -72,14 +84,16 @@ python3 $S cloud-login                            # device-code sign-in (see Pit
 | Command | Writes | Guarantees |
 |---|---|---|
 | `preflight` | nothing | presence of secrets only, never values |
+| `install-plugin` | `plugins/honcho` in the profile (engine's install record) | pinned commit; disabled; no Python packages yet; a plugin already there is left as it is |
 | `deploy` | `<root>/docker/{honcho-compose.yml,honcho-llm.env,honcho-db.env}`, `<root>/src/honcho` | idempotent; loopback port; `up -d` only; keeps user-edited files; failure names the container + last log lines |
-| `activate` | `honcho.json` (backup first), `.env` `HONCHO_BASE_URL` (local), `config.yaml` `memory.provider` | runs only after a successful round trip; refuses if the `janitor` launcher would refuse to start |
-| `rollback` | `config.yaml`, `.env` | restores the previous provider; volumes, `honcho.json`, backups stay |
+| `activate` | `honcho.json` (backup first; written by the plugin's own writer), `.env` `HONCHO_BASE_URL` (local), the plugin's Python packages, `config.yaml` `memory.provider` | needs the plugin; runs only after a successful round trip; refuses if the `janitor` launcher would refuse to start; a failed package install undoes `honcho.json` and `.env` |
+| `rollback` | `config.yaml`, `.env` | restores the previous provider; volumes, `honcho.json`, the plugin and backups stay |
 
 Preflight keys you act on: `recommendation` (`local`, `cloud`, `already-active`),
 `modes.local.blockers[]`, `modes.cloud.credential` (`api_key`/`oauth`/`none`),
 `docker.install_hint.command`, `docker.fix_hint`, `port`, `deriver`, `service.state`,
-`service.db_credentials` (`legacy-shared` → see Pitfalls: re-run `deploy`).
+`service.db_credentials` (`legacy-shared` → see Pitfalls: re-run `deploy`),
+`service.source_outdated` (see Pitfalls), `plugin.installed`, `plugin.at_pin`.
 
 Blocker → what to tell the user (they run any command themselves):
 
@@ -90,7 +104,9 @@ Blocker → what to tell the user (they run any command themselves):
 | `compose_v2_missing` | Arch: `sudo pacman -S docker-compose`; others: the `docker-compose-plugin` package |
 | `port_busy` | Ask for another port; use it as `--port` and in the skill config |
 | `llm_credential_missing`, `embeddings_credential_missing` | `OPENAI_API_KEY` must be stored (see Procedure step 4), or offer cloud |
-| `disk_low`, `git_missing` | Say what is missing; offer cloud |
+| `disk_low` | Say what is missing; offer cloud |
+| `git_missing` | Both modes need it (plugin download); the user installs `git` |
+| `hermes_runtime_missing` | The engine's interpreter was not found: the install is broken; tell the user to repair Janitor from the app |
 
 ## Procedure
 
@@ -105,8 +121,12 @@ Reply in Spanish. Show what you will change before changing it.
      Postgres, Redis); needs Docker and an LLM key for the deriver; data stays here,
      the text the deriver analyses goes to that LLM provider (MiniMax/OpenAI).
    Add once: the current built-in memory is not copied into Honcho, and Honcho's memory
-   is not copied back on rollback. List the blockers of the mode you do not recommend.
-   Ask which one. Ask nothing else yet.
+   is not copied back on rollback. Both modes install the Honcho plugin from GitHub
+   (Plastic Labs' code, the commit Janitor pins); with it, each conversation is sent to
+   the Honcho server, the plugin uploads this profile's `MEMORY.md`, `USER.md` and
+   `SOUL.md` once, and it names the chat's repository folder and this machine's
+   hostname to Honcho. List the blockers of the mode you do not recommend. Ask which
+   one. Ask nothing else yet.
 3. Secrets. Never ask the user to paste a key in the chat. A key is stored by the user:
    - desktop app: the Honcho API key field in the memory settings (Honcho), or the API
      keys settings for `OPENAI_API_KEY` — both write the profile `.env`;
@@ -116,7 +136,13 @@ Reply in Spanish. Show what you will change before changing it.
    check `credentials.<NAME>` is `true`. If they paste a key anyway: do not repeat it,
    tell them it is now in this conversation's history and should be rotated, and still
    have it stored through one of the paths above.
-4. Mode B (local):
+4. The plugin (both modes), unless `plugin.installed` is already `true`: say what it
+   downloads (`plugin.repo`, folder `plugin.subdir`, commit `plugin.pin`; about 1 MB;
+   installed disabled in this profile's `plugins/honcho`, nothing switched yet), get a
+   yes and run `install-plugin`. On `plugin_install_failed` quote `log` (usually no
+   network or no access to GitHub) and stop. `plugin.at_pin: false` on an installed
+   plugin (updated by other means): say so; it is used as it is.
+5. Mode B (local):
    1. Resolve every `modes.local.blockers` entry with the table above; re-run `preflight`.
    2. State the plan and get a yes: clone Honcho (pinned commit) into `<root>/src/honcho`,
       build one image (~2-3 GB), start four containers on `127.0.0.1:<port>`, then switch
@@ -124,19 +150,22 @@ Reply in Spanish. Show what you will change before changing it.
    3. Run `deploy --port <port>` (background, see How to Run). On `ok: false`, report
       `reason`; for `health_timeout` quote each `failing[].container` with its
       `log_tail`. Volumes are kept; after the fix, re-run `deploy`.
-   4. Run `activate --mode local --port <port>`.
-5. Mode A (cloud):
+   4. Run `activate --mode local --port <port>` (it installs the plugin's Python packages:
+      a minute or two; run it in the background like `deploy`).
+6. Mode A (cloud):
    1. If `modes.cloud.credential` is `none`, do step 3 for `HONCHO_API_KEY`
       (from https://app.honcho.dev), or offer `cloud-login` (see Pitfalls).
    2. Run `verify --mode cloud`; on failure report `round_trip.error` (wrong key,
       no network) and stop.
    3. Get a yes, then run `activate --mode cloud`.
-6. `activate` refusals change nothing: `verification_failed` (report
-   `verification.reason` / `round_trip.error`, fix, retry), `failsafe_would_block`
-   (cloud with no `HONCHO_API_KEY` and no API key or OAuth grant in `honcho.json`: go to
-   step 3), `honcho_json_unparseable` (the user
-   fixes or moves the file).
-7. After `activate` with `ok: true` tell the user, in this order:
+7. `activate` refusals change nothing: `plugin_not_installed` (go to step 4),
+   `verification_failed` (report `verification.reason` / `round_trip.error`, fix,
+   retry), `failsafe_would_block` (cloud with no `HONCHO_API_KEY` and no API key or OAuth
+   grant in `honcho.json`: go to step 3), `honcho_json_unparseable` (the user fixes or
+   moves the file), `plugin_api_unavailable` (the installed plugin is at another commit
+   whose files differ: report `module` / `error`), `plugin_dependencies_failed` (report
+   `error`; `honcho.json` and `.env` were put back).
+8. After `activate` with `ok: true` tell the user, in this order:
    - what changed (`changed[]`) and the backup of the old `honcho.json`
      (`honcho_json_backup`), and the previous provider;
    - it takes effect in the next session: this conversation keeps its memory (the system
@@ -145,8 +174,9 @@ Reply in Spanish. Show what you will change before changing it.
    - check: `python3 $S verify` or `janitor honcho status`; containers:
      `janitor services status honcho`, stop/start: `janitor services stop|start honcho`;
    - undo: ask you for a rollback.
-8. Rollback (on request): confirm, run `rollback` (add `--stop-containers` if the user
-   wants the containers stopped) and list `kept_on_disk`. Never delete volumes.
+9. Rollback (on request): confirm, run `rollback` (add `--stop-containers` if the user
+   wants the containers stopped) and list `kept_on_disk`. Never delete volumes or the
+   plugin.
 
 ## Pitfalls
 
@@ -155,11 +185,18 @@ Reply in Spanish. Show what you will change before changing it.
   `HONCHO_BASE_URL`, or an API key, OAuth grant or base URL in `honcho.json`); the user
   gets out of it with `janitor memory off`. Never set `memory.provider` by hand or with
   another command.
-- `cloud-login` (device code: the user opens a URL and types a code; prints one
-  `device_code` JSON line first, run it in the background and relay `user_code` and
-  `verification_uri`) stores an OAuth grant in `honcho.json`, which the launcher accepts:
-  then run `verify --mode cloud` and `activate --mode cloud` as with an API key. Do not
-  use `janitor memory setup honcho`: it activates before verifying.
+- `cloud-login` (needs the plugin: it runs the plugin's own device-code sign-in; the
+  user opens a URL and types a code; prints one `device_code` JSON line first, run it in
+  the background and relay `user_code` and `verification_uri`) stores an OAuth grant in
+  `honcho.json`, which the launcher accepts: then run `verify --mode cloud` and
+  `activate --mode cloud` as with an API key. Do not use `janitor memory setup honcho`,
+  `janitor honcho setup` or `janitor plugins install honcho --enable`: they switch the
+  provider before verifying, and the last one installs whatever commit the catalog
+  names at that moment.
+- `honcho.json` belongs to the plugin (format "schema 2": one block per profile under
+  `hosts`, e.g. `hosts.hermes`). `activate` writes it through the plugin's own writer,
+  which moves older settings into that block the way the plugin would on its first
+  start; never edit the file by hand for the user.
 - `deploy` keeps a `honcho-compose.yml` or `honcho-llm.env` the user edited
   (`kept-user-file`); it only replaces files Janitor shipped (old copy backed up).
 - Postgres credentials are per install: `deploy` generates them in `honcho-db.env` (mode
@@ -175,6 +212,10 @@ Reply in Spanish. Show what you will change before changing it.
   print the contents of `honcho-db.env`.
 - `honcho-llm.env` holds only the LLM keys Honcho needs (mode 0600); the containers
   never see the rest of `.env`. Changing keys later: re-run `deploy`.
+- `service.source_outdated: true` / `deploy` → `source: present-outdated`: the server in
+  `<root>/src/honcho` was cloned by an earlier version of this skill, older than the
+  plugin. `deploy` keeps using it and never replaces it. Tell the user; rebuilding it at
+  the new commit is a separate decision (it rebuilds the image; the data volumes stay).
 - One local Honcho serves every profile on the machine; `activate` / `rollback` act on
   the active profile only.
 - Deleting Honcho data is a separate, explicit request. Give the commands, do not run
@@ -185,6 +226,6 @@ Reply in Spanish. Show what you will change before changing it.
 ## Verification
 
 - `python3 $S verify` → `ok: true`, `memory_provider: honcho`, `round_trip.ok: true`,
-  `launcher_gate: true`.
+  `launcher_gate: true`, `plugin.installed: true`.
 - `python3 $S preflight` → `service.api_healthy: true` (local).
 - Tests: `scripts/run_tests.sh tests/janitor/test_janitor_honcho_skill.py`.

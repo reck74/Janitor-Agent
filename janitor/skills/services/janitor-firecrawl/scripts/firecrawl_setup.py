@@ -35,6 +35,10 @@ from pathlib import Path
 
 SKILL_DIR = Path(__file__).resolve().parent.parent
 REPO_ROOT = SKILL_DIR.parents[3]
+# Before any engine import (hermes_yaml, hermes_constants, pm): the script runs as a file,
+# so only its own directory is on sys.path until this line.
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
 SHIPPED_COMPOSE = SKILL_DIR / "scripts" / "firecrawl-compose.yml"
 
 SCHEMA_VERSION = 1
@@ -196,8 +200,8 @@ def read_user_config(homes: Homes) -> tuple[dict | None, str | None]:
         return {}, None
     try:
         import hermes_yaml as yaml
-    except ImportError:
-        return None, "pyyaml_unavailable"
+    except ImportError:  # not the engine's interpreter (hermes_yaml needs ruamel.yaml)
+        return None, "hermes_yaml_unavailable"
     try:
         data = yaml.safe_load(homes.config_file.read_text(encoding="utf-8")) or {}
     except (OSError, yaml.YAMLError) as exc:
@@ -624,31 +628,36 @@ def cmd_verify(args, homes: Homes) -> int:
 
 
 def hermes_runtime_available() -> bool:
-    if str(REPO_ROOT) not in sys.path:
-        sys.path.insert(0, str(REPO_ROOT))
     try:
-        import hermes_yaml as yaml  # noqa: F401
-        import hermes_constants  # noqa: F401
+        import hermes_yaml as yaml
+        import hermes_constants
         return True
     except ImportError:
         return False
 
 
-def find_hermes_python() -> str | None:
-    for candidate in (REPO_ROOT / ".venv" / "bin" / "python", REPO_ROOT / "venv" / "bin" / "python"):
-        if candidate.is_file() and os.access(candidate, os.X_OK):
-            return str(candidate)
-    return None
+def find_hermes_python() -> list[str] | None:
+    """argv prefix of the engine's interpreter, as the engine's own launchers resolve it:
+    ``pm.environments`` (stdlib + hermes_constants, importable from any Python) names the
+    dependency environment PM selected for this install tree, or a sealed payload's own
+    interpreter. None when that interpreter does not exist."""
+    try:
+        from pm.environments import selected_venv, venv_command
+
+        argv = venv_command(REPO_ROOT, selected_venv(REPO_ROOT))
+    except Exception:  # an install tree PM cannot read: no engine to re-launch under
+        return None
+    return argv if argv and Path(argv[0]).is_file() and os.access(argv[0], os.X_OK) else None
 
 
 def ensure_runtime() -> None:
-    """Re-exec under the Hermes interpreter when this one cannot import Hermes."""
-    if hermes_runtime_available():
+    """Re-exec under the engine's interpreter when this one cannot import the engine."""
+    if hermes_runtime_available() or os.environ.get(REEXEC_GUARD):
         return
-    python = None if os.environ.get(REEXEC_GUARD) else find_hermes_python()
-    if python and Path(python).resolve() != Path(sys.executable).resolve():
+    argv = find_hermes_python()
+    if argv and Path(argv[0]).resolve() != Path(sys.executable).resolve():
         os.environ[REEXEC_GUARD] = "1"
-        os.execv(python, [python, str(Path(__file__).resolve()), *sys.argv[1:]])
+        os.execv(argv[0], [*argv, str(Path(__file__).resolve()), *sys.argv[1:]])
 
 
 @contextlib.contextmanager
@@ -799,8 +808,9 @@ def main(argv: list[str] | None = None) -> int:
         finish({"command": args.command, "ok": False, "reason": "hermes_home_unset"})
         return 2
     os.environ["HERMES_HOME"] = str(homes.profile)
-    if args.command in ("activate", "rollback"):
-        ensure_runtime()
+    # Every command reads config.yaml (hermes_yaml); only activate / rollback refuse without
+    # the engine (hermes_runtime_missing).
+    ensure_runtime()
     return COMMANDS[args.command](args, homes)
 
 

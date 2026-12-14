@@ -1,8 +1,12 @@
-"""janitor-honcho: guided Honcho install (preflight, deploy, verify, activate, rollback).
+"""janitor-honcho: guided Honcho install (preflight, deploy, install-plugin, verify, activate,
+rollback).
 
-Behaviour tests against temp homes with fake ``docker``/``git``/``sudo`` binaries first on
-PATH and a fake Honcho HTTP API on a random loopback port. No real container, volume or
-home is touched.
+Behaviour tests against temp homes with fake ``docker``/``git``/``sudo``/``janitor`` binaries
+first on PATH and a fake Honcho HTTP API on a random loopback port. No real container, volume
+or home is touched, and nothing is downloaded: the fake ``janitor plugins install`` places a
+stand-in for the catalog plugin with only the helpers the script loads from it (its
+``honcho.json`` writer and host lookup), so these tests cover the script's orchestration,
+not the plugin's own migration rules.
 """
 
 from __future__ import annotations
@@ -120,6 +124,81 @@ with open(os.environ["FAKE_SUDO_LOG"], "a") as fh:
 sys.exit(1)
 '''
 
+# `janitor plugins install honcho --ref <sha> ...`: places the stand-in plugin and the install
+# record the engine writes (plugins/.install-metadata.json).
+FAKE_JANITOR = r'''
+import json, os, shutil, sys
+argv = sys.argv[1:]
+with open(os.environ["FAKE_JANITOR_LOG"], "a") as fh:
+    fh.write(json.dumps(argv) + "\n")
+if argv[:3] != ["plugins", "install", "honcho"]:
+    sys.exit(2)
+if os.environ.get("FAKE_JANITOR_FAIL"):
+    print("fatal: unable to access 'https://github.com/plastic-labs/honcho/'", file=sys.stderr)
+    sys.exit(1)
+plugins = os.path.join(os.environ["HERMES_HOME"], "plugins")
+shutil.copytree(os.environ["FAKE_HONCHO_PLUGIN"], os.path.join(plugins, "honcho"))
+with open(os.path.join(plugins, ".install-metadata.json"), "w") as fh:
+    json.dump({"honcho": {"revision": argv[argv.index("--ref") + 1], "pinned": True}}, fh)
+'''
+
+# Stand-in for hermes-plugin-honcho's helpers (client.resolve_active_host, host_config's
+# schema-2 reader/writer). The real migration keeps more rules; the contract the script relies
+# on is the same: one marked block per host, settings carried from the old layout, patch applied.
+FAKE_PLUGIN = {
+    "__init__.py": '"""Stand-in for hermes-plugin-honcho (tests only)."""\n',
+    "client.py": (
+        "import os\n"
+        "def resolve_active_host():\n"
+        "    return os.environ.get('HERMES_HONCHO_HOST') or 'hermes'\n"
+    ),
+    "host_config.py": r'''
+import copy, json
+from pathlib import Path
+SCHEMA_VERSION = 2
+DEAD_KEYS = ("recallMode", "observationMode", "writeFrequency", "sessionStrategy", "saveMessages")
+
+def _read(path):
+    path = Path(path)
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+
+def migrate_block(file, host, source):
+    hosts = file.setdefault("hosts", {})
+    if (hosts.get(host) or {}).get("schemaVersion") == SCHEMA_VERSION:
+        return []
+    block = dict((source.get("hosts") or {}).get(host) or {})
+    for key, value in source.items():
+        if key != "hosts":
+            block.setdefault(key, value)
+    if block.get("recallMode") == "tools":
+        block.setdefault("autoRecall", False)
+    for key in DEAD_KEYS:
+        block.pop(key, None)
+    if source is file:
+        for key in [k for k in file if k != "hosts"]:
+            del file[key]
+    block["schemaVersion"] = SCHEMA_VERSION
+    file["hosts"][host] = block
+    return []
+
+def effective_block(path, host, file=None):
+    view = copy.deepcopy(_read(path) if file is None else file)
+    migrate_block(view, host, view)
+    return view["hosts"][host]
+
+def save_host(path, host, patch):
+    file = _read(path)
+    migrate_block(file, host, file)
+    block = file["hosts"][host]
+    for key, value in patch.items():
+        if value is None:
+            block.pop(key, None)
+        else:
+            block[key] = value
+    Path(path).write_text(json.dumps(file, indent=2), encoding="utf-8")
+''',
+}
+
 
 # ── fixtures ─────────────────────────────────────────────────────────────
 
@@ -176,11 +255,17 @@ class Env:
         self.bin = tmp / "bin"
         self.bin.mkdir()
         self.docker_state = tmp / "docker-state.json"
-        self.logs = {name: tmp / f"{name}.log" for name in ("docker", "git", "sudo")}
-        for name, body in (("docker", FAKE_DOCKER), ("git", FAKE_GIT), ("sudo", FAKE_SUDO)):
+        self.logs = {name: tmp / f"{name}.log" for name in ("docker", "git", "sudo", "janitor")}
+        for name, body in (("docker", FAKE_DOCKER), ("git", FAKE_GIT), ("sudo", FAKE_SUDO),
+                           ("janitor", FAKE_JANITOR)):
             path = self.bin / name
             path.write_text(f"#!{sys.executable}\n{body}", encoding="utf-8")
             path.chmod(0o755)
+        self.plugin_src = tmp / "fake-honcho-plugin"
+        self.plugin_src.mkdir()
+        for name, body in FAKE_PLUGIN.items():
+            (self.plugin_src / name).write_text(body, encoding="utf-8")
+        self.extra_env: dict[str, str] = {}
         self.set_docker(daemon=True, compose="2.29.1", root_dir=str(tmp), containers={}, volumes=[], networks=[])
 
     def set_docker(self, **state) -> None:
@@ -201,14 +286,21 @@ class Env:
         if not docker:
             bin_dir = self.tmp / "bin-nodocker"
             bin_dir.mkdir(exist_ok=True)
-            for name in ("git", "sudo"):
+            for name in ("git", "sudo", "janitor"):
                 link = bin_dir / name
                 if not link.exists():
                     link.symlink_to(self.bin / name)
         env.update(HOME=str(self.tmp), HERMES_HOME=str(self.home), PATH=str(bin_dir), USER="tester",
                    FAKE_DOCKER_STATE=str(self.docker_state), FAKE_DOCKER_LOG=str(self.logs["docker"]),
-                   FAKE_GIT_LOG=str(self.logs["git"]), FAKE_SUDO_LOG=str(self.logs["sudo"]))
+                   FAKE_GIT_LOG=str(self.logs["git"]), FAKE_SUDO_LOG=str(self.logs["sudo"]),
+                   FAKE_JANITOR_LOG=str(self.logs["janitor"]), FAKE_HONCHO_PLUGIN=str(self.plugin_src),
+                   **self.extra_env)
         return env
+
+    def install_plugin(self) -> dict:
+        doc, _ = self.run("install-plugin")
+        assert doc["ok"] and doc["plugin"]["installed"], doc
+        return doc
 
     def run(self, *args: str, docker: bool = True, expect: int | None = 0):
         proc = subprocess.run([sys.executable, str(SCRIPT), *args], capture_output=True, text=True,
@@ -516,10 +608,58 @@ def test_deploy_refuses_without_docker_and_never_escalates(env):
     assert not (env.home / "docker").exists()
 
 
+# ── plugin (catalog entry, pinned commit) ────────────────────────────────
+
+
+def test_the_plugin_pin_is_the_reviewed_catalog_entry():
+    """Janitor installs Honcho through Hermes' catalog (decision D8): the commit it pins must
+    be the one the catalog entry reviewed, from the same repository and subdirectory, or the
+    install is a custom source outside the catalog's review. An upstream sync that moves the
+    catalog pin fails here until the Janitor pin is reviewed and moved with it."""
+    script = _load_script()
+    entry = yaml.safe_load((REPO_ROOT / "plugin-catalog" / "honcho.yaml").read_text(encoding="utf-8"))
+    assert re.fullmatch(r"[0-9a-f]{40}", script.PLUGIN_SHA)
+    assert (entry["repo"], entry.get("subdir"), entry["sha"]) == (
+        script.PLUGIN_REPO, script.PLUGIN_SUBDIR, script.PLUGIN_SHA)
+    assert entry["category"] == "memory"
+
+
+def test_install_plugin_runs_the_engine_install_at_the_pin_once(env):
+    before = _snapshot(env)
+    pre, _ = env.run("preflight", "--port", str(_free_port()))
+    assert pre["plugin"]["installed"] is False and pre["plugin"]["blockers"] == []
+    first = env.install_plugin()
+    second, _ = env.run("install-plugin")
+    pin = _load_script().PLUGIN_SHA
+    assert first["plugin_action"] == "installed" and second["plugin_action"] == "present"
+    assert first["enabled"] is False and first["dependencies"] == "on_activate"
+    assert second["plugin"]["at_pin"] is True and second["plugin"]["revision"] == pin
+    # One download, at the pinned commit, disabled and without dependencies (activation does those).
+    assert env.calls("janitor") == [["plugins", "install", "honcho", "--ref", pin, "--no-deps"]]
+    assert _snapshot(env) == before, "downloading the plugin changes no setting"
+
+
+def test_install_plugin_failure_is_reported_with_its_log(env):
+    env.extra_env["FAKE_JANITOR_FAIL"] = "1"
+    doc, _ = env.run("install-plugin", expect=1)
+    assert doc["reason"] == "plugin_install_failed" and doc["plugin"]["installed"] is False
+    assert any("unable to access" in line for line in doc["log"])
+
+
 # ── activate / verify / rollback ─────────────────────────────────────────
 
 
+def test_activation_without_the_plugin_is_refused_and_touches_nothing(env, honcho_api):
+    (env.home / "config.yaml").write_text("memory:\n  provider: holographic\n", encoding="utf-8")
+    before = _snapshot(env)
+    doc, _ = env.run("activate", "--mode", "local", "--port", str(honcho_api.port), expect=1)
+    assert doc["reason"] == "plugin_not_installed"
+    assert _snapshot(env) == before
+    assert honcho_api.calls == []
+
+
 def test_activation_is_refused_when_verification_fails_and_touches_nothing(env):
+    env.install_plugin()
     (env.home / "config.yaml").write_text("memory:\n  provider: holographic\n", encoding="utf-8")
     (env.home / "honcho.json").write_text('{"peerName": "me", "hosts": {"hermes": {"aiPeer": "x"}}}\n',
                                           encoding="utf-8")
@@ -532,6 +672,7 @@ def test_activation_is_refused_when_verification_fails_and_touches_nothing(env):
 
 def test_cloud_activation_without_a_launcher_credential_is_refused(env):
     # No HONCHO_API_KEY and no apiKey / OAuth grant in honcho.json: refuse, write nothing.
+    env.install_plugin()
     (env.home / "honcho.json").write_text(json.dumps({"hosts": {"hermes": {"aiPeer": "x"}}}), encoding="utf-8")
     before = _snapshot(env)
     doc, _ = env.run("activate", "--mode", "cloud", expect=1)
@@ -571,6 +712,7 @@ def test_cloud_gate_agrees_with_the_launcher_fail_safe(env, monkeypatch, honcho_
 
 
 def test_local_activation_backs_up_a_user_edited_honcho_json(env, honcho_api):
+    env.install_plugin()
     (env.home / "config.yaml").write_text("memory:\n  provider: holographic\n", encoding="utf-8")
     user_json = {"peerName": "reck", "dialecticCadence": 7,
                  "hosts": {"hermes": {"aiPeer": "Janitor", "workspace": "mine", "recallMode": "tools"}}}
@@ -581,18 +723,25 @@ def test_local_activation_backs_up_a_user_edited_honcho_json(env, honcho_api):
     assert doc["ok"] and doc["takes_effect"] == "next_session"
     assert doc["post_check"]["ok"] is True
     assert Path(doc["honcho_json_backup"]).read_bytes() == original
+    # Written through the plugin's own writer: the user's settings land in this profile's
+    # block (schema 2), next to the local server's URL.
     written = json.loads((env.home / "honcho.json").read_text(encoding="utf-8"))
-    assert written["baseUrl"] == f"http://127.0.0.1:{honcho_api.port}"
-    assert written["dialecticCadence"] == 7 and written["peerName"] == "reck"
-    assert written["hosts"]["hermes"]["workspace"] == "mine" and written["hosts"]["hermes"]["recallMode"] == "tools"
+    block = written["hosts"]["hermes"]
+    assert block["schemaVersion"] == 2
+    assert block["baseUrl"] == f"http://127.0.0.1:{honcho_api.port}"
+    assert block["dialecticCadence"] == 7 and block["peerName"] == "reck"
+    assert block["workspace"] == "mine" and block["aiPeer"] == "Janitor"
     assert _provider(env) == "honcho"
     env_text = (env.home / ".env").read_text(encoding="utf-8")
     assert f"HONCHO_BASE_URL=http://127.0.0.1:{honcho_api.port}" in env_text
     assert all(f"{k}={v}" in env_text for k, v in SECRETS.items())
-    assert any(c[:2] == ("POST", "/v3/workspaces/mine/peers") for c in honcho_api.calls)
+    posts = [c for c in honcho_api.calls if c[0] == "POST"]
+    assert ("POST", "/v3/workspaces", {"id": "mine"}) in posts
+    assert ("POST", "/v3/workspaces/mine/peers", {"id": "Janitor"}) in posts
 
 
 def test_rollback_restores_the_previous_provider_and_keeps_data(env, honcho_api):
+    env.install_plugin()
     (env.home / "config.yaml").write_text("memory:\n  provider: holographic\n", encoding="utf-8")
     env.set_docker(daemon=True, compose="2.29.1", root_dir=str(env.tmp), containers=_running(),
                    volumes=["janitor-honcho-pgdata"], networks=["janitor-honcho-network"])
@@ -604,6 +753,8 @@ def test_rollback_restores_the_previous_provider_and_keeps_data(env, honcho_api)
     assert _provider(env) == "holographic"
     assert "HONCHO_BASE_URL" not in (env.home / ".env").read_text(encoding="utf-8")
     assert (env.home / "honcho.json").exists()
+    assert (env.home / "plugins" / "honcho" / "__init__.py").is_file(), "rollback keeps the plugin"
+    assert any("plugins/honcho" in item for item in doc["kept_on_disk"])
     calls = env.calls("docker")
     assert ["stop", *CONTAINERS] in calls
     assert not [c for c in calls if _forbidden(c)]
@@ -633,12 +784,18 @@ def test_seeded_home_activation_passes_the_launcher_fail_safe(env, honcho_api):
 
     ensure_home(env.home)
     env.write_env()
+    env.install_plugin()
     doc, _ = env.run("activate", "--mode", "local", "--port", str(honcho_api.port))
     assert doc["ok"] and _provider(env) == "honcho"
-    # Built from the shipped template: the user's peer name, no placeholder, no foreign host.
+    # Built from the shipped template: one schema-2 block for this profile, with the user's
+    # peer name and the template's identity; no placeholder, no foreign host, no top-level keys.
     written = json.loads((env.home / "honcho.json").read_text(encoding="utf-8"))
-    assert written["peerName"] == written["hosts"]["hermes"]["peerName"] == "tester"
-    assert list(written["hosts"]) == ["hermes"]
+    template = json.loads((REPO_ROOT / "assets" / "janitor" / "honcho.json").read_text(encoding="utf-8"))
+    assert list(written) == ["hosts"] and list(written["hosts"]) == ["hermes"]
+    block = written["hosts"]["hermes"]
+    assert block["peerName"] == "tester" and block["schemaVersion"] == 2
+    assert {k: block[k] for k in ("aiPeer", "workspace")} == {
+        k: template["hosts"]["hermes"][k] for k in ("aiPeer", "workspace")}
 
     result = _launcher_fail_safe(env.tmp)
     assert result.returncode == 0 and "PASSED" in result.stdout, result.stderr[-2000:]

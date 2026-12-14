@@ -1,15 +1,23 @@
 #!/usr/bin/env python3
-"""Guided Honcho install for Janitor: preflight, deploy, cloud-login, verify, activate, rollback.
+"""Guided Honcho install for Janitor: preflight, deploy, install-plugin, cloud-login, verify,
+activate, rollback.
 
 Every command prints ONE JSON document on stdout (``cloud-login`` prints JSON Lines:
 one ``device_code`` event, then the result) and human hints in Spanish on stderr.
 Secret values are read only to hand them to their destination (the deriver env file,
-the Honcho client); they are never printed — output and container logs are redacted.
+the Honcho API); they are never printed — output and container logs are redacted.
 
-Homes: ``HERMES_HOME`` is the active profile (``config.yaml``, ``.env``, ``honcho.json``).
-The containers are per machine and live under the Janitor root home (``JANITOR_HOME``,
-else derived from ``HERMES_HOME``) in ``<root>/docker``. Nothing here runs ``sudo``,
-removes a container, or removes / prunes a Docker volume.
+Honcho is not part of the engine: it is the catalog plugin ``honcho``
+(``plugin-catalog/honcho.yaml``), installed into the profile's ``plugins/`` at the commit
+pinned here (``PLUGIN_SHA``, plan decision D8) through the engine's own
+``janitor plugins install``. This script owns the Docker stack, the HTTP checks and the
+config switch; the plugin owns its ``honcho.json`` format (schema 2, ``hosts.<host>``)
+and its OAuth sign-in, so those steps load the INSTALLED plugin's modules.
+
+Homes: ``HERMES_HOME`` is the active profile (``config.yaml``, ``.env``, ``honcho.json``,
+``plugins/honcho``). The containers are per machine and live under the Janitor root home
+(``JANITOR_HOME``, else derived from ``HERMES_HOME``) in ``<root>/docker``. Nothing here
+runs ``sudo``, removes a container, or removes / prunes a Docker volume.
 
 Exit codes: 0 ok, 1 refused or failed (``ok: false`` + ``reason``), 2 usage/environment.
 """
@@ -20,6 +28,7 @@ import argparse
 import contextlib
 import datetime as _dt
 import hashlib
+import importlib
 import json
 import os
 import re
@@ -30,12 +39,17 @@ import subprocess
 import sys
 import tempfile
 import time
+import types
 import urllib.error
 import urllib.request
 from pathlib import Path
 
 SKILL_DIR = Path(__file__).resolve().parent.parent
 REPO_ROOT = SKILL_DIR.parents[3]
+# Before any engine import (hermes_yaml, hermes_constants, pm): the script runs as a file,
+# so only its own directory is on sys.path until this line.
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
 SHIPPED_COMPOSE = SKILL_DIR / "scripts" / "honcho-compose.yml"
 TEMPLATE_HONCHO_JSON = REPO_ROOT / "assets" / "janitor" / "honcho.json"
 
@@ -55,8 +69,20 @@ LEGACY_DB_USER = "janitor_bea9db7d"
 CONTAINERS = ("janitor-honcho-api", "janitor-honcho-deriver", "janitor-honcho-database", "janitor-honcho-redis")
 VOLUMES = ("janitor-honcho-pgdata", "janitor-honcho-redis-data", "janitor-honcho-api-data")
 NETWORK = "janitor-honcho-network"
-HONCHO_GIT_URL = "https://github.com/plastic-labs/honcho.git"
-HONCHO_GIT_SHA = "4f9a41360a853e520ddc6a8aecf851ca04137da3"
+# The Hermes plugin and the server live in one repository (plastic-labs/honcho). The plugin
+# is installed at the commit of Hermes' catalog entry (plugin-catalog/honcho.yaml, reviewed
+# upstream), and a new local server is built from that same commit so both speak one API.
+PLUGIN_NAME = "honcho"
+PLUGIN_REPO = "https://github.com/plastic-labs/honcho"
+PLUGIN_SUBDIR = "hermes-plugin-honcho"
+PLUGIN_SHA = "b36280b3f83aa12b53b81b04dd66c95a4e7a2143"  # hermes-plugin-honcho 1.3.0
+PLUGIN_PACKAGE = "_janitor_honcho_plugin"
+HONCHO_GIT_URL = f"{PLUGIN_REPO}.git"
+HONCHO_GIT_SHA = PLUGIN_SHA
+# Server commits earlier releases of this skill cloned: a source tree at one of them is ours,
+# older than the plugin, and is reported (never replaced: it is rebuilt only on request).
+LEGACY_SOURCE_SHAS = frozenset({"4f9a41360a853e520ddc6a8aecf851ca04137da3"})
+CLOUD_URL = "https://api.honcho.dev"
 # Every compose this skill ever shipped: a deployed copy with one of these hashes is ours
 # and may be upgraded (after a backup); anything else is the user's and is kept.
 LEGACY_COMPOSE_SHA256 = frozenset({
@@ -433,8 +459,8 @@ def read_user_config(homes: Homes) -> tuple[dict | None, str | None]:
         return {}, None
     try:
         import hermes_yaml as yaml
-    except ImportError:
-        return None, "pyyaml_unavailable"
+    except ImportError:  # not the engine's interpreter (hermes_yaml needs ruamel.yaml)
+        return None, "hermes_yaml_unavailable"
     try:
         data = yaml.safe_load(homes.config_file.read_text(encoding="utf-8")) or {}
     except (OSError, yaml.YAMLError) as exc:
@@ -494,6 +520,31 @@ def honcho_json_status(homes: Homes) -> dict:
     return out
 
 
+def plugin_status(homes: Homes) -> dict:
+    """The Honcho plugin in the profile's ``plugins/`` and the commit the engine recorded
+    for it (``plugins/.install-metadata.json``). Read-only."""
+    plugins_dir = homes.profile / "plugins"
+    target = plugins_dir / PLUGIN_NAME
+    record: dict = {}
+    with contextlib.suppress(OSError, ValueError):
+        meta = json.loads((plugins_dir / ".install-metadata.json").read_text(encoding="utf-8"))
+        if isinstance(meta, dict) and isinstance(meta.get(PLUGIN_NAME), dict):
+            record = meta[PLUGIN_NAME]
+    revision = str(record.get("revision") or "").lower() or None
+    return {"installed": (target / "__init__.py").is_file(), "path": str(target), "revision": revision,
+            "pin": PLUGIN_SHA, "at_pin": revision == PLUGIN_SHA, "repo": PLUGIN_REPO,
+            "subdir": PLUGIN_SUBDIR}
+
+
+def source_commit(homes: Homes) -> str | None:
+    """Commit checked out in ``<root>/src/honcho`` (a detached HEAD, as ``ensure_source``
+    leaves it), read from ``.git/HEAD`` without running git."""
+    with contextlib.suppress(OSError):
+        head = (homes.source_dir / ".git" / "HEAD").read_text(encoding="utf-8").strip()
+        return head.lower() if re.fullmatch(r"[0-9a-fA-F]{40}", head) else None
+    return None
+
+
 # ── preflight ───────────────────────────────────────────────────────────
 
 
@@ -537,10 +588,19 @@ def cmd_preflight(args, homes: Homes) -> int:
 
     cloud_credential = "api_key" if creds["HONCHO_API_KEY"] else ("oauth" if hjson["has_oauth"] else "none")
     runtime = hermes_runtime_available()
+    plugin = plugin_status(homes)
+    plugin_blockers = []
+    if not plugin["installed"]:
+        if not runtime:
+            plugin_blockers.append("hermes_runtime_missing")
+        if not which("git"):
+            plugin_blockers.append("git_missing")
+    plugin["blockers"] = plugin_blockers
+    current_source = source_commit(homes)
     already_active = provider == "honcho"
     if already_active:
         recommendation = "already-active"
-    elif not local_blockers:
+    elif not local_blockers and not plugin_blockers:
         recommendation = "local"
     else:
         recommendation = "cloud"
@@ -555,8 +615,11 @@ def cmd_preflight(args, homes: Homes) -> int:
             "state": service_state, "url": url, "api_healthy": api_healthy, "containers": states,
             "volumes": volumes, "network": network,
             "compose": compose_status(homes), "llm_env": env_owner, "source_present": source_present,
+            "source_commit": current_source,
+            "source_outdated": current_source in LEGACY_SOURCE_SHAS,
             "db_credentials": db_env_status(homes, volumes.get(DB_VOLUME)),
         },
+        "plugin": plugin,
         "memory": {"provider": provider, "provider_set": provider_present, "config_path": str(homes.config_file),
                    "config_error": cfg_error, "built_in": provider == ""},
         "honcho_json": hjson,
@@ -566,14 +629,20 @@ def cmd_preflight(args, homes: Homes) -> int:
                               "rolled_back": bool(state.get("rolled_back_at"))},
         "hermes_runtime": runtime,
         "modes": {
-            "local": {"feasible": not local_blockers, "blockers": local_blockers},
-            "cloud": {"feasible": runtime, "credential": cloud_credential,
-                      "blockers": [] if runtime else ["hermes_runtime_missing"]},
+            "local": {"feasible": not local_blockers and not plugin_blockers,
+                      "blockers": local_blockers + [b for b in plugin_blockers if b not in local_blockers]},
+            "cloud": {"feasible": runtime and not plugin_blockers, "credential": cloud_credential,
+                      "blockers": ([] if runtime else ["hermes_runtime_missing"])
+                      + [b for b in plugin_blockers if b != "hermes_runtime_missing"]},
         },
         "recommendation": recommendation,
     }
     for blocker in local_blockers:
         hint(f"local: bloqueado por {blocker}")
+    for blocker in plugin_blockers:
+        hint(f"plugin de Honcho: no se puede instalar ({blocker})")
+    if current_source in LEGACY_SOURCE_SHAS:
+        hint(f"El código del servidor en {homes.source_dir} es anterior al plugin ({current_source[:12]}).")
     return finish(doc)
 
 
@@ -603,6 +672,9 @@ def ensure_compose(homes: Homes) -> str:
 
 def ensure_source(homes: Homes) -> tuple[str, dict | None]:
     if (homes.source_dir / "Dockerfile").is_file():
+        if source_commit(homes) in LEGACY_SOURCE_SHAS:
+            hint(f"{homes.source_dir} es de una versión anterior del servidor: se conserva y se usa tal cual.")
+            return "present-outdated", None
         return "present", None
     if homes.source_dir.exists() and any(homes.source_dir.iterdir()):
         return "failed", {"reason": "source_dir_not_honcho", "path": str(homes.source_dir)}
@@ -799,43 +871,59 @@ def cmd_deploy(args, homes: Homes) -> int:
     return finish(doc)
 
 
-# ── Hermes runtime (activate / verify / rollback / cloud-login) ─────────
+# ── engine runtime ──────────────────────────────────────────────────────
 
 
 def hermes_runtime_available() -> bool:
-    if str(REPO_ROOT) not in sys.path:
-        sys.path.insert(0, str(REPO_ROOT))
     try:
-        import hermes_yaml as yaml  # noqa: F401
-        import hermes_constants  # noqa: F401
+        import hermes_yaml as yaml
+        import hermes_constants
         return True
     except ImportError:
         return False
 
 
-def find_hermes_python() -> str | None:
-    for candidate in (REPO_ROOT / ".venv" / "bin" / "python", REPO_ROOT / "venv" / "bin" / "python"):
-        if candidate.is_file() and os.access(candidate, os.X_OK):
-            return str(candidate)
-    launcher = which("janitor")
-    if launcher:
-        with contextlib.suppress(OSError, UnicodeDecodeError):
-            first = Path(launcher).read_text(encoding="utf-8").splitlines()[0]
-            if first.startswith("#!"):
-                interp = first[2:].strip().split()[0]
-                if Path(interp).is_file():
-                    return interp
-    return None
+def find_hermes_python() -> list[str] | None:
+    """argv prefix of the engine's interpreter, as the engine's own launchers resolve it:
+    ``pm.environments`` (stdlib + hermes_constants, importable from any Python) names the
+    dependency environment PM selected for this install tree, or a sealed payload's own
+    interpreter. None when that interpreter does not exist."""
+    try:
+        from pm.environments import selected_venv, venv_command
+
+        argv = venv_command(REPO_ROOT, selected_venv(REPO_ROOT))
+    except Exception:  # an install tree PM cannot read: no engine to re-launch under
+        return None
+    return argv if argv and Path(argv[0]).is_file() and os.access(argv[0], os.X_OK) else None
 
 
 def ensure_runtime() -> None:
-    """Re-exec under the Hermes interpreter when this one cannot import Hermes."""
-    if hermes_runtime_available():
+    """Re-exec under the engine's interpreter when this one cannot import the engine."""
+    if hermes_runtime_available() or os.environ.get(REEXEC_GUARD):
         return
-    python = None if os.environ.get(REEXEC_GUARD) else find_hermes_python()
-    if python and Path(python).resolve() != Path(sys.executable).resolve():
+    argv = find_hermes_python()
+    if argv and Path(argv[0]).resolve() != Path(sys.executable).resolve():
         os.environ[REEXEC_GUARD] = "1"
-        os.execv(python, [python, str(Path(__file__).resolve()), *sys.argv[1:]])
+        os.execv(argv[0], [*argv, str(Path(__file__).resolve()), *sys.argv[1:]])
+
+
+def engine_command() -> list[str] | None:
+    """How to run a ``janitor`` command for the active profile: the launcher on PATH, else the
+    engine's interpreter running ``janitor.cli`` (what the app starts as its backend)."""
+    launcher = which("janitor")
+    if launcher:
+        return [launcher]
+    if hermes_runtime_available():
+        return [sys.executable, "-m", "janitor.cli"]
+    return None
+
+
+def engine_env(homes: Homes) -> dict[str, str]:
+    env = dict(os.environ)
+    env["HERMES_HOME"] = str(homes.profile)
+    env.pop(REEXEC_GUARD, None)
+    env["PYTHONPATH"] = os.pathsep.join(p for p in (str(REPO_ROOT), env.get("PYTHONPATH", "")) if p)
+    return env
 
 
 @contextlib.contextmanager
@@ -853,27 +941,78 @@ def load_profile_env(homes: Homes) -> None:
         load_hermes_dotenv(hermes_home=homes.profile, load_external_secrets=False)
 
 
-def ensure_sdk() -> str | None:
-    try:
-        import honcho  # noqa: F401
-        return None
-    except ImportError:
-        pass
+# ── the installed plugin ────────────────────────────────────────────────
+
+
+class PluginUnavailable(Exception):
+    """``reason`` is the refusal code; ``extra`` goes into the JSON document."""
+
+    def __init__(self, reason: str, **extra) -> None:
+        super().__init__(reason)
+        self.reason, self.extra = reason, extra
+
+
+def plugin_module(homes: Homes, name: str):
+    """A module of the Honcho plugin installed in this profile (``host_config``, ``client``,
+    ``oauth``, ``oauth_flow``). The package is registered without running its ``__init__``
+    (the memory provider itself, which registers tools): these helpers need only the
+    engine's stdlib-level modules. Its API is the one of the commit it was installed at."""
+    status = plugin_status(homes)
+    if not status["installed"]:
+        raise PluginUnavailable("plugin_not_installed", plugin=status)
+    if not hermes_runtime_available():
+        raise PluginUnavailable("hermes_runtime_missing")
+    package = sys.modules.get(PLUGIN_PACKAGE)
+    if package is None:
+        package = types.ModuleType(PLUGIN_PACKAGE)
+        package.__path__ = [status["path"]]
+        package.__package__ = PLUGIN_PACKAGE
+        sys.modules[PLUGIN_PACKAGE] = package
     try:
         with quiet_stdout():
-            from tools.lazy_deps import ensure
-
-            ensure("memory.honcho", prompt=False)
-        import honcho  # noqa: F401,F811
-        return None
-    except Exception as exc:  # FeatureUnavailable or install failure
-        return f"{exc.__class__.__name__}: {exc}"
+            return importlib.import_module(f"{PLUGIN_PACKAGE}.{name}")
+    except Exception as exc:  # a plugin at another commit may have moved the helper
+        raise PluginUnavailable("plugin_api_unavailable", module=name,
+                                error=REDACT(f"{exc.__class__.__name__}: {exc}")[:400]) from exc
 
 
-def active_host() -> str:
-    from plugins.memory.honcho.client import resolve_active_host
+def plugin_call(homes: Homes, module: str, attr: str):
+    target = getattr(plugin_module(homes, module), attr, None)
+    if target is None:
+        raise PluginUnavailable("plugin_api_unavailable", module=module, missing=attr)
+    return target
 
-    return resolve_active_host()
+
+def cmd_install_plugin(args, homes: Homes) -> int:
+    """Download the Honcho plugin at ``PLUGIN_SHA`` into this profile, disabled and without
+    its Python dependencies (``--no-deps``): ``activate`` prepares them when it switches the
+    provider, after a successful round trip. A plugin already there is left as it is."""
+    before = plugin_status(homes)
+    if before["installed"]:
+        if not before["at_pin"]:
+            hint(f"El plugin de Honcho ya está instalado en otra versión ({before['revision'] or 'desconocida'}): "
+                 "se deja como está.")
+        return finish({"command": "install-plugin", "ok": True, "plugin_action": "present", "plugin": before})
+    if not which("git"):
+        return refuse("install-plugin", "git_missing", plugin=before)
+    argv = engine_command()
+    if argv is None:
+        return refuse("install-plugin", "janitor_command_missing", plugin=before)
+    command = ["plugins", "install", PLUGIN_NAME, "--ref", PLUGIN_SHA, "--no-deps"]
+    hint(f"janitor {' '.join(command)}  (descarga {PLUGIN_REPO}, carpeta {PLUGIN_SUBDIR}, "
+         f"commit {PLUGIN_SHA[:12]}) ...")
+    proc = run([*argv, *command], timeout=args.timeout, env=engine_env(homes), cwd=str(homes.profile))
+    after = plugin_status(homes)
+    if proc.returncode != 0 or not after["installed"]:
+        return refuse("install-plugin", "plugin_install_failed", command_run=f"janitor {' '.join(command)}",
+                      exit_code=proc.returncode, log=tail((proc.stdout or "") + (proc.stderr or ""), 30),
+                      plugin=after)
+    return finish({"command": "install-plugin", "ok": True, "plugin_action": "installed",
+                   "command_run": f"janitor {' '.join(command)}", "plugin": after,
+                   "dependencies": "on_activate", "enabled": False})
+
+
+# ── honcho.json, verification, activation ───────────────────────────────
 
 
 def is_loopback(url: str | None) -> bool:
@@ -888,66 +1027,118 @@ def read_honcho_json(path: Path) -> dict | None:
     if not path.exists():
         return {}
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
         return None
     return data if isinstance(data, dict) else None
 
 
-def build_candidate(homes: Homes, mode: str, url: str | None, peer_name: str | None, host: str) -> tuple[dict, str]:
-    """The honcho.json activation would write. Base: the file upstream resolves today, else the template."""
-    status = honcho_json_status(homes)
-    base_path = Path(status["resolved"]) if status["resolved"] else None
-    base = read_honcho_json(base_path) if base_path else None
-    origin = str(base_path) if base else "template"
-    if not base:
-        base = json.loads(TEMPLATE_HONCHO_JSON.read_text(encoding="utf-8"))
-        hosts = base.setdefault("hosts", {})
-        if host != "hermes" and "hermes" in hosts:
-            hosts[host] = hosts.pop("hermes")
-        if peer_name:
-            base["peerName"] = peer_name
-            hosts.get(host, {})["peerName"] = peer_name
-    cfg = json.loads(json.dumps(base))
-    hosts = cfg.setdefault("hosts", {})
-    template_block = json.loads(TEMPLATE_HONCHO_JSON.read_text(encoding="utf-8")).get("hosts", {}).get("hermes", {})
-    block = hosts.setdefault(host, dict(template_block))
-    block["enabled"] = True
-    if peer_name and not (block.get("peerName") or cfg.get("peerName")):
-        cfg["peerName"] = peer_name
+def legacy_source(homes: Homes) -> Path | None:
+    """The file the plugin would migrate this profile's settings from when the profile has no
+    ``honcho.json`` of its own: the root home's, then ``~/.honcho/config.json``."""
+    for path in (homes.root / "honcho.json", Path.home() / ".honcho" / "config.json"):
+        if path != homes.honcho_json and path.is_file():
+            return path
+    return None
+
+
+def template_config(host: str) -> dict:
+    """Janitor's starting ``honcho.json``: one schema-2 block for this profile's host."""
+    base = json.loads(TEMPLATE_HONCHO_JSON.read_text(encoding="utf-8"))
+    hosts = base.get("hosts") if isinstance(base.get("hosts"), dict) else {}
+    block = next(iter(hosts.values()), {}) if hosts else {}
+    return {"hosts": {host: dict(block)}}
+
+
+def activation_patch(block: dict, mode: str, url: str | None, peer_name: str | None) -> dict:
+    """What activation changes in the profile's block (``None`` removes a key)."""
+    patch: dict = {"enabled": True}
     if mode == "local":
-        cfg.pop("base_url", None)
-        cfg["baseUrl"] = url
-        if "baseUrl" in block or "base_url" in block:  # a host-level URL would win over the root one
-            block.pop("base_url", None)
-            block["baseUrl"] = url
-    else:
-        if is_loopback(cfg.get("baseUrl")):
-            cfg.pop("baseUrl")
-        if is_loopback(block.get("baseUrl")):
-            block.pop("baseUrl")
-    return cfg, origin
+        patch["baseUrl"] = url
+    elif is_loopback(block.get("baseUrl")):
+        patch["baseUrl"] = None  # a loopback server in the block would win over the cloud
+    if peer_name and not block.get("peerName"):
+        patch["peerName"] = peer_name
+    return patch
 
 
-def round_trip(config_path: Path, host: str) -> dict:
-    """One real call through the provider's own client: get-or-create the AI peer."""
-    from plugins.memory.honcho.client import HonchoClientConfig, get_honcho_client, reset_honcho_client
+def write_candidate(homes: Homes, path: Path, host: str, mode: str, url: str | None,
+                    peer_name: str | None) -> str:
+    """Bring ``path`` to what activation writes: the profile's file (or, without one, the
+    file the plugin would migrate from, else Janitor's template), then the plugin's own
+    ``save_host`` (migration to schema 2 + patch, under its config lock). Returns the origin."""
+    if path != homes.honcho_json and homes.honcho_json.exists():
+        shutil.copy2(homes.honcho_json, path)
+    origin = str(homes.honcho_json) if homes.honcho_json.exists() else None
+    if origin is None:
+        source = legacy_source(homes)
+        legacy = read_honcho_json(source) if source is not None else None
+        if legacy:
+            # What the plugin's first start would do for this profile: its block, migrated
+            # from the file the previous plugin release read (only that host's settings).
+            file: dict = {}
+            plugin_call(homes, "host_config", "migrate_block")(file, host, legacy)
+            atomic_write(path, (json.dumps(file, indent=2) + "\n").encode("utf-8"))
+            origin = str(source)
+        else:
+            atomic_write(path, (json.dumps(template_config(host), indent=2) + "\n").encode("utf-8"))
+            origin = "template"
+    effective = plugin_call(homes, "host_config", "effective_block")(path, host)
+    plugin_call(homes, "host_config", "save_host")(path, host, activation_patch(effective, mode, url, peer_name))
+    return origin
 
-    reset_honcho_client()
-    hcfg = HonchoClientConfig.from_global_config(host=host, config_path=config_path)
-    if not (hcfg.api_key or hcfg.base_url):
-        return {"ok": False, "error": "no_credential", "workspace": hcfg.workspace_id}
+
+def candidate_config(homes: Homes, host: str, mode: str, url: str | None,
+                     peer_name: str | None) -> tuple[dict, str]:
+    """The ``honcho.json`` activation would write, built in a scratch copy."""
+    with tempfile.TemporaryDirectory(prefix="janitor-honcho-") as tmp:
+        path = Path(tmp) / "honcho.json"
+        origin = write_candidate(homes, path, host, mode, url, peer_name)
+        return json.loads(path.read_text(encoding="utf-8")), origin
+
+
+def connection(block: dict, host: str) -> dict:
+    """Server, key and identity the plugin would use for ``block``: block values, then the
+    profile's ``HONCHO_*`` environment, then the plugin's defaults (cloud, host name)."""
+    creds = {name: (os.environ.get(name) or "").strip() for name in ("HONCHO_API_KEY", "HONCHO_BASE_URL", "HONCHO_URL")}
+    REDACT.add(creds["HONCHO_API_KEY"], str(block.get("apiKey") or ""))
+    return {"base_url": (block.get("baseUrl") or creds["HONCHO_BASE_URL"] or creds["HONCHO_URL"] or CLOUD_URL).rstrip("/"),
+            "api_key": block.get("apiKey") or creds["HONCHO_API_KEY"] or None,
+            "workspace": block.get("workspace") or host, "ai_peer": block.get("aiPeer") or host,
+            "peer_name": block.get("peerName")}
+
+
+def http_post(url: str, body: dict, api_key: str | None, timeout: float = 15.0) -> tuple[int, str]:
+    data = json.dumps(body).encode("utf-8")
+    headers = {"Content-Type": "application/json", "Accept": "application/json"}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    request = urllib.request.Request(url, data=data, headers=headers, method="POST")
     try:
-        with quiet_stdout():
-            client = get_honcho_client(hcfg)
-            peer = client.peer(hcfg.ai_peer)
-        return {"ok": True, "workspace": hcfg.workspace_id, "ai_peer": peer.id,
-                "user_peer": hcfg.peer_name, "base_url": hcfg.base_url or "(cloud)"}
-    except Exception as exc:
-        return {"ok": False, "error": REDACT(f"{exc.__class__.__name__}: {exc}")[:400],
-                "workspace": hcfg.workspace_id}
-    finally:
-        reset_honcho_client()
+        with urllib.request.urlopen(request, timeout=timeout) as resp:
+            return resp.status, ""
+    except urllib.error.HTTPError as exc:
+        return exc.code, exc.reason if isinstance(exc.reason, str) else ""
+    except (urllib.error.URLError, OSError, ValueError) as exc:
+        return 0, f"{exc.__class__.__name__}: {exc}"
+
+
+def round_trip(conn: dict) -> dict:
+    """One real call to Honcho's API (v3): get-or-create the workspace, then the AI peer —
+    what the provider does first in a session. No SDK needed."""
+    from urllib.parse import quote
+
+    out = {"workspace": conn["workspace"], "ai_peer": conn["ai_peer"], "user_peer": conn["peer_name"],
+           "base_url": "(cloud)" if conn["base_url"] == CLOUD_URL else conn["base_url"]}
+    if conn["base_url"] == CLOUD_URL and not conn["api_key"]:
+        return {"ok": False, "error": "no_credential", **out}
+    for path, body in (("/v3/workspaces", {"id": conn["workspace"]}),
+                       (f"/v3/workspaces/{quote(conn['workspace'], safe='')}/peers", {"id": conn["ai_peer"]})):
+        status, error = http_post(conn["base_url"] + path, body, conn["api_key"])
+        if not 200 <= status < 300:
+            return {"ok": False, "error": REDACT(f"HTTP {status} {error}".strip() if status else error)[:400],
+                    "step": path, **out}
+    return {"ok": True, **out}
 
 
 def verify_candidate(homes: Homes, mode: str, url: str | None, peer_name: str | None) -> dict:
@@ -968,16 +1159,10 @@ def verify_candidate(homes: Homes, mode: str, url: str | None, peer_name: str | 
         for name in ("HONCHO_BASE_URL", "HONCHO_URL"):  # a loopback env URL would shadow the cloud
             if is_loopback(os.environ.get(name)):
                 os.environ.pop(name, None)
-    sdk_error = ensure_sdk()
-    if sdk_error:
-        result.update(ok=False, reason="honcho_sdk_unavailable", error=sdk_error)
-        return result
-    host = active_host()
-    candidate, origin = build_candidate(homes, mode, url, peer_name, host)
-    with tempfile.TemporaryDirectory(prefix="janitor-honcho-") as tmp:
-        path = Path(tmp) / "honcho.json"
-        atomic_write(path, json.dumps(candidate).encode("utf-8"))
-        result["round_trip"] = round_trip(path, host)
+    host = plugin_call(homes, "client", "resolve_active_host")()
+    candidate, origin = candidate_config(homes, host, mode, url, peer_name)
+    block = (candidate.get("hosts") or {}).get(host) or {}
+    result["round_trip"] = round_trip(connection(block, host))
     result["host"] = host
     result["config_origin"] = origin
     result["ok"] = bool(result["round_trip"]["ok"])
@@ -1001,6 +1186,19 @@ def launcher_gate(homes: Homes, mode: str) -> bool:
     return bool(status["has_api_key"] or status["has_oauth"])
 
 
+def select_provider(homes: Homes) -> str | None:
+    """Prepare the plugin's Python dependencies (the engine's PM, the same call
+    ``janitor plugins install --enable`` makes for a memory provider) and set
+    ``memory.provider: honcho``. Returns the preparation status."""
+    from hermes_cli.config import set_config_value
+    from hermes_cli.memory_setup import prepare_memory_provider_dependencies
+
+    with quiet_stdout():
+        _, status = prepare_memory_provider_dependencies(PLUGIN_NAME)
+        set_config_value("memory.provider", PLUGIN_NAME)
+    return status
+
+
 def cmd_activate(args, homes: Homes) -> int:
     if not hermes_runtime_available():
         return refuse("activate", "hermes_runtime_missing")
@@ -1010,6 +1208,10 @@ def cmd_activate(args, homes: Homes) -> int:
         return refuse("activate", "config_unreadable", error=cfg_error)
     if read_honcho_json(homes.honcho_json) is None:
         return refuse("activate", "honcho_json_unparseable", path=str(homes.honcho_json))
+    plugin = plugin_status(homes)
+    if not plugin["installed"]:
+        hint("Falta el plugin de Honcho en este perfil: primero install-plugin. No se ha tocado nada.")
+        return refuse("activate", "plugin_not_installed", plugin=plugin)
     port = args.port or configured_port(cfg)
     url = f"http://127.0.0.1:{port}" if args.mode == "local" else None
     peer_name = args.peer_name or os.environ.get("USER") or None
@@ -1017,7 +1219,10 @@ def cmd_activate(args, homes: Homes) -> int:
     if not launcher_gate(homes, args.mode):
         hint("El lanzador janitor exige una credencial de Honcho (HONCHO_API_KEY, o apiKey/OAuth en honcho.json) con memory.provider=honcho: no se activa.")
         return refuse("activate", "failsafe_would_block")
-    verification = verify_candidate(homes, args.mode, url, peer_name)
+    try:
+        verification = verify_candidate(homes, args.mode, url, peer_name)
+    except PluginUnavailable as exc:
+        return refuse("activate", exc.reason, **exc.extra)
     if not verification["ok"]:
         hint("Verificación fallida: no se ha tocado config.yaml, .env ni honcho.json.")
         return refuse("activate", "verification_failed", verification=verification)
@@ -1028,7 +1233,8 @@ def cmd_activate(args, homes: Homes) -> int:
     state = {"activated_at": _dt.datetime.now().isoformat(timespec="seconds"), "mode": args.mode, "url": url,
              "previous_provider": previous_provider, "previous_provider_present": previous_present,
              "honcho_json": str(homes.honcho_json), "honcho_json_backup": None,
-             "honcho_json_created": not homes.honcho_json.exists(), "env": {}}
+             "honcho_json_created": not homes.honcho_json.exists(), "env": {},
+             "plugin_revision": plugin["revision"]}
     if reactivation:
         # Re-activation (e.g. local -> cloud): rollback must still reach the pre-Honcho state.
         for key in ("previous_provider", "previous_provider_present", "honcho_json_backup", "honcho_json_created"):
@@ -1036,28 +1242,40 @@ def cmd_activate(args, homes: Homes) -> int:
         state["env"] = dict(earlier.get("env") or {})
         previous_provider = state["previous_provider"]
     changed = []
+    original_json = homes.honcho_json.read_bytes() if homes.honcho_json.exists() else None
+    env_now = read_env_file(homes.env_file).get("HONCHO_BASE_URL")
 
-    # 1. honcho.json — back up a file that exists, then write the merged candidate.
-    from plugins.memory.honcho.oauth import _config_refresh_lock, _refresh_lock
-
-    candidate, _ = build_candidate(homes, args.mode, url, peer_name, verification["host"])
-    run_backup = None
-    with _refresh_lock, _config_refresh_lock(homes.honcho_json):
-        if homes.honcho_json.exists():
-            current = read_honcho_json(homes.honcho_json) or {}
-            if current != candidate:
-                backup = homes.state_dir / f"honcho.json.bak-{timestamp()}"
-                atomic_write(backup, homes.honcho_json.read_bytes())
-                run_backup = str(backup)
-                state["honcho_json_backup"] = state["honcho_json_backup"] or run_backup
-        if read_honcho_json(homes.honcho_json) != candidate:
-            atomic_write(homes.honcho_json, (json.dumps(candidate, indent=2) + "\n").encode("utf-8"))
-            changed.append(str(homes.honcho_json))
-
-    # 2. .env through Hermes' own writer (same code as `janitor config set KEY VALUE`).
     from hermes_cli.config import remove_env_value, save_env_value
 
-    env_now = read_env_file(homes.env_file).get("HONCHO_BASE_URL")
+    def undo() -> None:
+        """Put honcho.json and HONCHO_BASE_URL back as they were before this run."""
+        if original_json is None:
+            with contextlib.suppress(OSError):
+                homes.honcho_json.unlink()
+        elif homes.honcho_json.read_bytes() != original_json:
+            atomic_write(homes.honcho_json, original_json)
+        with quiet_stdout():
+            if read_env_file(homes.env_file).get("HONCHO_BASE_URL") != env_now:
+                save_env_value("HONCHO_BASE_URL", env_now) if env_now else remove_env_value("HONCHO_BASE_URL")
+
+    # 1. honcho.json — back up a file that will change, then let the plugin migrate and patch it.
+    run_backup = None
+    original_doc = read_honcho_json(homes.honcho_json) if original_json is not None else None
+    try:
+        planned, _ = candidate_config(homes, verification["host"], args.mode, url, peer_name)
+        if original_json is not None and original_doc != planned:
+            backup = homes.state_dir / f"honcho.json.bak-{timestamp()}"
+            atomic_write(backup, original_json)
+            run_backup = str(backup)
+            state["honcho_json_backup"] = state["honcho_json_backup"] or run_backup
+        write_candidate(homes, homes.honcho_json, verification["host"], args.mode, url, peer_name)
+    except PluginUnavailable as exc:
+        undo()
+        return refuse("activate", exc.reason, **exc.extra)
+    if read_honcho_json(homes.honcho_json) != original_doc:
+        changed.append(str(homes.honcho_json))
+
+    # 2. .env through Hermes' own writer (same code as `janitor config set KEY VALUE`).
     with quiet_stdout():
         if args.mode == "local" and env_now != url:
             save_env_value("HONCHO_BASE_URL", url)
@@ -1070,12 +1288,16 @@ def cmd_activate(args, homes: Homes) -> int:
             state["env"]["HONCHO_BASE_URL"] = {"previous": first["previous"], "written": None}
             changed.append(f"{homes.env_file}: HONCHO_BASE_URL (eliminada)")
 
-    # 3. memory.provider through `janitor config set` (hermes_cli.config.set_config_value).
-    if memory_provider(cfg)[0] != "honcho":
-        from hermes_cli.config import set_config_value
-
-        with quiet_stdout():
-            set_config_value("memory.provider", "honcho")
+    # 3. The plugin's dependencies, then memory.provider (as `janitor config set` writes it).
+    dependencies = None
+    if memory_provider(cfg)[0] != PLUGIN_NAME:
+        try:
+            dependencies = select_provider(homes)
+        except Exception as exc:  # resolver conflict, no network, PM refusal
+            undo()
+            hint("No se pudieron preparar las dependencias del plugin: se ha deshecho el cambio de honcho.json y .env.")
+            return refuse("activate", "plugin_dependencies_failed",
+                          error=REDACT(f"{exc.__class__.__name__}: {exc}")[:400])
         changed.append(f"{homes.config_file}: memory.provider=honcho")
     save_state(homes, state)
 
@@ -1083,6 +1305,7 @@ def cmd_activate(args, homes: Homes) -> int:
     return finish({"command": "activate", "ok": True, "mode": args.mode, "changed": changed,
                    "previous_provider": previous_provider or "(memoria integrada)",
                    "honcho_json_backup": run_backup, "verification": verification,
+                   "dependencies": dependencies, "plugin": plugin_status(homes),
                    "post_check": after, "takes_effect": "next_session", "state_file": str(homes.state_file)})
 
 
@@ -1090,21 +1313,25 @@ def verify_active(homes: Homes) -> dict:
     """Check the configuration on disk as the provider will read it next session."""
     cfg, _ = read_user_config(homes)
     provider, _ = memory_provider(cfg)
-    out: dict = {"memory_provider": provider}
-    if ensure_sdk():
-        out.update(ok=False, reason="honcho_sdk_unavailable")
+    plugin = plugin_status(homes)
+    out: dict = {"memory_provider": provider, "plugin": plugin}
+    try:
+        host = plugin_call(homes, "client", "resolve_active_host")()
+        block = plugin_call(homes, "host_config", "effective_block")(homes.honcho_json, host)
+    except PluginUnavailable as exc:
+        out.update(ok=False, reason=exc.reason, **exc.extra)
         return out
-    from plugins.memory.honcho.client import HonchoClientConfig, resolve_config_path
-
-    host = active_host()
-    path = resolve_config_path()
-    hcfg = HonchoClientConfig.from_global_config(host=host, config_path=path)
-    if hcfg.base_url:
-        out["api_health"] = http_ok(f"{hcfg.base_url.rstrip('/')}/health")
-    out["config_path"] = str(path)
-    out["round_trip"] = round_trip(path, host)
-    out["launcher_gate"] = launcher_gate(homes, "local" if is_loopback(hcfg.base_url) else "cloud")
-    out["ok"] = provider == "honcho" and out["round_trip"]["ok"] and out["launcher_gate"]
+    except (OSError, ValueError) as exc:
+        out.update(ok=False, reason="honcho_json_unparseable", error=f"{exc.__class__.__name__}: {exc}"[:400])
+        return out
+    conn = connection(block, host)
+    if conn["base_url"] != CLOUD_URL:
+        out["api_health"] = http_ok(f"{conn['base_url']}/health")
+    out["host"] = host
+    out["config_path"] = str(homes.honcho_json)
+    out["round_trip"] = round_trip(conn)
+    out["launcher_gate"] = launcher_gate(homes, "local" if is_loopback(conn["base_url"]) else "cloud")
+    out["ok"] = provider == PLUGIN_NAME and out["round_trip"]["ok"] and out["launcher_gate"]
     return out
 
 
@@ -1116,7 +1343,10 @@ def cmd_verify(args, homes: Homes) -> int:
         cfg, _ = read_user_config(homes)
         port = args.port or configured_port(cfg)
         url = f"http://127.0.0.1:{port}" if args.mode == "local" else None
-        result = verify_candidate(homes, args.mode, url, args.peer_name or os.environ.get("USER"))
+        try:
+            result = verify_candidate(homes, args.mode, url, args.peer_name or os.environ.get("USER"))
+        except PluginUnavailable as exc:
+            return refuse("verify", exc.reason, **exc.extra)
         return finish({"command": "verify", "scope": "candidate", **result})
     result = verify_active(homes)
     return finish({"command": "verify", "scope": "active", **result})
@@ -1160,6 +1390,9 @@ def cmd_rollback(args, homes: Homes) -> int:
     save_state(homes, state)
     kept = [f"volúmenes Docker {', '.join(VOLUMES)} (datos de Honcho)", str(homes.honcho_json),
             str(homes.deploy_dir), str(homes.source_dir), str(homes.state_dir)]
+    plugin = plugin_status(homes)
+    if plugin["installed"]:
+        kept.append(f"{plugin['path']} (plugin de Honcho, inactivo)")
     if state.get("honcho_json_backup"):
         kept.append(state["honcho_json_backup"])
     return finish({"command": "rollback", "ok": True, "restored": restored, "containers_stopped": stopped,
@@ -1167,26 +1400,32 @@ def cmd_rollback(args, homes: Homes) -> int:
 
 
 def cmd_cloud_login(args, homes: Homes) -> int:
-    """RFC 8628 device-code sign-in to Honcho Cloud. The grant goes straight into the profile's
-    honcho.json (the same writer `hermes memory setup honcho` uses); nothing passes through chat."""
+    """RFC 8628 device-code sign-in to Honcho Cloud, through the installed plugin's own flow.
+    The grant goes straight into the profile's honcho.json (the plugin's writer, the one
+    `janitor honcho setup` uses); nothing passes through chat."""
     if not hermes_runtime_available():
         return refuse("cloud-login", "hermes_runtime_missing")
     load_profile_env(homes)
     if read_honcho_json(homes.honcho_json) is None:
         return refuse("cloud-login", "honcho_json_unparseable", path=str(homes.honcho_json))
-    if (sdk_error := ensure_sdk()):
-        return refuse("cloud-login", "honcho_sdk_unavailable", error=sdk_error)
-    from plugins.memory.honcho import oauth
-    from plugins.memory.honcho.oauth_flow import (
-        DeviceFlowError, poll_for_token, request_device_code, resolve_endpoints, supports_device_login,
-    )
+    try:
+        flow = plugin_module(homes, "oauth_flow")
+        install_grant = plugin_call(homes, "oauth", "install_grant")
+        host = plugin_call(homes, "client", "resolve_active_host")()
+        needed = ("DeviceFlowError", "poll_for_token", "request_device_code", "resolve_endpoints",
+                  "supports_device_login")
+        missing = [name for name in needed if not hasattr(flow, name)]
+        if missing:
+            raise PluginUnavailable("plugin_api_unavailable", module="oauth_flow", missing=", ".join(missing))
+    except PluginUnavailable as exc:
+        return refuse("cloud-login", exc.reason, **exc.extra)
 
-    endpoints = resolve_endpoints(environment="production", base_url="")
-    if not supports_device_login(endpoints):
+    endpoints = flow.resolve_endpoints(environment="production", base_url="")
+    if not flow.supports_device_login(endpoints):
         return refuse("cloud-login", "device_login_unsupported")
     try:
-        device = request_device_code(endpoints, source="hermes-cli")
-    except DeviceFlowError as exc:
+        device = flow.request_device_code(endpoints, source="hermes-cli")
+    except flow.DeviceFlowError as exc:
         return refuse("cloud-login", "device_code_request_failed", error=str(exc.error))
     print(json.dumps({"event": "device_code", "verification_uri": device.verification_uri,
                       "user_code": device.user_code, "verification_uri_complete": device.verification_uri_complete,
@@ -1196,12 +1435,12 @@ def cmd_cloud_login(args, homes: Homes) -> int:
         backup = homes.state_dir / f"honcho.json.bak-{timestamp()}"
         atomic_write(backup, homes.honcho_json.read_bytes())
     try:
-        grant = poll_for_token(endpoints, device)
-    except DeviceFlowError as exc:
+        grant = flow.poll_for_token(endpoints, device)
+    except flow.DeviceFlowError as exc:
         return refuse("cloud-login", "device_login_failed", error=str(exc.error))
     REDACT.add(*(str(v) for v in grant.values() if isinstance(v, str)))
-    oauth.install_grant(homes.honcho_json, active_host(), grant, client_id=endpoints.client_id,
-                        token_endpoint=endpoints.token_url, apply_config=False)
+    install_grant(homes.honcho_json, host, grant, client_id=endpoints.client_id,
+                  token_endpoint=endpoints.token_url, apply_config=False)
     return finish({"command": "cloud-login", "ok": True, "honcho_json": str(homes.honcho_json),
                    "honcho_json_backup": str(backup) if backup else None,
                    "launcher_gate": launcher_gate(homes, "cloud")})
@@ -1221,7 +1460,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--timeout", type=float, default=240, help="seconds to wait for /health after up")
     p.add_argument("--build-timeout", type=float, default=1800, help="seconds for docker compose up (build)")
     p.add_argument("--interval", type=float, default=3, help=argparse.SUPPRESS)
-    p = sub.add_parser("cloud-login", help="Cloud mode: device-code sign-in (no secret in chat)")
+    p = sub.add_parser("install-plugin", help="Download the Honcho plugin at the pinned commit (disabled)")
+    p.add_argument("--timeout", type=float, default=900, help="seconds for `janitor plugins install`")
+    sub.add_parser("cloud-login", help="Cloud mode: device-code sign-in (no secret in chat)")
     for name in ("verify", "activate"):
         p = sub.add_parser(name)
         p.add_argument("--mode", choices=("local", "cloud"), required=(name == "activate"))
@@ -1232,9 +1473,9 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-COMMANDS = {"preflight": cmd_preflight, "deploy": cmd_deploy, "cloud-login": cmd_cloud_login,
-            "verify": cmd_verify, "activate": cmd_activate, "rollback": cmd_rollback}
-NEEDS_RUNTIME = {"cloud-login", "verify", "activate", "rollback"}
+COMMANDS = {"preflight": cmd_preflight, "deploy": cmd_deploy, "install-plugin": cmd_install_plugin,
+            "cloud-login": cmd_cloud_login, "verify": cmd_verify, "activate": cmd_activate,
+            "rollback": cmd_rollback}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1245,8 +1486,9 @@ def main(argv: list[str] | None = None) -> int:
         finish({"command": args.command, "ok": False, "reason": "hermes_home_unset"})
         return 2
     os.environ["HERMES_HOME"] = str(homes.profile)
-    if args.command in NEEDS_RUNTIME or args.command == "preflight":
-        ensure_runtime()
+    # Every command reads config.yaml (hermes_yaml); `deploy` and `preflight` work without the
+    # engine too, the others refuse with hermes_runtime_missing.
+    ensure_runtime()
     return COMMANDS[args.command](args, homes)
 
 
