@@ -92,7 +92,7 @@ def _write_if_changed(path: Path, data: bytes) -> None:
 
 def build(output: Path | None = None, base: Path | None = None) -> Path:
     """Write upstream's catalogs to ``output`` with the Janitor overlays merged in; return ``output``."""
-    import yaml
+    import hermes_yaml as yaml
 
     output = output or default_output_dir()
     base = base or _base_dir(output)

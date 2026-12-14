@@ -465,7 +465,7 @@ def test_desactivar_mientras_se_prepara_el_envio_tambien_cuenta(home):
     assert trabajos.listar(home) == []
 
 
-@pytest.mark.macos_only
+@pytest.mark.platforms("macos")
 def test_otra_grafia_de_una_carpeta_protegida_se_rechaza(home, tmp_path):
     # El volumen por defecto de macOS no distingue mayúsculas: «.SSH» es «.ssh».
     (Path.home() / ".ssh").mkdir(parents=True)

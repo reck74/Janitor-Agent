@@ -138,7 +138,7 @@ def test_el_encargo_de_ejemplo_lo_acepta_el_validador_real():
 
 
 def test_la_descripcion_cumple_las_normas():
-    import yaml
+    import hermes_yaml as yaml
 
     fm = yaml.safe_load(DOC.read_text(encoding="utf-8").split("---", 2)[1])
     assert fm["name"] == SKILL

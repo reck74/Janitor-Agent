@@ -26,7 +26,7 @@ from tests.janitor.desktop_update_harness import run_posix_handoff
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.linux_only
+@pytest.mark.platforms("linux")
 def test_handoff_forwards_branch_and_gateway_choice_to_janitor_update(tmp_path):
     seen = run_posix_handoff(tmp_path, "--branch", "next", "--no-gateway")
 
@@ -39,7 +39,7 @@ def test_handoff_forwards_branch_and_gateway_choice_to_janitor_update(tmp_path):
     assert seen["result"]["ok"] is True
 
 
-@pytest.mark.linux_only
+@pytest.mark.platforms("linux")
 def test_handoff_without_janitor_script_still_runs_hermes_update(tmp_path):
     """A checkout whose venv has no `janitor` script keeps upstream behaviour."""
     seen = run_posix_handoff(tmp_path, with_janitor=False)
@@ -84,7 +84,7 @@ def _from_appimage(tmp_path, appimage_value: str, record: Path, *extra: str) -> 
     )
 
 
-@pytest.mark.linux_only
+@pytest.mark.platforms("linux")
 def test_engine_update_from_an_appimage_reopens_that_appimage(tmp_path, appimage):
     path, record = appimage
     cwd = tmp_path / "launched-from"
@@ -100,7 +100,7 @@ def test_engine_update_from_an_appimage_reopens_that_appimage(tmp_path, appimage
     assert "hermes" not in result["message"].lower() and "AppImage/deb/rpm" not in result["message"], result
 
 
-@pytest.mark.linux_only
+@pytest.mark.platforms("linux")
 def test_without_appimage_a_foreign_binary_keeps_the_skew_outcome(tmp_path, appimage):
     _, record = appimage
     mounted = tmp_path / "opt" / "janitor"
@@ -116,7 +116,7 @@ def test_without_appimage_a_foreign_binary_keeps_the_skew_outcome(tmp_path, appi
     assert "AppImage/deb/rpm" not in result["message"], result
 
 
-@pytest.mark.linux_only
+@pytest.mark.platforms("linux")
 @pytest.mark.parametrize("kind", ["not-executable", "relative", "directory"])
 def test_an_untrustworthy_appimage_value_is_ignored(tmp_path, appimage, kind):
     path, record = appimage
@@ -142,7 +142,7 @@ def test_an_untrustworthy_appimage_value_is_ignored(tmp_path, appimage, kind):
     assert "AppImage/deb/rpm" not in result["message"], result
 
 
-@pytest.mark.linux_only
+@pytest.mark.platforms("linux")
 def test_an_appimage_that_dies_at_once_downgrades_to_reopen_by_hand(tmp_path, appimage):
     path, record = appimage
     path.write_text("#!/bin/bash\nexit 1\n", encoding="utf-8")

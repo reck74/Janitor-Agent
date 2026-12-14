@@ -26,7 +26,7 @@ import pytest
 
 from tests.janitor.desktop_update_harness import run_posix_handoff
 
-pytestmark = pytest.mark.linux_only
+pytestmark = pytest.mark.platforms("linux")
 
 COMMIT = "a" * 40
 NEW_VERSION = "0.21.5-janitor.5"

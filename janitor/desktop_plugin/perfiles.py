@@ -34,7 +34,7 @@ import threading
 from pathlib import Path
 from typing import List, Optional, Sequence, Tuple
 
-import yaml
+import hermes_yaml as yaml
 
 from janitor import catalog as cat
 

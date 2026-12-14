@@ -13,7 +13,7 @@ import sys
 from pathlib import Path
 
 import pytest
-import yaml
+import hermes_yaml as yaml
 
 from janitor import catalog, migrations, seed
 from janitor.home import ASSETS_ROOT, LAYOUT_VERSION, REPO_ROOT, SKILLS_ROOT, read_layout_version
@@ -221,7 +221,7 @@ def venv_script(tmp_path):
     return target
 
 
-@pytest.mark.linux_only
+@pytest.mark.platforms("linux")
 def test_command_link_is_created_and_idempotent(tmp_path, venv_script):
     link_dir = tmp_path / "bin"
     assert seed.ensure_command_link(link_dir, venv_script) == "created"
@@ -229,7 +229,7 @@ def test_command_link_is_created_and_idempotent(tmp_path, venv_script):
     assert seed.ensure_command_link(link_dir, venv_script) == "unchanged"
 
 
-@pytest.mark.linux_only
+@pytest.mark.platforms("linux")
 def test_command_link_keeps_the_old_link_without_a_new_target(tmp_path):
     old = tmp_path / "old-venv" / "bin" / "janitor"
     old.parent.mkdir(parents=True)
@@ -243,7 +243,7 @@ def test_command_link_keeps_the_old_link_without_a_new_target(tmp_path):
     assert os.readlink(link_dir / "janitor") == str(old)
 
 
-@pytest.mark.linux_only
+@pytest.mark.platforms("linux")
 def test_command_link_leaves_a_foreign_janitor_alone(tmp_path, venv_script):
     link_dir = tmp_path / "bin"
     link_dir.mkdir()
@@ -260,7 +260,7 @@ def test_command_link_leaves_a_foreign_janitor_alone(tmp_path, venv_script):
     assert (tmp_path / "bin2" / "janitor").read_bytes() == b"#!/bin/sh\necho mine\n"
 
 
-@pytest.mark.linux_only
+@pytest.mark.platforms("linux")
 def test_command_link_replaces_a_dangling_link(tmp_path, venv_script):
     link_dir = tmp_path / "bin"
     link_dir.mkdir()
@@ -277,7 +277,7 @@ def test_command_link_on_windows_touches_nothing(tmp_path, venv_script):
     assert not link_dir.exists()
 
 
-@pytest.mark.windows_only
+@pytest.mark.platforms("windows")
 def test_command_link_on_a_real_windows_host_touches_nothing(tmp_path, venv_script):
     link_dir = tmp_path / "bin"
     assert seed.ensure_command_link(link_dir, venv_script).startswith("kept")

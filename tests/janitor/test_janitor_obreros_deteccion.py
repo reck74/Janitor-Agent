@@ -206,7 +206,7 @@ else:
 """
 
 
-@pytest.mark.linux_only
+@pytest.mark.platforms("linux")
 def test_extremo_a_extremo_con_ejecutables_falsos(tmp_path, monkeypatch):
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()

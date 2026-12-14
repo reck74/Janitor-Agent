@@ -11,7 +11,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
-import yaml
+import hermes_yaml as yaml
 
 from janitor import profile_templates as pt
 from janitor.desktop_plugin import api

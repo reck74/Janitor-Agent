@@ -15,7 +15,7 @@ import sqlite3
 from pathlib import Path
 
 import pytest
-import yaml
+import hermes_yaml as yaml
 
 from janitor import catalog as cat
 from janitor import profile_templates as pt
@@ -566,7 +566,7 @@ def test_si_la_semilla_no_resuelve_a_la_raiz_no_se_crea_nada(raiz, tmp_path, mon
     assert [p.name for p in (raiz / "profiles").iterdir()] == []
 
 
-@pytest.mark.linux_only
+@pytest.mark.platforms("linux")
 def test_las_semillas_huerfanas_viejas_se_limpian_y_nada_mas(raiz, tmp_path):
     perfiles_dir = raiz / "profiles"
     perfiles_dir.mkdir(exist_ok=True)

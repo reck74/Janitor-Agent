@@ -221,7 +221,7 @@ def test_retirar_deshace_la_adopcion_sin_tocar_el_disco(carpeta):
     assert sorted((str(p.relative_to(carpeta)), p.read_bytes() if p.is_file() else b"") for p in carpeta.rglob("*")) == antes
 
 
-@pytest.mark.linux_only
+@pytest.mark.platforms("linux")
 def test_un_nombre_de_archivo_ajeno_no_pinta_secuencias_de_terminal(carpeta):
     reglas = carpeta / "blog" / ".cursor" / "rules"
     reglas.mkdir(parents=True)

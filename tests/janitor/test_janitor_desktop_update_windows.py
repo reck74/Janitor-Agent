@@ -130,7 +130,7 @@ def update_calls(seen: dict) -> list:
     return [call for call in seen["calls"] if call[:3] == ["-m", "janitor.cli", "update"]]
 
 
-@pytest.mark.windows_only
+@pytest.mark.platforms("windows")
 def test_handoff_runs_janitor_update_with_flags_its_parser_accepts(tmp_path):
     seen = run_windows_handoff(tmp_path)
     assert seen["code"] == 0, seen["output"]
@@ -145,7 +145,7 @@ def test_handoff_runs_janitor_update_with_flags_its_parser_accepts(tmp_path):
     assert seen["result"]["message"] == "Actualización completa.", seen["result"]
 
 
-@pytest.mark.windows_only
+@pytest.mark.platforms("windows")
 def test_remote_served_desktop_updates_without_gateway(tmp_path):
     seen = run_windows_handoff(tmp_path, "-NoGateway")
     assert seen["code"] == 0, seen["output"]
@@ -156,7 +156,7 @@ def test_remote_served_desktop_updates_without_gateway(tmp_path):
     assert not any("gateway" in call[2:3] for call in seen["calls"]), seen["calls"]
 
 
-@pytest.mark.windows_only
+@pytest.mark.platforms("windows")
 def test_lock_refusal_reads_as_another_update_in_progress(tmp_path):
     """Exit 2 from `janitor update` = another live update holds the lock: no retry, own message."""
     seen = run_windows_handoff(tmp_path, update_exit=2)
@@ -167,7 +167,7 @@ def test_lock_refusal_reads_as_another_update_in_progress(tmp_path):
     assert "otra actualización de Janitor en curso" in result["message"], result
 
 
-@pytest.mark.windows_only
+@pytest.mark.platforms("windows")
 def test_without_branch_the_engine_follows_its_channel(tmp_path):
     """The parameter's "main" default is upstream's: without -Branch no --branch is passed."""
     seen = run_windows_handoff(tmp_path, branch=None)
@@ -177,7 +177,7 @@ def test_without_branch_the_engine_follows_its_channel(tmp_path):
     assert "--branch" not in update and args.branch is None, update
 
 
-@pytest.mark.windows_only
+@pytest.mark.platforms("windows")
 def test_incomplete_janitor_install_never_runs_upstreams_updater(tmp_path):
     """No janitor.exe in the venv is still a Janitor checkout: janitor.cli, never hermes_cli.main --force."""
     seen = run_windows_handoff(tmp_path, launcher=False)

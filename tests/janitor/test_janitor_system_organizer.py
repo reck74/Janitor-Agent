@@ -17,7 +17,7 @@ import time
 from pathlib import Path
 
 import pytest
-import yaml
+import hermes_yaml as yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SKILL_DIR = REPO_ROOT / "janitor" / "skills" / "system" / "janitor-file-organizer"
@@ -148,7 +148,7 @@ def test_script_is_executable() -> None:
 # --------------------------------------------------------------------------- plan
 
 
-@pytest.mark.linux_only
+@pytest.mark.platforms("linux")
 def test_plan_modifies_nothing(env: Env) -> None:
     before = listing(env.root)
     plan, _ = env.plan("--recursive")
@@ -170,7 +170,7 @@ def test_plan_modifies_nothing(env: Env) -> None:
     assert env.sudo_log.read_text() == ""
 
 
-@pytest.mark.linux_only
+@pytest.mark.platforms("linux")
 def test_recursive_never_enters_repos_or_hidden_dirs(env: Env) -> None:
     plan, _ = env.plan("--recursive")
     srcs = {e["src"] for e in json.loads(plan.read_text())["entries"]}
@@ -185,7 +185,7 @@ def test_recursive_never_enters_repos_or_hidden_dirs(env: Env) -> None:
 # --------------------------------------------------------------------------- apply / undo
 
 
-@pytest.mark.linux_only
+@pytest.mark.platforms("linux")
 def test_apply_requires_plan_and_digest(env: Env) -> None:
     before = listing(env.folder)
     assert env.run("apply").returncode != 0
@@ -200,7 +200,7 @@ def test_apply_requires_plan_and_digest(env: Env) -> None:
     assert listing(env.folder) == before
 
 
-@pytest.mark.linux_only
+@pytest.mark.platforms("linux")
 def test_collisions_never_overwrite_and_undo_restores_exact_tree(env: Env) -> None:
     before = listing(env.folder)
     plan, digest = env.plan("--recursive")
@@ -227,7 +227,7 @@ def test_collisions_never_overwrite_and_undo_restores_exact_tree(env: Env) -> No
     assert env.sudo_log.read_text() == ""
 
 
-@pytest.mark.linux_only
+@pytest.mark.platforms("linux")
 def test_hand_edited_or_changed_entries_are_skipped(env: Env) -> None:
     outside = env.root / "outside"
     outside.mkdir()
@@ -260,7 +260,7 @@ def test_hand_edited_or_changed_entries_are_skipped(env: Env) -> None:
     assert env.run("apply", str(plan), "--confirm", env.digest(plan)).returncode == 2
 
 
-@pytest.mark.linux_only
+@pytest.mark.platforms("linux")
 def test_refuses_whole_home_and_agent_home(env: Env) -> None:
     assert env.run("plan", str(env.home), "--out", str(env.plans / "h.json")).returncode == 2
     assert env.run("plan", str(env.agent), "--out", str(env.plans / "a.json")).returncode == 2
@@ -306,7 +306,7 @@ def _crash_apply(env: Env, plan: Path, digest: str, target: str, mode: str,
         capture_output=True, text=True, env=env.vars, timeout=120, check=False)
 
 
-@pytest.mark.linux_only
+@pytest.mark.platforms("linux")
 @pytest.mark.parametrize("mode", ["after", "before"])
 def test_killed_apply_is_fully_undoable(env: Env, mode: str) -> None:
     before = listing(env.folder)
@@ -329,7 +329,7 @@ def test_killed_apply_is_fully_undoable(env: Env, mode: str) -> None:
     assert listing(env.folder) == before
 
 
-@pytest.mark.linux_only
+@pytest.mark.platforms("linux")
 def test_journal_failure_stops_apply_before_the_next_move(env: Env) -> None:
     before = listing(env.folder)
     plan, digest = env.plan()
@@ -347,7 +347,7 @@ def test_journal_failure_stops_apply_before_the_next_move(env: Env) -> None:
     assert listing(env.folder) == before
 
 
-@pytest.mark.linux_only
+@pytest.mark.platforms("linux")
 def test_unwritable_journal_moves_nothing(env: Env) -> None:
     before = listing(env.folder)
     plan, digest = env.plan()
@@ -360,7 +360,7 @@ def test_unwritable_journal_moves_nothing(env: Env) -> None:
     assert listing(env.folder) == before
 
 
-@pytest.mark.linux_only
+@pytest.mark.platforms("linux")
 def test_undo_never_overwrites_a_reoccupied_original_path(env: Env) -> None:
     plan, digest = env.plan()
     assert env.run("apply", str(plan), "--confirm", digest).returncode == 0

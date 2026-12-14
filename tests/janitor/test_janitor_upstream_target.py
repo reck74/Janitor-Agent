@@ -23,7 +23,7 @@ SCRIPT = REPO_ROOT / "scripts" / "janitor-upstream-target.sh"
 # The script only ever runs in the upstream-sync workflow (ubuntu). On a Windows runner
 # `bash` resolves to the WSL launcher, which exists but cannot run it.
 pytestmark = [
-    pytest.mark.linux_only,
+    pytest.mark.platforms("linux"),
     pytest.mark.skipif(shutil.which("git") is None or shutil.which("bash") is None, reason="needs git and bash"),
 ]
 

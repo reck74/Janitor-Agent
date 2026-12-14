@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Optional
 
 import pytest
-import yaml
+import hermes_yaml as yaml
 
 from janitor.home import ASSETS_ROOT, REPO_ROOT
 from janitor.release_channel import RELEASE_BRANCH
@@ -125,7 +125,7 @@ def assert_legacy_refusal(result: subprocess.CompletedProcess, stage: Optional[s
     assert "janitor-core" in frame["reason"] and LEGACY_REASON in frame["reason"], frame
 
 
-@pytest.mark.windows_only
+@pytest.mark.platforms("windows")
 def test_manifest_is_json_and_writes_nothing(tmp_path):
     home = tmp_path / ".janitor"
     install = tmp_path / "install"
@@ -139,7 +139,7 @@ def test_manifest_is_json_and_writes_nothing(tmp_path):
     assert not home.exists() and not install.exists()
 
 
-@pytest.mark.windows_only
+@pytest.mark.platforms("windows")
 @pytest.mark.parametrize("stage", ["repository", "config-templates"])
 def test_every_stage_refuses_a_legacy_home(tmp_path, stage):
     home = legacy_home(tmp_path)
@@ -150,7 +150,7 @@ def test_every_stage_refuses_a_legacy_home(tmp_path, stage):
     assert [p.name for p in home.iterdir()] == ["janitor-core"]
 
 
-@pytest.mark.windows_only
+@pytest.mark.platforms("windows")
 def test_full_run_refuses_a_legacy_home(tmp_path):
     home = legacy_home(tmp_path)
     install = tmp_path / "install"
@@ -163,7 +163,7 @@ def test_full_run_refuses_a_legacy_home(tmp_path):
     assert [p.name for p in home.iterdir()] == ["janitor-core"]
 
 
-@pytest.mark.windows_only
+@pytest.mark.platforms("windows")
 def test_ensure_refuses_a_legacy_home(tmp_path):
     """-Ensure (dep_ensure.py) installs packages: same guard, exit 1."""
     home = legacy_home(tmp_path)
@@ -173,7 +173,7 @@ def test_ensure_refuses_a_legacy_home(tmp_path):
     assert "janitor-core" in output, output
 
 
-@pytest.mark.windows_only
+@pytest.mark.platforms("windows")
 def test_defaults_install_the_fork_into_dot_janitor(tmp_path):
     """No HERMES_HOME, no flags: the fork, ~/.janitor, the release channel, no browser, no Computer Use."""
     got = _dot_source(
@@ -192,7 +192,7 @@ def test_defaults_install_the_fork_into_dot_janitor(tmp_path):
     assert got["browser"] is False and got["computerUse"] is False
 
 
-@pytest.mark.windows_only
+@pytest.mark.platforms("windows")
 def test_path_stage_launcher_is_janitor_only(tmp_path):
     """Only `janitor` is staged on PATH, and a venv without janitor.exe is an error."""
     root = tmp_path / "root"
@@ -249,7 +249,7 @@ def run_config_stage(tmp_path: Path, home_setup=None) -> tuple[subprocess.Comple
     return result, home
 
 
-@pytest.mark.windows_only
+@pytest.mark.platforms("windows")
 def test_config_stage_seeds_a_janitor_home_without_upstream_skills(tmp_path):
     result, home = run_config_stage(tmp_path)
     output = result.stdout + result.stderr
@@ -273,7 +273,7 @@ def assert_stage_failed(result: subprocess.CompletedProcess, stage: str, *phrase
         assert phrase in frame["reason"], frame
 
 
-@pytest.mark.windows_only
+@pytest.mark.platforms("windows")
 def test_config_stage_fails_without_the_venv_python(tmp_path):
     """An unseeded home would keep upstream's SOUL.md: the stage reports the failure."""
     home = tmp_path / ".janitor"
@@ -282,7 +282,7 @@ def test_config_stage_fails_without_the_venv_python(tmp_path):
     assert_stage_failed(result, "config-templates", "home de Janitor", "python.exe")
 
 
-@pytest.mark.windows_only
+@pytest.mark.platforms("windows")
 def test_config_stage_fails_when_the_seed_fails(tmp_path):
     """A file where the seed needs the skins directory makes janitor.seed exit non-zero."""
     def block_skins(home: Path) -> None:
@@ -293,7 +293,7 @@ def test_config_stage_fails_when_the_seed_fails(tmp_path):
     assert_stage_failed(result, "config-templates", "janitor.seed")
 
 
-@pytest.mark.windows_only
+@pytest.mark.platforms("windows")
 def test_origin_check_accepts_only_the_fork(tmp_path):
     urls = {
         "https://github.com/reck74/Janitor-Agent.git": True,
@@ -312,7 +312,7 @@ def test_origin_check_accepts_only_the_fork(tmp_path):
     assert got["got"] == "".join("Y" if ok else "N" for ok in urls.values()), got
 
 
-@pytest.mark.windows_only
+@pytest.mark.platforms("windows")
 def test_repository_stage_refuses_a_checkout_of_another_repo(tmp_path):
     """An existing checkout whose origin is not the fork is never stashed, fetched or reset."""
     install = tmp_path / "install"

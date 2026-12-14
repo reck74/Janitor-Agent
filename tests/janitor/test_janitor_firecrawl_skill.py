@@ -16,7 +16,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
-import yaml
+import hermes_yaml as yaml
 
 from janitor import services
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -27,7 +27,7 @@ DEPLOY_SH = SKILL_DIR / "scripts" / "deploy.sh"
 COMPOSE = SKILL_DIR / "scripts" / "firecrawl-compose.yml"
 PROFILE_SECRETS = {"OPENAI_API_KEY": "sk-openai-SEEDED-0001", "TELEGRAM_BOT_TOKEN": "tg-bot-SEEDED-0003"}
 
-pytestmark = pytest.mark.linux_only
+pytestmark = pytest.mark.platforms("linux")
 
 FAKE_DOCKER = r'''
 import json, os, subprocess, sys

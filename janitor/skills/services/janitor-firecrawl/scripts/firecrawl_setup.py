@@ -195,7 +195,7 @@ def read_user_config(homes: Homes) -> tuple[dict | None, str | None]:
     if not homes.config_file.exists():
         return {}, None
     try:
-        import yaml
+        import hermes_yaml as yaml
     except ImportError:
         return None, "pyyaml_unavailable"
     try:
@@ -627,7 +627,7 @@ def hermes_runtime_available() -> bool:
     if str(REPO_ROOT) not in sys.path:
         sys.path.insert(0, str(REPO_ROOT))
     try:
-        import yaml  # noqa: F401
+        import hermes_yaml as yaml  # noqa: F401
         import hermes_constants  # noqa: F401
         return True
     except ImportError:

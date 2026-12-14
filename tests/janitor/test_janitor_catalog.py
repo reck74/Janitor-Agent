@@ -12,7 +12,7 @@ import re
 from pathlib import Path
 
 import pytest
-import yaml
+import hermes_yaml as yaml
 
 from janitor import catalog as cat
 from janitor.home import SKILLS_ROOT
@@ -102,7 +102,7 @@ def test_every_os_gets_the_welcome_skill(catalog):
         assert "janitor-onboarding" in cat.skills_for_template("main", catalog=catalog, platform=platform)
 
 
-@pytest.mark.windows_only
+@pytest.mark.platforms("windows")
 def test_windows_fresh_home_loads_the_welcome_skill(env, monkeypatch):
     """Catalog gate AND the skill's own frontmatter gate both let it through on Windows."""
     from janitor.seed import ensure_home

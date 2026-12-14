@@ -10,7 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-import yaml
+import hermes_yaml as yaml
 
 from janitor import services
 from janitor.home import SKILLS_ROOT
@@ -256,7 +256,7 @@ def test_services_on_windows_are_refused_with_a_spanish_reason_and_run_nothing()
     assert services.docker_status(_refusing_runner, platform="win32") == services.DOCKER_UNSUPPORTED
 
 
-@pytest.mark.windows_only
+@pytest.mark.platforms("windows")
 def test_windows_deploy_and_services_screen_report_why():
     """On a real Windows host: `janitor services deploy` explains itself, and the app's
     Servicios screen gets the reason in its payload instead of a Docker error."""
@@ -326,7 +326,7 @@ def test_skills_resolve_from_the_install_tree(fresh_home):
     assert not (fresh_home / ".janitor" / "skills" / "janitor-firecrawl").exists()
 
 
-@pytest.mark.linux_only
+@pytest.mark.platforms("linux")
 def test_services_status_end_to_end_with_fake_docker(fresh_home):
     bin_dir = fresh_home / "bin"
     bin_dir.mkdir()

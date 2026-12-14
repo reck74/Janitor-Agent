@@ -19,12 +19,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
-import yaml
+import hermes_yaml as yaml
 
 from janitor import services
 from tests.janitor.legacy_home import REPO_ROOT
 
-pytestmark = pytest.mark.linux_only
+pytestmark = pytest.mark.platforms("linux")
 
 SERVICES_DIR = REPO_ROOT / "janitor" / "skills" / "services"
 

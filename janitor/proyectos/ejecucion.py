@@ -52,7 +52,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-import yaml
+import hermes_yaml as yaml
 
 from janitor.obreros import procesos
 from janitor.obreros.registro import actualizar_estado, ahora, es_id, escribir_json, instante, nuevo_id

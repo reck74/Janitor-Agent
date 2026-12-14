@@ -433,13 +433,13 @@ def _el_grupo_alcanza_al_nieto_huerfano(tmp_path: Path) -> None:
         _limpiar(*([nieto] if nieto else []), raiz)
 
 
-@pytest.mark.linux_only
+@pytest.mark.platforms("linux")
 @pytest.mark.live_system_guard_bypass
 def test_cancelar_alcanza_al_nieto_huerfano_por_su_grupo_linux(tmp_path):
     _el_grupo_alcanza_al_nieto_huerfano(tmp_path)
 
 
-@pytest.mark.macos_only
+@pytest.mark.platforms("macos")
 @pytest.mark.live_system_guard_bypass
 def test_cancelar_alcanza_al_nieto_huerfano_por_su_grupo_macos(tmp_path):
     _el_grupo_alcanza_al_nieto_huerfano(tmp_path)
@@ -479,12 +479,12 @@ def _homebrew_con_npm(tmp_path: Path) -> None:
     assert nativo.resolve().is_relative_to(legibles)
 
 
-@pytest.mark.linux_only
+@pytest.mark.platforms("linux")
 def test_codex_de_npm_con_homebrew_puede_leer_su_binario_nativo_linux(tmp_path):
     _homebrew_con_npm(tmp_path)
 
 
-@pytest.mark.macos_only
+@pytest.mark.platforms("macos")
 def test_codex_de_npm_con_homebrew_puede_leer_su_binario_nativo_macos(tmp_path):
     _homebrew_con_npm(tmp_path)
 
@@ -492,7 +492,7 @@ def test_codex_de_npm_con_homebrew_puede_leer_su_binario_nativo_macos(tmp_path):
 # ── Solo Windows: npm fuera del PATH ─────────────────────────────────────────
 
 
-@pytest.mark.windows_only
+@pytest.mark.platforms("windows")
 def test_npm_fuera_del_path_lanza_el_cmd_y_no_el_guion_sin_extension(tmp_path, monkeypatch):
     """npm deja tres archivos por programa en su carpeta global: `codex` (guion para shells
     POSIX), `codex.cmd` y `codex.ps1`. Si esa carpeta no está en el PATH de la app, el

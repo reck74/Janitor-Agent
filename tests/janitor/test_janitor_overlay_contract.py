@@ -74,7 +74,7 @@ def check_mcp_dashboard_endpoints():
 
 def check_install_sh(tmp_path):
     """The config stage the desktop runs leaves a seeded Janitor home and a clean JSON frame."""
-    import yaml
+    import hermes_yaml as yaml
 
     from tests.janitor.install_sh_harness import fake_install_dir, run_stage, stage_frame
 
@@ -328,8 +328,8 @@ def test_every_test_touchpoint_has_a_check_and_vice_versa(overlay):
 @pytest.mark.parametrize(
     "check_id",
     [
-        pytest.param(cid, marks=pytest.mark.linux_only) if cid in _LINUX_ONLY_CHECKS
-        else pytest.param(cid, marks=pytest.mark.windows_only) if cid in _WINDOWS_ONLY_CHECKS
+        pytest.param(cid, marks=pytest.mark.platforms("linux")) if cid in _LINUX_ONLY_CHECKS
+        else pytest.param(cid, marks=pytest.mark.platforms("windows")) if cid in _WINDOWS_ONLY_CHECKS
         else cid
         for cid in sorted(CHECKS)
     ],

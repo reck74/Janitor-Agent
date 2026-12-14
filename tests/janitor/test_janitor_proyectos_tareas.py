@@ -181,7 +181,7 @@ def test_un_proyecto_con_acentos_tiene_su_lista_sin_mezclarse_con_uno_parecido(c
     assert cliente.get(_url("Diseño Web")).json()["proyecto"] == "Diseño Web"
 
 
-@pytest.mark.linux_only  # dos carpetas que solo difieren en mayúsculas no caben en macOS ni Windows
+@pytest.mark.platforms("linux")  # dos carpetas que solo difieren en mayúsculas no caben en macOS ni Windows
 def test_dos_proyectos_que_solo_difieren_en_mayusculas_tienen_listas_separadas(cliente, proyectos):
     for nombre in ("Diseño Web", "Diseño web"):
         _proyecto(proyectos, nombre)

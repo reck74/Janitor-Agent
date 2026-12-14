@@ -27,7 +27,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterator
 
-import yaml
+import hermes_yaml as yaml
 
 ARCHIVO = "proyectos.yaml"
 VERSION = 1

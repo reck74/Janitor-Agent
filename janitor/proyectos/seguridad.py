@@ -67,7 +67,7 @@ import io
 from dataclasses import dataclass
 from pathlib import Path
 
-import yaml
+import hermes_yaml as yaml
 
 # Lo que el motor toma como «aprobar» en ``approvals.single_query_mode``
 # (``tools/approval_context.py::_binary_approval_mode``).

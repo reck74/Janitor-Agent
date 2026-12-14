@@ -79,7 +79,7 @@ def test_la_carpeta_elegida_se_lee_igual_desde_dos_agentes(raiz, proyectos, monk
     assert not (agente_b / "proyectos.yaml").exists()
 
 
-@pytest.mark.linux_only
+@pytest.mark.platforms("linux")
 def test_si_se_elige_por_un_enlace_se_guardan_las_dos_formas(raiz, proyectos, tmp_path):
     atajo = tmp_path / "atajo"
     atajo.symlink_to(proyectos, target_is_directory=True)
@@ -167,7 +167,7 @@ def test_la_carpeta_no_puede_estar_dentro_de_la_de_janitor(raiz):
             estado.fijar_carpeta(str(ruta))
 
 
-@pytest.mark.linux_only
+@pytest.mark.platforms("linux")
 def test_una_carpeta_sin_permiso_de_lectura_se_rechaza(raiz, proyectos):
     if os.geteuid() == 0:
         pytest.skip("root lee cualquier carpeta")
@@ -200,7 +200,7 @@ def test_un_cambio_dentro_de_otro_no_se_espera_a_si_mismo(raiz, proyectos):
     assert set(leido.proyectos) == {"/p/a", "/p/b"}
 
 
-@pytest.mark.linux_only
+@pytest.mark.platforms("linux")
 def test_la_misma_raiz_escrita_de_otra_forma_tampoco_se_espera_a_si_misma(raiz, tmp_path):
     atajo = tmp_path / "atajo"
     atajo.symlink_to(raiz, target_is_directory=True)
@@ -296,7 +296,7 @@ def test_una_carpeta_que_ya_no_existe_lo_dice(tmp_path):
         carpeta.listar(str(tmp_path / "borrada"))
 
 
-@pytest.mark.linux_only
+@pytest.mark.platforms("linux")
 def test_los_enlaces_no_son_proyectos(proyectos, tmp_path):
     fuera = tmp_path / "fuera"
     fuera.mkdir()
@@ -330,7 +330,7 @@ def test_un_nombre_con_unidad_de_disco_no_es_un_nombre_de_proyecto():
     assert carpeta.nombre_valido("mi proyecto ñ", PureWindowsPath) is True
 
 
-@pytest.mark.linux_only
+@pytest.mark.platforms("linux")
 def test_las_rutas_salen_resueltas_aunque_se_llegue_por_un_enlace(proyectos, tmp_path):
     (proyectos / "p").mkdir()
     atajo = tmp_path / "atajo"
@@ -344,7 +344,7 @@ def test_las_rutas_salen_resueltas_aunque_se_llegue_por_un_enlace(proyectos, tmp
     assert str(carpeta.resolver(str(atajo), "p")) == directo.proyectos[0].ruta
 
 
-@pytest.mark.linux_only
+@pytest.mark.platforms("linux")
 def test_un_nombre_que_no_se_puede_mostrar_se_omite_sin_romper_la_lista(proyectos):
     (proyectos / "bueno").mkdir()
     os.mkdir(os.fsencode(str(proyectos)) + b"/mal\xff")
@@ -361,7 +361,7 @@ def test_un_nombre_que_no_se_puede_mostrar_se_omite_sin_romper_la_lista(proyecto
         carpeta.resolver(str(proyectos), "con\x1b[2Jescape")
 
 
-@pytest.mark.linux_only
+@pytest.mark.platforms("linux")
 def test_lo_ilegible_dentro_de_un_proyecto_no_lo_quita_de_la_lista(proyectos):
     if os.geteuid() == 0:
         pytest.skip("root lee cualquier carpeta")
@@ -378,7 +378,7 @@ def test_lo_ilegible_dentro_de_un_proyecto_no_lo_quita_de_la_lista(proyectos):
     assert [o.nombre for o in listado.omitidos] == ["b"]
 
 
-@pytest.mark.linux_only
+@pytest.mark.platforms("linux")
 def test_un_fifo_donde_se_espera_un_archivo_no_cuelga_nada(proyectos, tmp_path):
     cabeza = proyectos / "cabeza"
     (cabeza / ".git").mkdir(parents=True)
@@ -409,7 +409,7 @@ def test_un_fifo_donde_se_espera_un_archivo_no_cuelga_nada(proyectos, tmp_path):
     assert _sin_colgarse(leer_ficha) is True
 
 
-@pytest.mark.linux_only
+@pytest.mark.platforms("linux")
 def test_un_git_que_es_un_enlace_no_se_sigue(proyectos, tmp_path):
     otro = _repo(tmp_path / "otro", "ref: refs/heads/secreta\n")
     p = proyectos / "p"
@@ -523,7 +523,7 @@ def test_una_ficha_que_no_es_texto_o_es_enorme_se_rechaza(proyectos):
         ficha.leer(proyectos / "p")
 
 
-@pytest.mark.linux_only
+@pytest.mark.platforms("linux")
 def test_una_ficha_que_es_un_enlace_no_se_sigue(proyectos, tmp_path):
     secreto = tmp_path / "secreto.yaml"
     secreto.write_text("descripcion: clave privada\n", encoding="utf-8")

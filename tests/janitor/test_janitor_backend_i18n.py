@@ -17,7 +17,7 @@ import sys
 from pathlib import Path
 
 import pytest
-import yaml
+import hermes_yaml as yaml
 
 from janitor import locales as janitor_locales
 from tests.janitor.legacy_home import launcher_env
@@ -241,7 +241,7 @@ print(json.dumps(out))
 """
 
 
-@pytest.mark.linux_only
+@pytest.mark.platforms("linux")
 def test_launcher_catalogs_reach_spawned_backends(tmp_path):
     """`python -m janitor.cli serve` exports the catalogs; detached gateways and scrubbed children inherit them."""
     from janitor.seed import ensure_home

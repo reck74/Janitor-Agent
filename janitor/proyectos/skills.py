@@ -62,7 +62,7 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Iterator
 
-import yaml
+import hermes_yaml as yaml
 
 from janitor.proyectos import adopcion as _adopcion
 from janitor.proyectos import archivos as _archivos

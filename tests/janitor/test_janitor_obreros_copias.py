@@ -226,7 +226,7 @@ def test_identificadores_de_copia_son_un_solo_tramo(home):
             copias.leer(malo, home)
 
 
-@pytest.mark.linux_only
+@pytest.mark.platforms("linux")
 def test_una_copia_cambiada_por_un_enlace_no_se_usa(home, repo, tmp_path):
     copia = nueva_copia(repo, home)
     fuera = tmp_path / "fuera"
@@ -432,7 +432,7 @@ def test_una_pregunta_del_obrero_llega_al_agente_y_se_contesta_reanudando_en_la_
 # ── Git no ejecuta nada del repositorio ────────────────────────────────────
 
 
-@pytest.mark.linux_only
+@pytest.mark.platforms("linux")
 def test_git_no_ejecuta_hooks_fsmonitor_ni_filtros_del_repositorio(home, repo, tmp_path):
     marcas = tmp_path / "marcas"
     marcas.mkdir()
@@ -528,7 +528,7 @@ def _marcas(marcas: Path) -> list[str]:
     return sorted(m.name for m in marcas.iterdir())
 
 
-@pytest.mark.linux_only
+@pytest.mark.platforms("linux")
 def test_hooks_declarados_en_la_configuracion_hacen_rechazar_el_repositorio(home, repo, tmp_path):
     marcas, script = _canario(tmp_path)
     for evento in ("post-checkout", "reference-transaction", "post-index-change"):
@@ -540,7 +540,7 @@ def test_hooks_declarados_en_la_configuracion_hacen_rechazar_el_repositorio(home
     assert _marcas(marcas) == [] and copias.listar(home) == []
 
 
-@pytest.mark.linux_only
+@pytest.mark.platforms("linux")
 def test_un_hook_anadido_despues_impide_usar_git_pero_no_retirar(home, repo, tmp_path):
     marcas, script = _canario(tmp_path)
     copia = nueva_copia(repo, home)
@@ -555,7 +555,7 @@ def test_un_hook_anadido_despues_impide_usar_git_pero_no_retirar(home, repo, tmp
     assert _marcas(marcas) == [] and copias.listar(home) == []
 
 
-@pytest.mark.linux_only
+@pytest.mark.platforms("linux")
 @pytest.mark.parametrize("condicion", ["onbranch:janitor-obrero/**", "gitdir:**/worktrees/**", None])
 def test_includes_que_cuelan_filtros_en_la_copia_hacen_rechazar_el_repositorio(home, repo, tmp_path, condicion):
     marcas, script = _canario(tmp_path)
@@ -612,7 +612,7 @@ def test_un_arbol_git_reescrito_impide_lanzar_obreros_en_la_copia(home, repo, tm
     assert trabajos.listar(home) == []
 
 
-@pytest.mark.linux_only
+@pytest.mark.platforms("linux")
 def test_un_arbol_git_cambiado_por_un_enlace_impide_lanzar_obreros(home, repo):
     copia = nueva_copia(repo, home)
     original = (copia.arbol / ".git").read_text(encoding="utf-8")
@@ -643,7 +643,7 @@ def test_la_orden_diff_no_pasa_secuencias_de_control_al_terminal(home, repo):
     assert "\\x1b[2J" in texto
 
 
-@pytest.mark.linux_only
+@pytest.mark.platforms("linux")
 @pytest.mark.parametrize("que", [copias.PAPELERA, "diffs"])
 def test_papelera_y_parches_no_siguen_enlaces(home, repo, tmp_path, que):
     copia = nueva_copia(repo, home)
@@ -726,7 +726,7 @@ def test_un_cerrojo_no_caduca_mientras_su_dueno_vive(tmp_path):
 # ── Segunda auditoría ──────────────────────────────────────────────────────
 
 
-@pytest.mark.linux_only
+@pytest.mark.platforms("linux")
 def test_un_hook_anadido_justo_antes_de_usar_git_no_corre(home, repo, tmp_path, monkeypatch):
     real = shutil.which("git")
     marcas, _script = _canario(tmp_path)

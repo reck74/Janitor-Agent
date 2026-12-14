@@ -169,7 +169,7 @@ class TestGatewayUpdateSpawner:
         assert gateway_update.pre_gateway_dispatch(event=None, gateway=None) is None
         assert slash_commands._spawn_detached_update._janitor_original is original
 
-    @pytest.mark.linux_only
+    @pytest.mark.platforms("linux")
     def test_update_command_runs_the_janitor_launcher(self, spawner, monkeypatch, tmp_path):
         import subprocess
         import sys
@@ -205,7 +205,7 @@ class TestGatewayUpdateSpawner:
         assert argv[5:] == [*janitor_update_argv(), "update", "--gateway"]
         assert "hermes_cli.main" not in argv
 
-    @pytest.mark.windows_only
+    @pytest.mark.platforms("windows")
     def test_windows_update_command_runs_the_janitor_launcher(self, spawner, monkeypatch, tmp_path):
         import subprocess
         import sys

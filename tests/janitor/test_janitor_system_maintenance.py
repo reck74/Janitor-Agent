@@ -15,7 +15,7 @@ import sys
 from pathlib import Path
 
 import pytest
-import yaml
+import hermes_yaml as yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SKILL_DIR = REPO_ROOT / "janitor" / "skills" / "system" / "janitor-maintenance"
@@ -157,7 +157,7 @@ def test_without_profile_home_it_refuses_instead_of_guessing(env):
     assert "HERMES_HOME" in proc.stderr
 
 
-@pytest.mark.linux_only
+@pytest.mark.platforms("linux")
 def test_real_audit_writes_only_the_state_dir(tmp_path, env):
     before = sorted(p.relative_to(tmp_path) for p in tmp_path.rglob("*"))
     proc = _run(env, "--skip", "home_usage,docker,updates")

@@ -35,7 +35,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
-import yaml
+import hermes_yaml as yaml
 
 from janitor.home import PACKAGE_ROOT, REPO_ROOT, SKILLS_ROOT
 

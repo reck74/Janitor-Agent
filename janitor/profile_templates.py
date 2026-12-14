@@ -29,7 +29,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, Iterator, List, Optional
 
-import yaml
+import hermes_yaml as yaml
 
 from janitor.home import ASSETS_ROOT, PACKAGE_ROOT
 

@@ -18,7 +18,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
-import yaml
+import hermes_yaml as yaml
 
 from janitor import services
 
@@ -31,7 +31,7 @@ ALLOWED = "573000000001@c.us"
 OTHER = "120363000000000002@g.us"
 DAY = 86400
 
-pytestmark = pytest.mark.linux_only
+pytestmark = pytest.mark.platforms("linux")
 
 
 class FakeWaha:

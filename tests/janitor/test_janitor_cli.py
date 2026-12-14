@@ -265,7 +265,7 @@ class TestOWASPFailSafe:
 
     def test_recovery_command_runs_while_blocked(self, tmp_path):
         """Real launcher: a session is refused, `janitor memory off` runs and clears the block."""
-        import yaml
+        import hermes_yaml as yaml
         from janitor.seed import ensure_home
 
         root = tmp_path / ".janitor"
@@ -287,7 +287,7 @@ class TestOWASPFailSafe:
         assert (yaml.safe_load((root / "config.yaml").read_text(encoding="utf-8"))["memory"]["provider"] or "") == ""
 
     def test_freshly_seeded_home_never_trips_it(self, tmp_path, monkeypatch):
-        import yaml
+        import hermes_yaml as yaml
         from janitor.seed import ensure_home
 
         root = tmp_path / ".janitor"
@@ -431,7 +431,7 @@ class TestLauncherCatalog:
 
     @staticmethod
     def _blank_dirs(home):
-        import yaml
+        import hermes_yaml as yaml
 
         path = home / "config.yaml"
         config = yaml.safe_load(path.read_text(encoding="utf-8"))
@@ -441,7 +441,7 @@ class TestLauncherCatalog:
 
     @staticmethod
     def _dirs(home):
-        import yaml
+        import hermes_yaml as yaml
 
         return yaml.safe_load((home / "config.yaml").read_text(encoding="utf-8"))["skills"]["external_dirs"]
 

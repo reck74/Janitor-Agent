@@ -36,7 +36,7 @@ from pathlib import Path
 from typing import Callable, Iterable, Optional, Sequence
 from urllib.parse import urlsplit
 
-import yaml
+import hermes_yaml as yaml
 
 from janitor.home import REPO_ROOT, SKILLS_ROOT, janitor_home
 

@@ -14,7 +14,7 @@ import re
 import shutil
 
 import pytest
-import yaml
+import hermes_yaml as yaml
 
 from janitor.home import ASSETS_ROOT
 from janitor.release_channel import RELEASE_BRANCH
@@ -27,7 +27,7 @@ from tests.janitor.install_sh_harness import (
     write_fakes,
 )
 
-pytestmark = pytest.mark.linux_only
+pytestmark = pytest.mark.platforms("linux")
 
 
 def test_manifest_is_json_and_installs_nothing(tmp_path):

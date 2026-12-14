@@ -19,7 +19,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
-import yaml
+import hermes_yaml as yaml
 
 from agent import runtime_cwd
 from hermes_cli import plugins
@@ -178,7 +178,7 @@ def _pull(ruta: Path) -> None:
     _skill(ruta, ".hermes/skills/delta", "DELTA nueva")
 
 
-@pytest.mark.parametrize("con_enlaces", [False, pytest.param(True, marks=pytest.mark.linux_only)])
+@pytest.mark.parametrize("con_enlaces", [False, pytest.param(True, marks=pytest.mark.platforms("linux"))])
 def test_un_pull_no_llega_a_ninguna_sesion_sin_aprobar_de_nuevo(raiz, carpeta, monkeypatch, tmp_path, con_enlaces):
     ruta = _proyecto(carpeta)
     _repo_con_skills(ruta, "v1")
@@ -448,7 +448,7 @@ def test_nombres_que_no_se_pueden_servir_y_skills_anidadas_se_rechazan(raiz, car
     assert all(s.rechazos for s in examen.skills if s.nombre != "buena")
 
 
-@pytest.mark.linux_only
+@pytest.mark.platforms("linux")
 def test_un_enlace_o_algo_que_no_es_un_archivo_rechaza_solo_su_skill(raiz, carpeta, tmp_path):
     ruta = _proyecto(carpeta)
     (tmp_path / "fuera.md").write_text("x", encoding="utf-8")
@@ -676,7 +676,7 @@ def test_una_external_dirs_hacia_las_skills_del_proyecto_es_via_nativa_abierta(r
     assert skills.examinar("tienda").via_nativa == ()
 
 
-@pytest.mark.linux_only
+@pytest.mark.platforms("linux")
 def test_una_external_dirs_por_un_enlace_hacia_el_proyecto_tambien_cuenta(raiz, carpeta, tmp_path):
     ruta = _proyecto(carpeta)
     _repo_con_skills(ruta, "v1")
@@ -687,7 +687,7 @@ def test_una_external_dirs_por_un_enlace_hacia_el_proyecto_tambien_cuenta(raiz, 
     assert any("external_dirs" in m for m in skills.examinar("tienda").via_nativa)
 
 
-@pytest.mark.linux_only
+@pytest.mark.platforms("linux")
 def test_un_nombre_de_archivo_ilegible_rechaza_su_skill_y_la_api_responde(raiz, carpeta, cliente):
     ruta = _proyecto(carpeta)
     rara = _skill(ruta, ".agents/skills/rara", "x")
@@ -772,7 +772,7 @@ def test_con_la_ficha_por_revisar_ni_siquiera_se_registran(raiz, carpeta):
     assert skills.registrables("default") == {}
 
 
-@pytest.mark.linux_only
+@pytest.mark.platforms("linux")
 def test_el_bit_de_ejecucion_entra_en_la_huella(raiz, carpeta):
     ruta = _proyecto(carpeta)
     _repo_con_skills(ruta, "v1")
@@ -828,7 +828,7 @@ def test_una_aprobacion_sin_huella_de_copia_no_sirve_nada(raiz, carpeta, monkeyp
         assert s.bloqueada(_nombre(ruta, "alfa"))
 
 
-@pytest.mark.linux_only
+@pytest.mark.platforms("linux")
 def test_un_enlace_que_aparece_tras_mirarlo_no_se_lee(raiz, carpeta, monkeypatch, tmp_path):
     """Entre ver el tipo y abrir el archivo puede aparecer un enlace: la apertura no lo sigue."""
     ruta = _proyecto(carpeta)
@@ -874,7 +874,7 @@ def test_un_estado_con_skills_repetidas_no_sirve_nada(raiz, carpeta):
     assert skills.registrables("default") == {}
 
 
-@pytest.mark.linux_only
+@pytest.mark.platforms("linux")
 def test_un_enlace_dentro_de_la_copia_la_invalida(raiz, carpeta, tmp_path):
     ruta = _proyecto(carpeta)
     _repo_con_skills(ruta, "v1")

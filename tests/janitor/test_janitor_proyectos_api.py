@@ -217,7 +217,7 @@ def test_las_sesiones_de_un_proyecto_juntan_las_de_todos_los_agentes(cliente, ra
     assert any("roto" in aviso for aviso in cliente.get(BASE).json()["avisos"])
 
 
-@pytest.mark.linux_only
+@pytest.mark.platforms("linux")
 def test_elegida_por_un_enlace_las_sesiones_abiertas_con_esa_ruta_son_del_proyecto(cliente, raiz, tmp_path):
     real = tmp_path / "real"
     real.mkdir()
@@ -371,7 +371,7 @@ def test_un_cuerpo_que_no_es_un_objeto_se_rechaza_en_espanol(cliente, proyectos,
         assert respuesta.status_code == 400 and "objeto JSON" in respuesta.json()["detail"]
 
 
-@pytest.mark.linux_only
+@pytest.mark.platforms("linux")
 def test_guardar_respeta_los_permisos_y_no_deja_restos(cliente, proyectos):
     ruta = _proyecto(proyectos, "privado", "nombre: P\n")
     archivo = ruta / ".janitor" / "proyecto.yaml"
@@ -383,7 +383,7 @@ def test_guardar_respeta_los_permisos_y_no_deja_restos(cliente, proyectos):
     assert sorted(p.name for p in (ruta / ".janitor").iterdir()) == ["proyecto.yaml"]
 
 
-@pytest.mark.linux_only
+@pytest.mark.platforms("linux")
 def test_si_la_ficha_pasa_a_ser_un_enlace_mientras_se_guarda_no_se_escribe_fuera(cliente, proyectos, tmp_path, monkeypatch):
     victima = tmp_path / "victima.txt"
     victima.write_text("no me toques\n", encoding="utf-8")
@@ -408,7 +408,7 @@ def test_si_la_ficha_pasa_a_ser_un_enlace_mientras_se_guarda_no_se_escribe_fuera
     assert ficha.leer(ruta) == ficha.Ficha(nombre="Escrito")
 
 
-@pytest.mark.linux_only
+@pytest.mark.platforms("linux")
 def test_la_ficha_no_se_escribe_a_traves_de_un_enlace(cliente, proyectos, tmp_path):
     fuera = tmp_path / "fuera"
     fuera.mkdir()
@@ -421,7 +421,7 @@ def test_la_ficha_no_se_escribe_a_traves_de_un_enlace(cliente, proyectos, tmp_pa
     assert list(fuera.iterdir()) == []
 
 
-@pytest.mark.linux_only
+@pytest.mark.platforms("linux")
 def test_la_ficha_que_es_un_enlace_o_un_fifo_no_se_sobrescribe(cliente, proyectos, tmp_path):
     victima = tmp_path / "victima.txt"
     victima.write_text("no me toques\n", encoding="utf-8")

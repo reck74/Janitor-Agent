@@ -101,7 +101,7 @@ print("NO-HANDOFF")
 """
 
 
-@pytest.mark.linux_only
+@pytest.mark.platforms("linux")
 @pytest.mark.parametrize("args", [["gateway", "run"], ["-p", "coder", "gateway", "run", "--replace"]])
 def test_launcher_main_execs_the_canonical_gateway_with_its_environment(tmp_path, args):
     """The real launcher (seed, migration, fail-safe) ends in the exec, carrying the home it resolved."""
@@ -152,7 +152,7 @@ def _stand_in(tmp_path: Path, argv: list[str], home: Path) -> subprocess.Popen:
     return proc
 
 
-@pytest.mark.linux_only
+@pytest.mark.platforms("linux")
 @pytest.mark.spawns_gateway_lookalike
 def test_update_scope_sees_the_handed_off_gateway_and_not_the_launcher_form(jc, tmp_path, monkeypatch):
     import janitor.update_core as juc

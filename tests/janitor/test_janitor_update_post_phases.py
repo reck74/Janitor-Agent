@@ -344,7 +344,7 @@ def tui_without_resolver(tmp_path, monkeypatch):
     return ui_tui
 
 
-@pytest.mark.linux_only
+@pytest.mark.platforms("linux")
 def test_tui_build_uses_the_node_runtime_lookup_when_the_resolver_is_missing(
     tui_without_resolver, tmp_path, monkeypatch
 ):
@@ -360,7 +360,7 @@ def test_tui_build_uses_the_node_runtime_lookup_when_the_resolver_is_missing(
     assert log.read_text(encoding="utf-8").split() == ["run", "build"]
 
 
-@pytest.mark.linux_only
+@pytest.mark.platforms("linux")
 def test_tui_build_finds_npm_on_path_when_hermes_constants_is_unimportable(
     tui_without_resolver, tmp_path, monkeypatch
 ):

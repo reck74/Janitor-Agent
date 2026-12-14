@@ -18,7 +18,7 @@ import os
 import stat
 from pathlib import Path
 
-import yaml
+import hermes_yaml as yaml
 
 from janitor.proyectos import (
     adopcion, carpeta, copias, ejecucion, equipo, estado, ficha, git, reflejo, sesiones, skills, tareas,

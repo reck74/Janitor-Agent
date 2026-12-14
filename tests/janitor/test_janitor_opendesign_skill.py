@@ -16,7 +16,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
-import yaml
+import hermes_yaml as yaml
 
 from janitor import services
 
@@ -24,7 +24,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 SKILL_DIR = REPO_ROOT / "janitor" / "skills" / "integrations" / "janitor-opendesign"
 SCRIPT = SKILL_DIR / "scripts" / "opendesign_setup.py"
 
-pytestmark = pytest.mark.linux_only
+pytestmark = pytest.mark.platforms("linux")
 
 REGISTRY = """import { claudeAgentDef } from './defs/claude.js';
 import { hermesAgentDef } from './defs/hermes.js';

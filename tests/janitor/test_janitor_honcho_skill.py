@@ -17,7 +17,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
-import yaml
+import hermes_yaml as yaml
 
 from janitor import services
 from tests.janitor.legacy_home import REPO_ROOT, launcher_env
@@ -34,7 +34,7 @@ SECRETS = {
 }
 HONCHO_JSON_SECRET = "hch-apikey-SEEDED-0004"
 
-pytestmark = pytest.mark.linux_only
+pytestmark = pytest.mark.platforms("linux")
 
 FAKE_DOCKER = r'''
 import json, os, sys

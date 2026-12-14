@@ -17,11 +17,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
-import yaml
+import hermes_yaml as yaml
 
 # The Docker CLI is faked with POSIX shell scripts on PATH and the skill is Linux-only today
 # (plan decision 2.7: Linux first). Windows and macOS get their own tests when supported.
-pytestmark = pytest.mark.linux_only
+pytestmark = pytest.mark.platforms("linux")
 
 from janitor import desktop_plugin, services
 from janitor.desktop_plugin import api

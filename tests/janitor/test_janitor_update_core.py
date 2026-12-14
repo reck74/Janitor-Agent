@@ -2196,7 +2196,7 @@ def _fake_uv(path: Path) -> Path:
     return path
 
 
-@pytest.mark.linux_only
+@pytest.mark.platforms("linux")
 def test_managed_uv_wins_over_a_path_uv(monkeypatch, tmp_path):
     """``janitor update`` must use Hermes' managed uv in $HERMES_HOME/bin,
     like ``hermes update``, even when another uv is on PATH."""
@@ -2441,7 +2441,7 @@ def test_pull_reapplies_the_skill_catalog_already_current_does_not(monkeypatch, 
 def test_reapply_regenerates_managed_homes_and_leaves_legacy_ones(monkeypatch, tmp_path):
     """Root + every profile; a moved install's stale entry is replaced; a config
     without ``janitor.skills`` (pre-catalog home) keeps its bytes."""
-    import yaml
+    import hermes_yaml as yaml
 
     from janitor import catalog as cat
 

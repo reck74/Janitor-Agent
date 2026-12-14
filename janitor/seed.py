@@ -42,7 +42,7 @@ import tempfile
 from pathlib import Path
 from typing import List, Optional
 
-import yaml
+import hermes_yaml as yaml
 
 from janitor.home import (
     ASSETS_ROOT,
