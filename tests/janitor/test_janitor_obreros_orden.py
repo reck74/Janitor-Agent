@@ -14,6 +14,7 @@ import pytest
 from janitor.obreros import orden, registro, trabajos
 from janitor.obreros.deteccion import Programa
 from janitor.obreros.encargo import VARIABLE_PROFUNDIDAD
+from tests.janitor.test_janitor_plugin import install_checkout_metadata
 
 ENCARGO = {
     "objetivo": "Di hola",
@@ -301,6 +302,7 @@ def test_el_plugin_registra_la_orden(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("HERMES_HOME", str(root))
     ensure_home(root)
+    install_checkout_metadata(tmp_path / "site", monkeypatch)
 
     plugins._reset_plugin_managers_for_tests()
     try:

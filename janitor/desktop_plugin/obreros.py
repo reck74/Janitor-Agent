@@ -229,18 +229,18 @@ def _herramientas_tras_detectar() -> str | None:
     """Tras «Comprobar de nuevo»: que la próxima conversación use la detección nueva.
 
     Aquí ``config.yaml`` no cambia, así que la lista de herramientas ya calculada (sin
-    caducidad) también hay que olvidarla. Eso solo lo ofrece una función privada del motor
-    (la que usa al cambiar un servidor MCP, ``tools/mcp_tool_agent.py``); si una
-    sincronización la quita o la renombra, la detección vale igual y se avisa. Devuelve el
-    aviso, o None.
+    caducidad) también hay que olvidarla, además de los resultados de los ``check_fn``. Las
+    dos cosas las hace la salida del motor para ``/reload mcp``
+    (``agent.tool_snapshot.reprobe_tool_availability``); si una sincronización la quita o la
+    renombra, la detección vale igual y se avisa. Devuelve el aviso, o None.
     """
     herramientas.olvidar_detecciones()
-    _herramientas_al_dia()
     try:
-        from model_tools import _clear_tool_defs_cache
+        from agent.tool_snapshot import reprobe_tool_availability
     except ImportError:
+        _herramientas_al_dia()
         return AVISO_SIN_REFRESCAR
-    _clear_tool_defs_cache()
+    reprobe_tool_availability()
     return None
 
 
@@ -294,9 +294,10 @@ NO_SE_LEE = ("No se pudieron leer los obreros de este agente: su configuración 
              "leer o tiene un error. Corrígelo; los demás agentes del equipo no se ven afectados.")
 NO_SE_LEE_REGISTRO = ("No se pudo leer el registro de obreros de este agente (su carpeta obreros no se puede "
                       "leer). Revisa sus permisos; los demás agentes del equipo no se ven afectados.")
-# Lo que puede lanzar leer de disco lo de un agente: permisos y rutas imposibles (OSError),
-# formato, codificación o un NUL (ValueError, y UnicodeDecodeError, que lo es) y un bucle de
-# enlaces al resolver una ruta (RuntimeError en Python < 3.13; desde 3.13 es OSError).
+# Lo que puede lanzar leer de disco lo de un agente: permisos, rutas imposibles y un bucle de
+# enlaces al resolver una ruta (OSError: ``trabajos._resuelta``; RuntimeError solo en un Python
+# sin ``os.path.ALLOW_MISSING``) y formato, codificación o un NUL (ValueError, y
+# UnicodeDecodeError, que lo es).
 # Un error de programación (TypeError, KeyError, AttributeError…) no se tapa.
 _FALLOS_DE_LECTURA = (OSError, ValueError, RuntimeError)
 
@@ -333,7 +334,7 @@ def _real(valor) -> Path | None:
     """Una entrada autorizada, resuelta como la resuelve el motor al enviar, o None."""
     if not isinstance(valor, str) or not valor or "\x00" in valor or not os.path.isabs(valor):
         return None
-    return Path(valor).resolve()
+    return trabajos._resuelta(Path(valor))
 
 
 def _autorizacion(proyecto: Path, carpeta_proyectos: Path, conf: ajustes_mod.Ajustes, home: Path) -> dict:

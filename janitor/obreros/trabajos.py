@@ -289,6 +289,20 @@ def _dentro(ruta: Path, base: Path) -> bool:
     return any(_misma(tramo, base) for tramo in (ruta, *ruta.parents))
 
 
+def _resuelta(ruta: Path) -> Path:
+    """``ruta`` con sus enlaces seguidos; una ruta que no existe se acepta tal cual.
+
+    Un bucle de enlaces es un error (``OSError``, ELOOP): desde Python 3.13, ``Path.resolve()``
+    sin ``strict`` ya no lo detecta y devolvería la propia ruta del bucle como si fuera una
+    carpeta cualquiera. ``ALLOW_MISSING`` no existe en las versiones de Python anteriores a esa
+    corrección, donde ``resolve()`` sí falla ante el bucle (``RuntimeError``).
+    """
+    permitir_ausentes = getattr(os.path, "ALLOW_MISSING", None)
+    if permitir_ausentes is None:
+        return ruta.resolve()
+    return Path(os.path.realpath(ruta, strict=permitir_ausentes))
+
+
 def _protegidas(home: Path) -> list[Path]:
     personal = Path.home()
     rutas = [personal / p for p in _PERSONALES_PROTEGIDAS]
@@ -299,7 +313,7 @@ def _protegidas(home: Path) -> list[Path]:
     for variable in ("CLAUDE_CONFIG_DIR", "CODEX_HOME"):
         if os.environ.get(variable):
             rutas.append(Path(os.environ[variable]))
-    return [r.resolve() for r in rutas]
+    return [_resuelta(r) for r in rutas]
 
 
 def comprobar_carpeta_revision(carpeta: str | None, home=None) -> Path:
@@ -329,7 +343,7 @@ def comprobar_carpeta_revision(carpeta: str | None, home=None) -> Path:
 
 def _autorizada(real: Path, ajustes: ajustes_mod.Ajustes) -> bool:
     # Por ruta resuelta y por identidad en disco, como las carpetas protegidas.
-    return any(_dentro(real, Path(base).resolve()) for base in ajustes.carpetas)
+    return any(_dentro(real, _resuelta(Path(base))) for base in ajustes.carpetas)
 
 
 def _comprobar_autorizada(real: Path, ajustes: ajustes_mod.Ajustes) -> None:

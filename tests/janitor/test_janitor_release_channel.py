@@ -50,7 +50,7 @@ def _git(cwd: Path, *args: str) -> str:
 
 
 def test_the_engines_update_probe_follows_the_release_branch_the_checkout_is_on(tmp_path, monkeypatch):
-    """Nothing tells the engine about ``stable`` (``apply_to_engine`` sets nothing): upstream's
+    """Nothing tells the engine about ``stable``: upstream's
     passive probe gives a fork the ``main`` channel and compares the checkout with the remote
     tip of the branch it has checked out. A Janitor engine on ``stable`` therefore announces a
     release when ``stable`` moves, never a merge to ``main``; detached, it would follow
@@ -69,7 +69,6 @@ def test_the_engines_update_probe_follows_the_release_branch_the_checkout_is_on(
     _git(tmp_path, "clone", "-q", "-b", release_channel.RELEASE_BRANCH, str(origin), str(engine))
 
     def probe() -> dict:
-        release_channel.apply_to_engine()
         return check_for_updates(install_root=engine, home=home, force=True)
 
     _git(publisher, "commit", "-q", "--allow-empty", "-m", "merged to main, not released")

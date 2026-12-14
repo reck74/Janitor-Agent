@@ -27,6 +27,7 @@ from tests.janitor.test_janitor_obreros_trabajos import (
     programa_falso,
     resultado_ok,
 )
+from tests.janitor.test_janitor_plugin import install_checkout_metadata
 from tools.registry import invalidate_check_fn_cache, registry
 
 
@@ -430,6 +431,7 @@ def cargado(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("HERMES_HOME", str(root))
     ensure_home(root)
+    install_checkout_metadata(tmp_path / "site", monkeypatch)
     plugins._reset_plugin_managers_for_tests()
     invalidate_check_fn_cache()
     plugins.discover_plugins(force=True)

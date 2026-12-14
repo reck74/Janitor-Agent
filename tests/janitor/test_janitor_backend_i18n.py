@@ -21,6 +21,7 @@ import hermes_yaml as yaml
 
 from janitor import locales as janitor_locales
 from tests.janitor.legacy_home import launcher_env
+from tests.janitor.test_janitor_plugin import install_checkout_metadata
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 UPSTREAM = REPO_ROOT / "locales"
@@ -238,19 +239,40 @@ def test_gateway_replies_use_janitor_catalog(janitor_spanish):
 _CHILD = "from agent.i18n import t; print(t('gateway.status.header', lang='es'))"
 
 _LAUNCHER = f"""
-import json, os, subprocess, sys
+import json, os, subprocess, sys, time
 sys.argv = ['janitor', 'serve']
 import janitor.cli
+from hermes_cli._startup_fast import project_root_str
+from hermes_cli import gateway_runtime_start as runtime_start
 from hermes_cli.web_server_gateway import _profile_action_environment
 from tools.environments.local import build_subprocess_env
-envs = {{
-    'gateway_action': _profile_action_environment(['gateway', 'run']),
-    'profile_gateway_action': _profile_action_environment(['-p', 'coder', 'gateway', 'run']),
-    'scrubbed_child': build_subprocess_env(scrub_secrets=True),
+
+# The machine's gateway as upstream starts it (``gateway ensure`` / an on-demand client):
+# interpreter, environment and cwd of the real spawn, captured instead of executed.
+spawned = {{}}
+def _capture(command, **kwargs):
+    spawned.update(command=command, env=kwargs['env'], cwd=kwargs['cwd'])
+    return None
+real_popen, runtime_start.subprocess.Popen = runtime_start.subprocess.Popen, _capture
+runtime_start.reap_in_background = lambda child: None
+try:
+    runtime_start.spawn_unmanaged_gateway(
+        __import__('pathlib').Path(os.environ['HERMES_HOME']), deadline=time.monotonic() + 60)
+finally:
+    runtime_start.subprocess.Popen = real_popen
+
+# Every engine spawn of a Python backend runs from the project root (``cwd=root``), which is
+# what puts the source tree on the child's sys.path: the venv does not carry it.
+root = project_root_str()
+children = {{
+    'single_gateway': (spawned['command'][0], spawned['env'], spawned['cwd']),
+    'gateway_action': (sys.executable, _profile_action_environment(['gateway', 'run']), root),
+    'profile_gateway_action': (sys.executable, _profile_action_environment(['-p', 'coder', 'gateway', 'run']), root),
+    'scrubbed_child': (sys.executable, build_subprocess_env(scrub_secrets=True), root),
 }}
 out = {{}}
-for name, env in envs.items():
-    r = subprocess.run([sys.executable, '-c', {_CHILD!r}], env=env, capture_output=True, text=True, timeout=120)
+for name, (python, env, cwd) in children.items():
+    r = subprocess.run([python, '-c', {_CHILD!r}], env=env, cwd=cwd, capture_output=True, text=True, timeout=120)
     out[name] = r.stdout.strip() or r.stderr[-400:]
 print(json.dumps(out))
 """
@@ -258,7 +280,9 @@ print(json.dumps(out))
 
 @pytest.mark.platforms("linux")
 def test_launcher_catalogs_reach_spawned_backends(tmp_path):
-    """`python -m janitor.cli serve` exports the catalogs; detached gateways and scrubbed children inherit them."""
+    """`python -m janitor.cli serve` exports the catalogs; the machine's single gateway, detached
+    dashboard actions and scrubbed children inherit them. Each child runs with the interpreter,
+    environment and cwd the engine gives it, so it imports the source tree as the real one does."""
     from janitor.seed import ensure_home
 
     root = tmp_path / ".janitor"
@@ -269,9 +293,11 @@ def test_launcher_catalogs_reach_spawned_backends(tmp_path):
     env = launcher_env(tmp_path)
     result = subprocess.run(
         [sys.executable, "-c", _LAUNCHER], env=env, cwd=str(tmp_path), capture_output=True, text=True, timeout=300,
+        check=False,
     )
     assert result.returncode == 0, result.stderr[-2000:]
     seen = json.loads(result.stdout.strip().splitlines()[-1])
+    assert set(seen) == {"single_gateway", "gateway_action", "profile_gateway_action", "scrubbed_child"}
     assert seen == {name: "📊 **Estado del gateway de Janitor**" for name in seen}, seen
 
 
@@ -290,13 +316,19 @@ _PLUGIN_ONLY = """
 import json, os
 from agent.i18n import t
 before = t('gateway.status.header')
+import gateway.run  # what `gateway run` starts
 from gateway.config import load_gateway_config
 load_gateway_config()  # a gateway's startup step: discovers plugins, so the Janitor plugin registers
 after = t('gateway.status.header')
 from janitor.locales import ensure_exported
 first = os.environ.get('HERMES_BUNDLED_LOCALES')
 again = str(ensure_exported())
-print(json.dumps({'before': before, 'after': after, 'exported': first, 'again': again}))
+from hermes_cli.tips import get_random_tip  # read at use, as gateway/slash_commands_session.py does
+from janitor.tips_es import JANITOR_TIPS
+from gateway import slash_commands
+print(json.dumps({'before': before, 'after': after, 'exported': first, 'again': again,
+                  'janitor_tip': get_random_tip() in JANITOR_TIPS,
+                  'janitor_update': getattr(slash_commands._spawn_detached_update, '_janitor_update', False)}))
 """
 
 
@@ -310,12 +342,20 @@ def _service_home(tmp_path: Path) -> tuple[Path, dict]:
     env = launcher_env(tmp_path)
     env.pop(janitor_locales.ENV_VAR, None)
     env["HERMES_HOME"] = str(home)
+    # The plugin is found through its entry point, as in an install (the checkout is not installed here).
+    site = tmp_path / "site"
+    from scripts.build.agent import write_metadata
+
+    write_metadata(REPO_ROOT / "pyproject.toml", site)
+    env["PYTHONPATH"] = os.pathsep.join([str(site), env["PYTHONPATH"]])
     return home, env
 
 
 def test_plugin_gives_a_launcherless_gateway_the_janitor_catalog(tmp_path):
-    """A gateway started as a service (no launcher) reads Janitor's catalog once its plugin loads,
-    even for a key ``t()`` had already cached from upstream; a second export is a no-op."""
+    """The machine's gateway, which upstream starts without the launcher, gets everything Janitor
+    gives it from the plugin: its catalog once the plugin loads (even for a key ``t()`` had
+    already cached from upstream; a second export is a no-op), its tips and ``/update`` routed
+    to ``janitor update``."""
     home, env = _service_home(tmp_path)
     result = subprocess.run(
         [sys.executable, "-c", _PLUGIN_ONLY], env=env, cwd=str(tmp_path), capture_output=True, text=True, timeout=300,
@@ -325,6 +365,7 @@ def test_plugin_gives_a_launcherless_gateway_the_janitor_catalog(tmp_path):
     assert seen["before"] == _load(UPSTREAM / "es.yaml")["gateway.status.header"]
     assert seen["after"] == "📊 **Estado del gateway de Janitor**"
     assert seen["exported"] == seen["again"] == str(home / "cache" / "janitor-locales")
+    assert seen["janitor_tip"] is True and seen["janitor_update"] is True
 
 
 def test_catalog_export_is_once_per_process(tmp_path, monkeypatch):
@@ -352,6 +393,7 @@ def test_broken_overlay_never_blocks_plugin_registration(tmp_path, monkeypatch):
     home = get_hermes_home()
     home.mkdir(parents=True, exist_ok=True)
     (home / "config.yaml").write_text("plugins:\n  enabled: [janitor]\n", encoding="utf-8")
+    install_checkout_metadata(tmp_path / "site", monkeypatch)
     plugins._reset_plugin_managers_for_tests()
     try:
         plugins.discover_plugins(force=True)

@@ -47,15 +47,6 @@ def check_tag(tag: str, pyproject: Path) -> str | None:
     )
 
 
-def apply_to_engine() -> None:
-    """Nothing to apply: the engine follows the checked-out branch (module docstring).
-
-    Kept only because the Janitor plugin's ``register()`` still calls it; it goes
-    away with that call (task F10-17). Upstream's ``hermes_cli.banner._UPDATE_BRANCH``,
-    which this used to set, no longer exists.
-    """
-
-
 def main(argv: list[str]) -> int:
     """``python -m janitor.release_channel --check-tag <tag>`` (release workflow)
     or ``--expected-tag`` (the tag this tree would be released as, e.g. to name

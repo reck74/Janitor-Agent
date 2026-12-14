@@ -17,10 +17,11 @@ logger = logging.getLogger(__name__)
 def _export_message_catalogs() -> None:
     """Janitor's backend catalogs for a process the launcher did not start.
 
-    A gateway service or ``python -m hermes_cli.main ...`` loads this plugin
-    but never ran the launcher's export, so ``t()`` would read upstream's
-    catalogs. Runs at plugin discovery, which a gateway reaches while loading
-    its config (``gateway.config_loader.load_yaml_layer``), before any message.
+    The machine's single gateway is started by upstream (``python -m hermes_cli.main
+    ... gateway run``, a service unit) and never runs the launcher's export, so ``t()``
+    would read upstream's catalogs unless the process that started it carried the
+    variable. Runs at plugin discovery, which a gateway reaches while loading its config
+    (``gateway.config_loader._load_yaml_layer``), before any message.
     """
     try:
         from janitor.locales import ensure_exported
@@ -32,22 +33,11 @@ def _export_message_catalogs() -> None:
 
 def _use_janitor_tips() -> None:
     """Janitor's Spanish tip corpus in every process the plugin runs in, not only the
-    launcher's: a gateway (service, or handed off by the launcher) shows one on ``/reset``
-    (``gateway/slash_commands_session.py``). Same patch as ``janitor.cli.main()``;
+    launcher's: the machine's gateway (started by upstream as ``python -m hermes_cli.main
+    ... gateway run``, never through the launcher) shows one on ``/reset``
+    (``gateway/slash_commands_session.py``). Same call as ``janitor.cli.main()``;
     signature guarded by ``tests/janitor/test_janitor_monkeypatch_signatures.py``."""
-    import hermes_cli.tips as tips
-
-    from janitor.tips_es import JANITOR_TIPS, get_janitor_tip
-
-    tips.TIPS = JANITOR_TIPS
-    tips.get_random_tip = get_janitor_tip
-
-
-def _follow_release_channel() -> None:
-    """The passive update probe compares against the release channel in every process
-    the plugin runs in (a gateway or dashboard the launcher did not start), not only the
-    launcher's. Same call as ``janitor.cli.main()``."""
-    from janitor.release_channel import apply_to_engine
+    from janitor.tips_es import apply_to_engine
 
     apply_to_engine()
 
@@ -65,7 +55,6 @@ def _route_gateway_update() -> None:
 def register(ctx: Any) -> None:
     _export_message_catalogs()
     _use_janitor_tips()
-    _follow_release_channel()
     _route_gateway_update()
 
     from janitor import profile_templates, services
