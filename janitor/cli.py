@@ -77,6 +77,18 @@ if len(sys.argv) > 1 and sys.argv[1] == "update":
         print(f"✗ La actualización no pudo arrancar: {e}\n  Vuelve a ejecutar `janitor update`.", file=sys.stderr)
         sys.exit(1)
 
+# Upstream's entry points import hermes_bootstrap before anything else (hermes_cli/main.py):
+# Windows UTF-8 stdio, import-path hardening, repair of an interrupted update, finishing a
+# pending dependency sync (it may re-exec this same launcher) and PM dependency activation.
+# It comes after HERMES_HOME is pinned above, so PM resolves the Janitor root, and after the
+# ``update`` intercept, which must still run on a tree whose dependencies do not activate.
+# Same guard as upstream: only a missing module is skipped.
+try:
+    import hermes_bootstrap
+except ModuleNotFoundError as exc:
+    if exc.name != "hermes_bootstrap" and not "hermes_bootstrap".startswith(f"{exc.name}."):
+        raise
+
 import argparse
 
 _original_argparser_init = argparse.ArgumentParser.__init__
@@ -200,8 +212,7 @@ _FAILSAFE_EXEMPT_FLAGS = frozenset({"-h", "--help", "-V", "--version"})
 
 
 def _honcho_json_has_credential(path: Path) -> bool:
-    """Fallback when the Honcho plugin cannot be imported: ``apiKey`` / ``baseUrl`` / an OAuth
-    grant at the root or in any host block of ``path``."""
+    """``apiKey`` / ``baseUrl`` / an OAuth grant at the root or in any host block of ``path``."""
     import json
 
     try:
@@ -216,20 +227,27 @@ def _honcho_json_has_credential(path: Path) -> bool:
     return any(b.get(k) for b in blocks for k in ("apiKey", "baseUrl", "base_url", "oauth"))
 
 
+def _honcho_config_path() -> Path:
+    """The Honcho config file in effect: ``$HERMES_HOME/honcho.json``, else the root home's
+    ``honcho.json``, else ``~/.honcho/config.json`` (the first that exists; the last one when
+    none does). The order Honcho's Hermes client has always used. Honcho is no longer part
+    of the engine (a catalog plugin, plan decision D8), so the launcher reads the files
+    itself instead of importing the plugin."""
+    from hermes_constants import get_default_hermes_root
+
+    home = Path(os.environ["HERMES_HOME"])
+    for path in (home / "honcho.json", Path(get_default_hermes_root()) / "honcho.json"):
+        if path.is_file():
+            return path
+    return Path.home() / ".honcho" / "config.json"
+
+
 def _honcho_credential_configured() -> bool:
     """Does Honcho have something to connect with: a key or URL in the environment, or an API
-    key / OAuth grant / base URL in the Honcho config upstream's client resolves
-    (``$HERMES_HOME/honcho.json`` > default profile > ``~/.honcho/config.json``)?"""
+    key / OAuth grant / base URL in the Honcho config file in effect (:func:`_honcho_config_path`)?"""
     if any(os.environ.get(n, "").strip() for n in ("HONCHO_API_KEY", "HONCHO_BASE_URL", "HONCHO_URL")):
         return True
-    try:
-        from plugins.memory.honcho.client import HonchoClientConfig
-
-        cfg = HonchoClientConfig.from_global_config()
-    except Exception:  # noqa: BLE001 — plugin missing or broken: read the profile's file
-        return _honcho_json_has_credential(Path(os.environ["HERMES_HOME"]) / "honcho.json")
-    host_block = ((cfg.raw or {}).get("hosts") or {}).get(cfg.host) or {}
-    return bool(cfg.api_key or cfg.base_url or (isinstance(host_block, dict) and host_block.get("oauth")))
+    return _honcho_json_has_credential(_honcho_config_path())
 
 
 def _honcho_failsafe_refusal(cfg: dict) -> str | None:
@@ -501,20 +519,16 @@ def main():
 
     _owasp_honcho_fail_safe()
 
+    # By now the home is seeded and migrated and the environment exported (``HERMES_HOME``,
+    # ``JANITOR_SKILLS_ROOT``, ``HERMES_BUNDLED_LOCALES``). A gateway runtime is handed off
+    # here; the desktop's ``gateway ensure --json`` / ``gateway attach`` run in this process,
+    # and the launcher writes nothing to stdout, so their one JSON document is all it carries.
     _hand_off_gateway()
 
-    # Monkey-patch tips to the Janitor Spanish corpus without touching core Hermes.
-    import hermes_cli.tips as _hermes_tips_mod
+    # Janitor's Spanish tips wherever the engine picks one (directive #14).
+    from janitor.tips_es import apply_to_engine as _use_janitor_tips
 
-    from janitor.tips_es import JANITOR_TIPS, get_janitor_tip
-
-    _hermes_tips_mod.TIPS = JANITOR_TIPS
-    _hermes_tips_mod.get_random_tip = get_janitor_tip
-
-    # The passive update probe (banner, TUI badge) follows the release channel, not main.
-    from janitor.release_channel import apply_to_engine
-
-    apply_to_engine()
+    _use_janitor_tips()
 
     # Monkey-patch ``hermes update`` so it pulls from the Janitor fork only.
     import hermes_cli.main as _hermes_main_mod

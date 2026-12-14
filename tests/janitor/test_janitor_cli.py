@@ -7,7 +7,6 @@ the JANITOR FORK DIRECTIVES requirements.
 import os
 import subprocess
 import sys
-from importlib.metadata import entry_points
 from pathlib import Path
 
 import pytest
@@ -67,24 +66,31 @@ class TestJanitorCLIExists:
 class TestJanitorCommand:
     """Test that the `janitor` command is registered and executable."""
 
-    def test_janitor_console_script_is_registered(self):
-        """The `janitor` console script must exist in installed metadata.
+    def test_install_metadata_registers_janitor_command_and_plugin(self, tmp_path):
+        """An install's metadata carries the `janitor` console script and the
+        `janitor` plugin entry point, with the declared version.
 
-        Given the package is installed, When console_scripts entry points are
-        read, Then `janitor` is present and dispatches to `janitor.cli:main`.
-        scripts/install.sh links this script onto PATH;
-        importing janitor.cli.main directly does not prove registration.
+        The test interpreter does not install the checkout (PM builds it with
+        ``no_install_project``), so the metadata is written the way a
+        source-layout install writes it (``scripts.build.agent.write_metadata``)
+        and read back through ``importlib.metadata``, as plugin discovery does.
+        scripts/install.sh publishes this console script; importing
+        janitor.cli.main directly does not prove registration.
         """
-        console_scripts = entry_points(group="console_scripts")
-        janitor = {ep.name: ep.value for ep in console_scripts}.get("janitor")
+        import tomllib
+        from importlib.metadata import distributions
 
-        assert janitor is not None, (
-            "`janitor` console script missing from installed metadata; "
-            "[project.scripts] in pyproject.toml must declare it"
-        )
-        assert janitor == "janitor.cli:main", (
-            f"`janitor` must dispatch to janitor.cli:main, got {janitor!r}"
-        )
+        from scripts.build.agent import write_metadata
+
+        write_metadata(PROJECT_ROOT / "pyproject.toml", tmp_path)
+        (dist,) = [d for d in distributions(path=[str(tmp_path)]) if d.metadata["Name"] == "hermes-agent"]
+        groups = {(ep.group, ep.name): ep.value for ep in dist.entry_points}
+
+        assert groups.get(("console_scripts", "janitor")) == "janitor.cli:main"
+        assert groups.get(("console_scripts", "hermes")) == "hermes_cli.main:main"
+        assert groups.get(("hermes_agent.plugins", "janitor")) == "janitor.plugin"
+        declared = tomllib.loads((PROJECT_ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+        assert dist.version == declared
 
     def test_hermes_home_is_overridden_to_janitor(self, tmp_path):
         """HERMES_HOME must be set to ~/.janitor before any hermes imports.
@@ -241,11 +247,35 @@ class TestOWASPFailSafe:
         ({"endpoint": {"baseUrl": "http://127.0.0.1:1973"}}, True),
         ({"hosts": {"hermes": {"workspace": "w"}}}, False),
     ])
-    def test_file_fallback_without_the_honcho_plugin(self, home, monkeypatch, honcho_json, ok):
+    def test_reads_honcho_json_without_the_honcho_plugin(self, home, monkeypatch, honcho_json, ok):
+        """Honcho left the engine (a catalog plugin since Hermes v1.0): the launcher reads the
+        file itself, so the verdict never depends on the plugin being importable."""
         import json
 
-        monkeypatch.setitem(sys.modules, "plugins.memory.honcho.client", None)  # import fails
+        monkeypatch.setitem(sys.modules, "plugins.memory.honcho.client", None)  # import would fail
         (home / "honcho.json").write_text(json.dumps(honcho_json), encoding="utf-8")
+        assert (self._refusal(self.HONCHO) is None) is ok
+
+    @pytest.mark.parametrize("files,ok", [
+        ({"root": {"apiKey": "k"}}, True),  # a profile uses the root home's honcho.json
+        ({"global": {"apiKey": "k"}}, True),  # then ~/.honcho/config.json
+        ({"profile": {"hosts": {"hermes": {"workspace": "w"}}}, "root": {"apiKey": "k"}}, False),
+        ({"root": {"hosts": {"hermes": {"workspace": "w"}}}, "global": {"apiKey": "k"}}, False),
+    ])
+    def test_profile_resolves_the_config_file_in_honchos_order(self, tmp_path, monkeypatch, home, files, ok):
+        """``$HERMES_HOME/honcho.json`` > root home's ``honcho.json`` > ``~/.honcho/config.json``:
+        the first file that exists decides, as Honcho's client resolves it."""
+        import json
+
+        (home / "config.yaml").write_text("{}\n", encoding="utf-8")  # a real Janitor root
+        profile = home / "profiles" / "coder"
+        profile.mkdir(parents=True)
+        monkeypatch.setenv("HERMES_HOME", str(profile))
+        paths = {"profile": profile / "honcho.json", "root": home / "honcho.json",
+                 "global": tmp_path / ".honcho" / "config.json"}
+        for where, content in files.items():
+            paths[where].parent.mkdir(parents=True, exist_ok=True)
+            paths[where].write_text(json.dumps(content), encoding="utf-8")
         assert (self._refusal(self.HONCHO) is None) is ok
 
     def test_allows_when_memory_provider_not_honcho(self, home):
@@ -303,16 +333,58 @@ class TestOWASPFailSafe:
 class TestJanitorVersionDisplay:
     """Behavior: Janitor shows ``<hermes>-janitor.N`` in banner and --version."""
 
-    def test_canonical_version_is_pep440_local(self):
-        """hermes_cli.__version__ carries the PEP 440 local segment."""
+    def test_canonical_version_is_pep440_local(self, monkeypatch):
+        """The running identity is pyproject's ``<hermes>+janitor.N``.
+
+        Upstream keeps ``version = "0.0.0"`` in pyproject and derives its own
+        version from git; Janitor declares it there and the engine reports it."""
         import re
         import tomllib
 
-        from hermes_cli import __version__
+        from hermes_cli.version_info import _reset_version_info_cache, get_version_info
 
-        assert re.fullmatch(r"\d+\.\d+\.\d+\+janitor\.\d+", __version__), __version__
-        pyproject = tomllib.loads((PROJECT_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-        assert pyproject["project"]["version"] == __version__
+        declared = tomllib.loads((PROJECT_ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+        assert re.fullmatch(r"\d+\.\d+\.\d+\+janitor\.\d+", declared), declared
+        monkeypatch.setattr("hermes_cli.version_info._resolve_stamp_file", lambda: None)
+        monkeypatch.setattr("hermes_cli.version_info._resolve_repo_dir", lambda: PROJECT_ROOT)
+        _reset_version_info_cache()
+        try:
+            info = get_version_info()
+        finally:
+            _reset_version_info_cache()
+        assert info.base_version == info.derived_version == declared
+
+    def test_fork_release_tags_do_not_become_the_hermes_version(self, tmp_path, monkeypatch):
+        """A reachable ``vX.Y.Z`` tag in a Janitor checkout must not read as that Hermes release."""
+        from hermes_cli.version_info import _reset_version_info_cache, get_version_info
+
+        def git(*args):
+            subprocess.run(
+                ["git", "-c", "user.email=t@example.invalid", "-c", "user.name=t", *args],
+                cwd=tmp_path, check=True, capture_output=True,
+            )
+
+        git("init", "-q")
+        (tmp_path / "pyproject.toml").write_text(
+            '[project]\nname = "hermes-agent"\nversion = "1.0.4+janitor.3"\n', encoding="utf-8"
+        )
+        git("add", "pyproject.toml")
+        git("commit", "-qm", "release")
+        git("tag", "v2.0.0")
+        git("tag", "v1.0.4")
+        # A dirty working tree (a dev checkout) still reports the declared version.
+        (tmp_path / "pyproject.toml").write_text(
+            '[project]\nname = "hermes-agent"\nversion = "1.0.4+janitor.3"\n\n', encoding="utf-8"
+        )
+        monkeypatch.setattr("hermes_cli.version_info._resolve_stamp_file", lambda: None)
+        monkeypatch.setattr("hermes_cli.version_info._resolve_repo_dir", lambda: tmp_path)
+        _reset_version_info_cache()
+        try:
+            info = get_version_info()
+        finally:
+            _reset_version_info_cache()
+
+        assert info.base_version == info.derived_version == "1.0.4+janitor.3"
 
     def test_display_version_replaces_plus_with_hyphen(self):
         """janitor_version.display_version converts + to - in the local segment."""
@@ -328,11 +400,12 @@ class TestJanitorVersionDisplay:
         assert display_version("1.2.3") == "1.2.3"
 
     def test_module_canonical_matches_helper_output(self):
-        """The canonical __version__ round-trips through display_version to the display form."""
-        from hermes_cli import __version__
+        """The running version round-trips through display_version to the display form."""
+        from hermes_cli.version_info import get_version_info
         from janitor_version import display_version
 
-        assert display_version(__version__) == __version__.replace("+janitor.", "-janitor.")
+        version = get_version_info().derived_version
+        assert display_version(version) == version.replace("+janitor.", "-janitor.")
 
     def test_subprocess_janitor_version_uses_display_form(self, tmp_path):
         """The real module entry point honors --version without entering chat."""
@@ -355,12 +428,18 @@ class TestJanitorVersionDisplay:
                 "HOME": str(tmp_path),
             },
         )
-        from hermes_cli import __version__
+        from hermes_cli.version_info import _reset_version_info_cache, get_version_info
         from janitor_version import display_version
 
+        # tests/conftest.py seeds a placeholder identity; the child resolved the real one.
+        _reset_version_info_cache()
+        try:
+            version = get_version_info().derived_version
+        finally:
+            _reset_version_info_cache()
         combined = result.stdout + result.stderr
-        assert f"THE JANITOR v{display_version(__version__)}" in combined
-        assert __version__ not in combined
+        assert f"THE JANITOR v{display_version(version)}" in combined
+        assert version not in combined
 
 
 class TestLauncherProfiles:

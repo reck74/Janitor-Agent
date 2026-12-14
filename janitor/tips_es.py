@@ -1,7 +1,9 @@
 """Corpus de tips en español para Janitor.
 
-Este módulo reemplaza el corpus de tips en inglés de Hermes con una
-versión traducida y adaptada al branding Janitor.
+Este módulo reemplaza los tips del catálogo de Hermes con una versión
+traducida y adaptada al branding Janitor. Upstream ya no expone una lista
+``TIPS`` (los tips viven en ``locales/<idioma>.yaml``); lo único que se
+sustituye es el selector ``hermes_cli.tips.get_random_tip`` (directiva #14).
 """
 
 import random
@@ -479,3 +481,17 @@ def get_janitor_tip(exclude_recent: int = 0) -> str:
             deduplicación entre sesiones.
     """
     return random.choice(JANITOR_TIPS)
+
+
+def apply_to_engine() -> None:
+    """Hace que el motor elija los tips de este corpus en este proceso.
+
+    Los llamadores de upstream (``hermes_cli/cli_info_mixin.py``,
+    ``gateway/slash_commands_session.py``) importan ``get_random_tip`` en el
+    momento de usarlo, así que basta con reemplazar el atributo del módulo.
+    Idempotente. Lo aplican el lanzador y el plugin de Janitor (procesos que el
+    lanzador no arrancó, como el gateway).
+    """
+    from hermes_cli import tips
+
+    tips.get_random_tip = get_janitor_tip

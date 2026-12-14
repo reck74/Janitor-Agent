@@ -129,6 +129,56 @@ def test_launcher_main_execs_the_canonical_gateway_with_its_environment(tmp_path
     assert seen["env"]["HERMES_BUNDLED_LOCALES"] == str(root / "cache" / "janitor-locales")
 
 
+_ENSURE = """
+import json, os, sys
+sys.argv = [{argv0!r}, *{args!r}]
+import janitor.cli as jc
+import hermes_cli.gateway_runtime as runtime
+from hermes_constants import get_default_hermes_root
+
+def fake_ensure(profile_home, **kwargs):
+    home = get_default_hermes_root()
+    print("legacy chatter that must not reach the protocol stream")  # upstream redirects it
+    seen = {{"home": str(profile_home), "seeded": (home / "SOUL.md").is_file(),
+            "layout": (home / ".layout_version").is_file(),
+            "env": {{k: os.environ.get(k) for k in ("JANITOR_SKILLS_ROOT", "HERMES_BUNDLED_LOCALES")}}}}
+    print(json.dumps(seen), file=sys.stderr)
+    return runtime.GatewayDiscovery(state="absent", reason_code="test")
+
+runtime.ensure_gateway_runtime = fake_ensure
+jc.main()
+"""
+
+
+@pytest.mark.platforms("linux")
+@pytest.mark.parametrize("args", [["gateway", "ensure", "--json"], ["-p", "coder", "gateway", "ensure", "--json"]])
+def test_desktop_gateway_ensure_through_the_launcher_prints_only_its_json(tmp_path, args):
+    """What the app runs to get its gateway: the launcher seeds and migrates the home and exports
+    the environment first, runs ``ensure`` in-process (no hand-off: it is not a gateway runtime)
+    and adds nothing to stdout, so the app reads exactly one JSON document."""
+    root = tmp_path / ".janitor"  # never seeded before: the launcher does it
+    if "coder" in args:
+        from janitor.seed import ensure_home
+
+        ensure_home(root)
+        (root / "profiles" / "coder").mkdir(parents=True)
+        (root / "profiles" / "coder" / "config.yaml").write_text("display:\n  language: es\n", encoding="utf-8")
+    env = launcher_env(tmp_path)
+    code = _ENSURE.format(argv0=MODULE_ARGV0, args=args)
+    result = subprocess.run([sys.executable, "-c", code], env=env, cwd=str(tmp_path),
+                            capture_output=True, text=True, timeout=300, stdin=subprocess.DEVNULL, check=False)
+
+    assert result.returncode == 5, result.stderr[-2000:]  # upstream's exit code for "absent"
+    payload = json.loads(result.stdout)  # the whole stream is one document
+    assert payload["state"] == "absent" and payload["reason_code"] == "test"
+    seen = json.loads([line for line in result.stderr.splitlines() if line.startswith("{")][-1])
+    expected_home = root / "profiles" / "coder" if "coder" in args else root
+    assert seen["home"] == str(expected_home)
+    assert seen["seeded"] and seen["layout"]
+    assert seen["env"]["JANITOR_SKILLS_ROOT"] == str(REPO_ROOT / "janitor" / "skills")
+    assert seen["env"]["HERMES_BUNDLED_LOCALES"] == str(root / "cache" / "janitor-locales")
+
+
 # ── discovery: janitor.update_core._gateways_in_update_scope ─────────────────
 
 _SLEEPER = "import time\ntime.sleep(120)\n"

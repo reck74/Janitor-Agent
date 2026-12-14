@@ -25,14 +25,23 @@ INVARIANT
 Since Janitor 1.0 the ``load_soul_md`` patch is gone: upstream already reads
 ``$HERMES_HOME/SOUL.md`` and the launcher points HERMES_HOME at ~/.janitor,
 so the wrapper only bypassed upstream's injection scan and truncation. The
-remaining patches (``hermes_cli.main.cmd_update`` and ``hermes_cli.tips``)
-are applied inside ``janitor.cli.main()``, so the upstream originals are
-still intact in the test process and can be compared directly.
+remaining patches (``hermes_cli.main.cmd_update`` and
+``hermes_cli.tips.get_random_tip``) are applied inside ``janitor.cli.main()``,
+so the upstream originals are still intact in the test process and can be
+compared directly.
+
+Retired with Hermes v1.0 (upstream removed the patched names, so there is no
+signature left to compare): ``hermes_cli.tips.TIPS`` (the tips moved to the
+i18n catalogs; only the selector is replaced) and
+``hermes_cli.banner._UPDATE_BRANCH`` (the passive update probe now follows the
+checked-out branch; see ``janitor/release_channel.py`` and
+``tests/janitor/test_janitor_release_channel.py``).
 
 See AGENTS.md directive #14 (MONKEY-PATCH SIGNATURE INVARIANTS).
 """
 
 import inspect
+import types
 
 import pytest
 
@@ -89,8 +98,9 @@ class TestCmdUpdateSignature:
 
 
 class TestTipsSignature:
-    """hermes_cli.tips.get_random_tip / TIPS — replaced by janitor.cli.main() and by the
-    Janitor plugin's register() (gateways and other processes the launcher did not start)."""
+    """hermes_cli.tips.get_random_tip — replaced by janitor.cli.main() and by the
+    Janitor plugin's register() (gateways and other processes the launcher did not start),
+    both through ``janitor.tips_es.apply_to_engine``."""
 
     def test_wrapper_signature_covers_original(self):
         import hermes_cli.tips as hermes_tips
@@ -102,13 +112,30 @@ class TestTipsSignature:
             f"janitor.tips_es.get_janitor_tip does not."
         )
 
-    def test_janitor_tips_match_upstream_shape(self):
+    def test_janitor_tip_matches_upstream_return_shape(self):
+        """Upstream's callers format the result into a line: a ``str``, like upstream's."""
         import hermes_cli.tips as hermes_tips
         from janitor.tips_es import JANITOR_TIPS, get_janitor_tip
 
-        assert type(JANITOR_TIPS) is type(hermes_tips.TIPS)
-        assert JANITOR_TIPS and all(isinstance(t, str) for t in JANITOR_TIPS)
+        assert isinstance(hermes_tips.get_random_tip(), str)
+        assert JANITOR_TIPS and all(isinstance(t, str) and t for t in JANITOR_TIPS)
         assert get_janitor_tip(exclude_recent=1) in JANITOR_TIPS
+
+    def test_upstream_callers_get_a_janitor_tip(self, monkeypatch):
+        """Upstream's callers import ``get_random_tip`` when they use it
+        (``hermes_cli/cli_info_mixin.py``, ``gateway/slash_commands_session.py``), so the
+        patch reaches them; applying it twice changes nothing."""
+        import hermes_cli.tips as hermes_tips
+        from janitor import tips_es
+
+        monkeypatch.setattr(hermes_tips, "get_random_tip", hermes_tips.get_random_tip)
+        tips_es.apply_to_engine()
+        tips_es.apply_to_engine()
+
+        from hermes_cli.tips import get_random_tip
+
+        assert get_random_tip is tips_es.get_janitor_tip
+        assert get_random_tip(exclude_recent=0) in tips_es.JANITOR_TIPS
 
 
 class TestArgparseInitSignature:
@@ -178,7 +205,12 @@ class TestGatewayUpdateSpawner:
 
         slash_commands, _original = spawner
         spawned = []
-        monkeypatch.setattr(subprocess, "Popen", lambda argv, **_kw: spawned.append(argv))
+
+        def fake_popen(argv, **_kw):
+            spawned.append(argv)
+            return types.SimpleNamespace(pid=0, wait=lambda *_a, **_k: 0)  # upstream reaps the child
+
+        monkeypatch.setattr(subprocess, "Popen", fake_popen)
 
         upstream_argv = [sys.executable, "-m", "hermes_cli.main"]
         slash_commands._spawn_detached_update(upstream_argv, tmp_path / "out.txt", tmp_path / "code")
@@ -212,7 +244,12 @@ class TestGatewayUpdateSpawner:
 
         slash_commands, _original = spawner
         spawned = []
-        monkeypatch.setattr(subprocess, "Popen", lambda argv, **kw: spawned.append((argv, kw)))
+
+        def fake_popen(argv, **kw):
+            spawned.append((argv, kw))
+            return types.SimpleNamespace(pid=0, wait=lambda *_a, **_k: 0)  # upstream reaps the child
+
+        monkeypatch.setattr(subprocess, "Popen", fake_popen)
 
         upstream_argv = [sys.executable, "-m", "hermes_cli.main"]
         slash_commands._spawn_detached_update(upstream_argv, tmp_path / "out.txt", tmp_path / "code")
