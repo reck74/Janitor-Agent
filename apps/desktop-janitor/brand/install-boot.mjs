@@ -2,27 +2,32 @@
 //
 // P15 — false boot failure during the first-launch install (F1-26a). The
 //   renderer's cold boot bounds desktop.getConnection() with
-//   BACKEND_BOOT_WAIT_TIMEOUT_MS (45 s, src/lib/with-timeout.ts), started when
-//   the window loads. On a first launch main's getConnection() does not settle
+//   BACKEND_BOOT_WAIT_TIMEOUT_MS (180 s since Hermes v1.0, shared/src/desktop-wait-budgets.ts,
+//   through withPausableTimeout, which only pauses for the default-plugins
+//   phase), started when the window loads. On a first launch main's getConnection() does not settle
 //   until the user picks «Instalar Janitor localmente» AND the installer
 //   finishes (minutes), so 45 s after the window opened the renderer latched
 //   "Timed out connecting to Hermes backend" (use-gateway-boot.ts boot()) and
 //   BootFailureOverlay covered the install overlay. The latch (bootFailed)
 //   then drops main's later progress, so the screen stayed failed after the
-//   backend came up until «Reintentar». Upstream defect (main has the same
-//   wait with a 180 s budget): upstream candidate.
+//   backend came up until «Reintentar». Upstream defect, still in v1.0.4:
+//   upstream candidate.
 //   Fix: the boot wait re-arms its budget while main reports an install in
 //   progress, a pending setup choice, or an install that finished less than
 //   one budget ago (janitorBootWaitVerdict); and a boot that still latched a
 //   failure re-runs itself when the install completes
 //   (janitorRetryBootAfterInstall).
-// P16 — the runtime probes run the engine's Python with HERMES_HOME (F1-26b).
-//   backend-probes.ts spawns `python -c "import hermes_cli.config"` and
-//   `<hermes> --version` with process.env, which has no HERMES_HOME, and that
-//   import creates upstream's default ~/.hermes (SOUL.md included). main.ts
-//   hands the probes the home it resolved, once, at startup.
+// P16 — the runtime probes run the engine with HERMES_HOME (F1-26b).
+//   backend-probes.ts execProbe spawns `python -c "import hermes_cli.config"`,
+//   `<hermes> --version` and the installed launcher's --version probe
+//   (source-backend.ts) with process.env, which has no HERMES_HOME, and the
+//   engine then creates upstream's default ~/.hermes (SOUL.md included).
+//   main.ts hands the probes the home it resolved, once, at startup; every
+//   execProbe spawn carries it.
 // P17 — Spanish install stage labels (F1-26d): the install overlay printed
-//   the manifest's stage `name` ("python-deps" → "Python deps").
+//   the manifest's stage `name` ("python-deps" → "Python deps"). The labels
+//   are the titles scripts/install.sh gives each stage in its manifest
+//   (install-boot.test.mjs holds them equal); install.ps1 uses the same names.
 // Plus Spanish for the renderer's boot timeouts and the cause classifier that
 // reads them.
 //
@@ -71,30 +76,17 @@ export function janitorRetryBootAfterInstall(eventType, state) {
 
 /** Spanish label for an installer stage name; null for an unknown stage (upstream formatting). */
 export function janitorStageLabel(name) {
+  // The stages of scripts/install.sh and scripts/install.ps1 (the same names on both).
   const labels = {
-    // scripts/install.sh (Linux, macOS)
     prerequisites: 'Requisitos del sistema',
-    repository: 'Descarga de Janitor',
-    venv: 'Entorno de Python',
-    'python-deps': 'Dependencias de Python',
-    'node-deps': 'Herramientas del navegador',
-    path: 'Comando janitor',
-    config: 'Configuración y skills',
-    setup: 'Claves y ajustes',
-    gateway: 'Servicio de mensajería',
-    complete: 'Finalizar',
-    // scripts/install.ps1 (Windows)
-    uv: 'Gestor de paquetes uv',
-    git: 'Git',
-    node: 'Node.js',
-    'system-packages': 'ripgrep y ffmpeg',
-    python: 'Python',
-    dependencies: 'Dependencias de Python',
-    desktop: 'App de escritorio',
-    'config-templates': 'Plantillas de configuración',
-    'platform-sdks': 'Kits de mensajería',
-    'bootstrap-marker': 'Marca de instalación',
-    configure: 'Claves y modelos'
+    repository: 'Descargar Janitor',
+    venv: 'Preparar Python',
+    'python-deps': 'Instalar dependencias de Python',
+    config: 'Preparar el home de Janitor',
+    products: 'Instalar el comando janitor y el TUI',
+    setup: 'Elegir el proveedor de IA',
+    gateway: 'Servicio en segundo plano',
+    complete: 'Terminar la instalación'
   }
 
   return Object.prototype.hasOwnProperty.call(labels, name) ? labels[name] : null
@@ -106,6 +98,8 @@ export const RECONNECT_TIMEOUT_ES = 'Se agotó el tiempo de espera al reconectar
 /**
  * Module-level TypeScript injected into use-gateway-boot.ts. Free names, all
  * module scope there: withTimeout, RECONNECT_ATTEMPT_TIMEOUT_MS, window.
+ * janitorAwaitBackend(arm, …) re-arms upstream's own bounded wait (`arm`, the
+ * withPausableTimeout call over the same dial) while an install keeps it open.
  */
 export function bootWaitSource() {
   return [
@@ -115,10 +109,10 @@ export function bootWaitSource() {
     '',
     janitorRetryBootAfterInstall.toString(),
     '',
-    'async function janitorAwaitBackend<T>(promise: Promise<T>, budgetMs: number, message: string): Promise<T> {',
+    'async function janitorAwaitBackend<T>(arm: () => Promise<T>, budgetMs: number, message: string): Promise<T> {',
     '  for (;;) {',
     '    try {',
-    '      return await withTimeout(promise, budgetMs, message)',
+    '      return await arm()',
     '    } catch (error) {',
     "      if ((error as Error | null)?.name !== 'TimeoutError') {",
     '        throw error',
@@ -145,20 +139,19 @@ export function bootWaitSource() {
 export function probeHomeSource() {
   return [
     '',
-    '// Janitor build (F1-26b): importing hermes_cli.config without HERMES_HOME creates',
-    "// upstream's default home. main.ts hands over the home it resolved at startup.",
+    '// Janitor build (F1-26b): an engine probe without HERMES_HOME creates upstream\'s',
+    '// default home. main.ts hands over the home it resolved at startup; every probe',
+    '// spawn (execProbe) carries it.',
     'let janitorProbeHermesHome: string | null = null',
     '',
     'function janitorSetProbeHermesHome(home: string | null | undefined) {',
     '  janitorProbeHermesHome = home || null',
     '}',
     '',
-    'function janitorProbeEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv {',
-    '  return {',
-    '    ...process.env,',
-    '    ...(janitorProbeHermesHome ? { HERMES_HOME: janitorProbeHermesHome } : {}),',
-    '    ...extra',
-    '  }',
+    'function janitorProbeEnv(base: NodeJS.ProcessEnv | undefined): NodeJS.ProcessEnv {',
+    '  const env: NodeJS.ProcessEnv = base ?? process.env',
+    '',
+    '  return janitorProbeHermesHome ? { ...env, HERMES_HOME: janitorProbeHermesHome } : env',
     '}',
     ''
   ].join('\n')
@@ -179,15 +172,28 @@ export const INSTALL_BOOT_PATCHES = [
     purpose: 'Cold boot: the getConnection() budget re-arms while an install is running, pending or just finished',
     file: 'src/app/gateway/hooks/use-gateway-boot.ts',
     find:
-      '        const conn = await withTimeout(\n' +
-      '          getWindowBackend(true),\n' +
-      '          BACKEND_BOOT_WAIT_TIMEOUT_MS,\n' +
-      "          'Timed out connecting to Hermes backend'\n" +
+      '        const conn = await withPausableTimeout(\n' +
+      '          first.dial,\n' +
+      '          first.budgetMs,\n' +
+      "          'Timed out connecting to Hermes backend',\n" +
+      '          onChange => $desktopBoot.subscribe(onChange),\n' +
+      "          () => $desktopBoot.get().phase === 'backend.default-plugins',\n" +
+      '          undefined,\n' +
+      '          bootAbort.signal\n' +
       '        )\n',
     replace:
       '        const conn = await janitorAwaitBackend(\n' +
-      '          getWindowBackend(true),\n' +
-      '          BACKEND_BOOT_WAIT_TIMEOUT_MS,\n' +
+      '          () =>\n' +
+      '            withPausableTimeout(\n' +
+      '              first.dial,\n' +
+      '              first.budgetMs,\n' +
+      `              '${BOOT_TIMEOUT_ES}',\n` +
+      '              onChange => $desktopBoot.subscribe(onChange),\n' +
+      "              () => $desktopBoot.get().phase === 'backend.default-plugins',\n" +
+      '              undefined,\n' +
+      '              bootAbort.signal\n' +
+      '            ),\n' +
+      '          first.budgetMs,\n' +
       `          '${BOOT_TIMEOUT_ES}'\n` +
       '        )\n',
     count: 1
@@ -259,19 +265,12 @@ export const INSTALL_BOOT_PATCHES = [
     count: 1
   },
   {
-    id: 'P16-probe-home-import',
-    purpose: 'canImportHermesCli (import hermes_cli.config) runs with HERMES_HOME',
+    id: 'P16-probe-home-spawn',
+    purpose:
+      'execProbe: every runtime probe (import hermes_cli.config, <hermes> --version, the installed launcher --version) runs with HERMES_HOME',
     file: 'electron/backend-probes.ts',
-    find: '      env: { ...process.env, ...(opts.env || {}) },\n',
-    replace: '      env: janitorProbeEnv(opts.env || {}),\n',
-    count: 1
-  },
-  {
-    id: 'P16-probe-home-version',
-    purpose: 'verifyHermesCli (`<hermes> --version`) runs with HERMES_HOME',
-    file: 'electron/backend-probes.ts',
-    find: "    await execProbe(hermesCommand, ['--version'], {\n",
-    replace: "    await execProbe(hermesCommand, ['--version'], {\n      env: janitorProbeEnv(),\n",
+    find: '      const child = spawn(command, args, options)\n',
+    replace: '      const child = spawn(command, args, { ...options, env: janitorProbeEnv(options.env) }) // Janitor build (F1-26b)\n',
     count: 1
   },
   {
@@ -301,9 +300,9 @@ export const INSTALL_BOOT_PATCHES = [
     id: 'P16-probe-home-main-set',
     purpose: 'main.ts hands the resolved home (~/.janitor after P1) to every runtime probe',
     file: 'electron/main.ts',
-    find: 'const HERMES_HOME = resolveHermesHome()\n',
+    find: "const HERMES_HOME: string = resolveMainHermesHome(app.getPath('home'))\n",
     replace:
-      'const HERMES_HOME = resolveHermesHome()\n' +
+      "const HERMES_HOME: string = resolveMainHermesHome(app.getPath('home'))\n" +
       'janitorSetProbeHermesHome(HERMES_HOME) // Janitor build (F1-26b): probes never create ~/.hermes\n',
     count: 1
   },

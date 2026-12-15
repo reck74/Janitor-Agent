@@ -15,7 +15,7 @@ import { EXE_IDENTITY, MENU_ROLE_LABELS, janitorAppId, platformPatches } from '.
 
 import { allPatches } from './brand-patches.mjs'
 import { APP_DIR, FORK_ONLY_TARGETS, OVERLAY_DIR, OVERLAY_FILES, applyOverlay, janitorBuilderConfig, readJson, upstreamBuilderConfig } from './build.mjs'
-import { checkPatches, computePatchedFiles } from './patch-engine.mjs'
+import { checkPatches, planPatches } from './patch-engine.mjs'
 
 const upstream = () => upstreamBuilderConfig()
 
@@ -57,11 +57,22 @@ function pinnedBuilderModule(name, subpath) {
 }
 const overlaySourceFor = target => OVERLAY_FILES.find(([, t]) => t === target)?.[0]
 
-let patchedCache
+// `file` as the build writes it (upstream's text when nothing patches it):
+// every registered patch for that file, in
+// allPatches() order. P20 must resolve there; a patch of another group that
+// does not resolve yet is left out here and reported by build.mjs --check and
+// brand.test.mjs.
+const P20_IDS = new Set(platformPatches().map(p => p.id))
+const patchedCache = new Map()
 const patched = file => {
-  patchedCache ??= computePatchedFiles(APP_DIR, allPatches())
+  if (!patchedCache.has(file)) {
+    const { files, results } = planPatches(APP_DIR, allPatches().filter(p => p.file === file))
 
-  return patchedCache.get(file).toString('utf8')
+    assert.deepEqual(results.filter(r => P20_IDS.has(r.id) && !r.ok), [], `${file}: P20 patches do not resolve`)
+    patchedCache.set(file, files.get(file)?.patched ?? fs.readFileSync(path.join(APP_DIR, file), 'utf8'))
+  }
+
+  return patchedCache.get(file)
 }
 
 // A top-level `function name(` … `\n}\n` of a patched source, types stripped.
@@ -264,28 +275,51 @@ test('F6-04: every P20 patch resolves with its count and writes no Hermes', () =
   }
 })
 
-function resolveHomeWith({ isWindows, env = {}, userDataOverride = null }) {
-  const context = {
-    path: path.posix,
-    process: { env },
-    IS_WINDOWS: isWindows,
-    USER_DATA_OVERRIDE: userDataOverride,
-    app: { getPath: name => (name === 'home' ? '/users/ana' : assert.fail(name)) },
-    normalizeHermesHomeRoot: value => `normalized:${value}`,
-    readWindowsUserEnvVar: () => 'C:\\Users\\ana\\AppData\\Local\\hermes',
-    directoryExists: () => true
+// The patched electron/data-paths.mjs, the one home resolver every caller uses since v1.0.
+let dataPathsModule
+async function dataPaths() {
+  if (!dataPathsModule) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'janitor-data-paths-'))
+
+    try {
+      fs.writeFileSync(path.join(dir, 'data-paths.mjs'), patched('electron/data-paths.mjs'))
+      dataPathsModule = await import(pathToFileURL(path.join(dir, 'data-paths.mjs')).href)
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
   }
 
-  return vm.runInNewContext(`${topLevelFunction(patched('electron/main.ts'), 'resolveHermesHome')}\nresolveHermesHome()`, context)
+  return dataPathsModule
 }
 
-test('F6-04a: the app home is ~/.janitor on Windows too, whatever upstream Hermes left behind', () => {
-  // Registry HERMES_HOME and an existing %LOCALAPPDATA%\hermes or ~/.hermes are upstream's.
-  assert.equal(resolveHomeWith({ isWindows: true, env: { LOCALAPPDATA: 'C:\\Users\\ana\\AppData\\Local' } }), '/users/ana/.janitor')
-  assert.equal(resolveHomeWith({ isWindows: false }), '/users/ana/.janitor')
+test('F6-04a: the app home is ~/.janitor on Windows too, whatever upstream Hermes left behind', async () => {
+  const { platformDefaultHermesHome, resolveDesktopHermesHome } = await dataPaths()
+  const winHome = 'C:\\Users\\ana'
+  const resolveWin = (env = {}) =>
+    resolveDesktopHermesHome({
+      home: winHome,
+      env: { LOCALAPPDATA: `${winHome}\\AppData\\Local`, ...env },
+      platform: 'win32',
+      // %LOCALAPPDATA%\hermes, ~/.hermes and a registry HERMES_HOME are upstream's.
+      directoryExists: () => true,
+      readWindowsHome: () => `${winHome}\\AppData\\Local\\hermes`
+    })
+
+  assert.equal(resolveWin(), `${winHome}\\.janitor`)
+  assert.equal(
+    resolveDesktopHermesHome({ home: winHome, env: {}, platform: 'win32', directoryExists: dir => dir.endsWith('.hermes') }),
+    `${winHome}\\.janitor`,
+    'no legacy ~/.hermes fallback while ~/.janitor does not exist yet'
+  )
+  assert.equal(resolveDesktopHermesHome({ home: '/users/ana', env: {}, platform: 'linux' }), '/users/ana/.janitor')
+  assert.equal(resolveDesktopHermesHome({ home: '/Users/ana', env: {}, platform: 'darwin' }), '/Users/ana/.janitor')
+  // Every caller that asks for the platform default (updater, ssh, fs guard) gets it too.
+  assert.equal(platformDefaultHermesHome(winHome, { LOCALAPPDATA: 'D:\\Local' }, 'win32'), `${winHome}\\.janitor`)
+  assert.equal(platformDefaultHermesHome('/users/ana', { HERMES_DATA_DIR_SUFFIX: '-canal' }, 'linux'), '/users/ana/.janitor-canal')
   // Overrides checked before the platform default are untouched.
-  assert.equal(resolveHomeWith({ isWindows: true, userDataOverride: '/tmp/fresh' }), '/tmp/fresh/hermes-home')
-  assert.equal(resolveHomeWith({ isWindows: true, env: { HERMES_HOME: '/x' } }), 'normalized:/x')
+  assert.equal(resolveWin({ HERMES_DESKTOP_USER_DATA_DIR: 'D:\\fresh' }), 'D:\\fresh\\hermes-home')
+  assert.equal(resolveWin({ HERMES_HOME: 'D:\\x' }), 'D:\\x')
+  assert.equal(resolveDesktopHermesHome({ home: '/users/ana', env: { HERMES_HOME: '/users/ana/.janitor/profiles/b' }, platform: 'linux' }), '/users/ana/.janitor')
 })
 
 test('F6-04b: the Windows AppUserModelID is the builder appId (Start Menu shortcut, notifications)', () => {
@@ -334,9 +368,17 @@ test('F6-04c: the exe stamp writes Janitor\'s identity and the Janitor icon', as
   }
 })
 
+// windowMenuTemplate (electron/window-menu.ts) as the build writes it.
+function windowMenuTemplate(isMac) {
+  const source = module.stripTypeScriptTypes(patched('electron/window-menu.ts')).replace(/^export \{[^}]*\}\s*$/m, '')
+
+  return vm.runInNewContext(`${source}\nwindowMenuTemplate(${JSON.stringify(isMac)})`, {})
+}
+
 function buildMenu(isMac) {
   const noop = () => {}
   const context = {
+    windowMenuTemplate,
     IS_MAC: isMac,
     APP_NAME: 'Janitor',
     process: { platform: isMac ? 'darwin' : 'linux' },
@@ -379,57 +421,41 @@ test('F6-04e: every item of the application menu has a Spanish label, role items
   assert.equal(new Set(MENU_ROLE_LABELS.map(([role]) => role)).size, MENU_ROLE_LABELS.length)
 })
 
-// F6-04 git home: scripts/install.ps1 puts PortableGit in <home>\git. The patched
-// main.ts wrapper runs over the patched find-git-bash.ts, on a simulated disk.
+// F6-04 git home: scripts/install.ps1 puts Git in pm's store of the Janitor home,
+// <home>\\tools\\git-<version>-<target>. The patched resolveGitBinary (main.ts)
+// runs over upstream's windowsGitCandidates (git-binary-candidates.ts) on a
+// simulated Windows disk.
 const WIN_HOME = 'C:\\Users\\ana\\.janitor'
 const WIN_ENV = { LOCALAPPDATA: 'C:\\Users\\ana\\AppData\\Local', ProgramFiles: 'C:\\Program Files' }
 
-function patchedFindGitBash() {
-  const source = patched('electron/find-git-bash.ts')
-  const start = source.indexOf('\nexport function findGitBash(')
+function gitCandidatesModule() {
+  const source = module
+    .stripTypeScriptTypes(patched('electron/git-binary-candidates.ts'))
+    .replace(/^import path from 'node:path'$/m, '')
+    .replace(/^export /gm, '')
 
-  assert.ok(start >= 0, 'findGitBash not found')
-
-  const body = source.slice(start, source.indexOf('\n}\n', start) + 3).replace('\nexport function', '\nfunction')
-
-  return vm.runInNewContext(`${module.stripTypeScriptTypes(body)}\nfindGitBash`, { path })
+  return vm.runInNewContext(`${source}\n;({ windowsGitCandidates, windowsGitEnv })`, { path: path.win32 })
 }
 
-function gitBashWith(existing, env = WIN_ENV) {
-  const context = {
-    _findGitBash: patchedFindGitBash(),
-    HERMES_HOME: WIN_HOME,
-    IS_WINDOWS: true,
-    process: { env },
-    fileExists: file => existing.includes(file),
-    findOnPath: () => null
+function gitBinaryWith(existing, env = WIN_ENV) {
+  const children = dir => {
+    const prefix = `${dir}\\`
+    const names = existing.filter(file => file.startsWith(prefix)).map(file => file.slice(prefix.length).split('\\')[0])
+
+    if (names.length === 0) throw Object.assign(new Error(`ENOENT ${dir}`), { code: 'ENOENT' })
+
+    return [...new Set(names)]
   }
 
-  return vm.runInNewContext(`${topLevelFunction(patched('electron/main.ts'), 'findGitBash')}\nfindGitBash()`, context)
-}
-
-test('F6-04 git home: the app finds Git Bash in the Janitor home before upstream\'s location', () => {
-  const portable = `${WIN_HOME}\\git\\bin\\bash.exe`
-  const minGit = `${WIN_HOME}\\git\\usr\\bin\\bash.exe`
-  const upstream = 'C:\\Users\\ana\\AppData\\Local\\hermes\\git\\bin\\bash.exe'
-
-  assert.equal(gitBashWith([portable]), portable)
-  assert.equal(gitBashWith([minGit]), minGit)
-  assert.equal(gitBashWith([upstream, portable]), portable)
-  // Upstream candidates and the env override stay.
-  assert.equal(gitBashWith([upstream]), upstream)
-  assert.equal(gitBashWith(['C:\\Program Files\\Git\\bin\\bash.exe']), 'C:\\Program Files\\Git\\bin\\bash.exe')
-  assert.equal(gitBashWith([portable, 'D:\\git\\bash.exe'], { ...WIN_ENV, HERMES_GIT_BASH_PATH: 'D:\\git\\bash.exe' }), 'D:\\git\\bash.exe')
-  assert.equal(gitBashWith([]), null)
-})
-
-function gitBinaryWith(existing) {
   const context = {
+    ...gitCandidatesModule(),
     _gitBinaryCache: null,
     path: path.win32,
     HERMES_HOME: WIN_HOME,
     IS_WINDOWS: true,
-    process: { env: WIN_ENV },
+    process: { env, resourcesPath: 'C:\\Program Files\\Janitor\\resources' },
+    bundledPayload: () => null,
+    fs: { readdirSync: children },
     fileExists: file => existing.includes(file),
     findOnPath: () => null
   }
@@ -437,13 +463,22 @@ function gitBinaryWith(existing) {
   return vm.runInNewContext(`${topLevelFunction(patched('electron/main.ts'), 'resolveGitBinary')}\nresolveGitBinary()`, context)
 }
 
-test('F6-04 git home: update checks use git.exe from the Janitor home before upstream\'s location', () => {
-  const portable = `${WIN_HOME}\\git\\cmd\\git.exe`
-  const upstream = 'C:\\Users\\ana\\AppData\\Local\\hermes\\git\\cmd\\git.exe'
+test('F6-04 git home: update checks use git.exe from the Janitor pm store before upstream\'s locations', () => {
+  const janitor = `${WIN_HOME}\\tools\\git-2.56.1-win32-x64\\cmd\\git.exe`
+  const newer = `${WIN_HOME}\\tools\\git-2.57.0-win32-x64\\cmd\\git.exe`
+  const upstreamStore = 'C:\\Users\\ana\\AppData\\Local\\hermes\\tools\\git-2.56.1-win32-x64\\cmd\\git.exe'
+  const upstreamPortable = 'C:\\Users\\ana\\AppData\\Local\\hermes\\git\\cmd\\git.exe'
+  const system = 'C:\\Program Files\\Git\\cmd\\git.exe'
 
-  assert.equal(gitBinaryWith([portable]), portable)
-  assert.equal(gitBinaryWith([`${WIN_HOME}\\git\\bin\\git.exe`]), `${WIN_HOME}\\git\\bin\\git.exe`)
-  assert.equal(gitBinaryWith([upstream, portable]), portable)
-  assert.equal(gitBinaryWith([upstream]), upstream)
+  assert.equal(gitBinaryWith([janitor]), janitor)
+  assert.equal(gitBinaryWith([upstreamStore, upstreamPortable, system, janitor]), janitor)
+  assert.equal(gitBinaryWith([janitor, newer]), newer, 'newest pm Git first')
+  // HERMES_RUNTIME_DIR moves pm's store, as in scripts/install.ps1 (Get-PmStoreRoot).
+  const moved = 'D:\\store\\git-2.56.1-win32-x64\\cmd\\git.exe'
+
+  assert.equal(gitBinaryWith([janitor, moved], { ...WIN_ENV, HERMES_RUNTIME_DIR: 'D:\\store' }), moved)
+  // Every upstream candidate stays, in its order.
+  assert.equal(gitBinaryWith([upstreamStore, upstreamPortable]), upstreamStore)
+  assert.equal(gitBinaryWith([system]), system)
   assert.equal(gitBinaryWith([]), 'git')
 })
