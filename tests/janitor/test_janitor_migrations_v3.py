@@ -486,12 +486,37 @@ def test_a_start_that_loses_the_lock_never_rewrites_the_catalog_under_it(home, m
     )
     try:
         assert holder.stdout.readline().strip() == "held"
-        assert migrations.migrate_and_apply_catalog([home], home, wait=0.3) is False
+        assert "otro proceso" in " ".join(migrations.migrate_and_apply_catalog([home], home, wait=0.3))
         (home / LAYOUT_MARKER).write_text(f"{LAYOUT_VERSION}\n", encoding="utf-8")  # the holder "finished" the layout
-        assert migrations.migrate_and_apply_catalog([home], home, wait=0.3) is False  # still rewriting the catalog
+        assert "otro proceso" in " ".join(migrations.migrate_and_apply_catalog([home], home, wait=0.3))  # still rewriting the catalog
     finally:
         holder.communicate("", timeout=30)
 
     assert applied == [] and (home / "config.yaml").read_bytes() == before
-    assert migrations.migrate_and_apply_catalog([home], home, wait=0.3) is True
+    assert migrations.migrate_and_apply_catalog([home], home, wait=0.3) == []
     assert applied == [home]
+
+
+def test_a_broken_profile_never_leaves_the_other_homes_without_their_catalog(home, monkeypatch):
+    """Review F10-52 (round 3): the migration fails on one profile's unreadable config. The
+    catalog still reaches the root (readable, nothing to rename), the broken profile is named,
+    and nobody is told that "another process" was migrating."""
+    from janitor import catalog as janitor_catalog
+
+    applied: list = []
+    monkeypatch.setattr(janitor_catalog, "apply_quietly", lambda h: applied.append(h))
+    (home / "config.yaml").write_text("janitor:\n  skills: [janitor-onboarding]\n", encoding="utf-8")
+    broken = home / "profiles" / "roto"
+    broken.mkdir(parents=True)
+    (broken / "config.yaml").write_text("a: [unclosed\n", encoding="utf-8")
+    renamed = home / "profiles" / "pendiente"
+    renamed.mkdir()
+    (renamed / "config.yaml").write_text("janitor:\n  skills: [docx]\n", encoding="utf-8")
+
+    notes = migrations.migrate_and_apply_catalog([home, broken, renamed], home, wait=0.3)
+
+    text = " ".join(notes)
+    assert applied == [home]
+    assert str(broken / "config.yaml") in text and "otro proceso" not in text
+    assert str(renamed) in text  # waits for the migration: the catalog would drop `docx`
+    assert read_layout_version(home) == 2

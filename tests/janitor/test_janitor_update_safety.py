@@ -14,6 +14,7 @@ import signal
 import subprocess
 import sys
 import textwrap
+from pathlib import Path
 
 import pytest
 
@@ -576,3 +577,121 @@ def test_a_git_working_in_the_checkout_or_its_git_dir_is_seen(repo, tmp_path):
     assert juc._git_running_on(repo.root, proc) is True
     proc = _fake_proc(tmp_path / "b", {21: ("git-remote-ht", repo.root / ".git")})
     assert juc._git_running_on(repo.root, proc) is True
+
+
+# -- round 3 (review F10-52) ------------------------------------------------------------
+
+
+def test_a_file_the_user_ignores_globally_stays_in_the_checkout(repo, children, env):
+    """(1) `.envrc` in the user's global gitignore is not a local change: it is never
+    stashed away, so `--keep-stash` (what the app always passes) cannot take it off disk."""
+    base, _home = env
+    excludes = base / "excludes"
+    excludes.write_text(".envrc\n.idea/\n", encoding="utf-8")
+    (base / "gitconfig").write_text(f"[core]\n\texcludesFile = {excludes}\n", encoding="utf-8")
+    (repo.root / ".envrc").write_text("export X=1\n", encoding="utf-8")
+    (repo.root / ".idea").mkdir()
+    (repo.root / ".idea" / "workspace.xml").write_text("<x/>\n", encoding="utf-8")
+    (repo.root / "tracked.txt").write_text("mi cambio\n", encoding="utf-8")
+    new = repo.publish("new.txt", "nuevo\n", "two")
+
+    assert update("--keep-stash") == 0
+
+    assert repo.head() == new
+    assert (repo.root / ".envrc").read_text(encoding="utf-8") == "export X=1\n"
+    assert (repo.root / ".idea" / "workspace.xml").exists()
+    assert _recoverable(repo, "mi cambio")
+
+
+def test_only_gits_that_write_the_checkout_defer_a_cancellation(repo, monkeypatch):
+    """(3) Reads are always cancellable; a move downloads what it needs before the
+    uncancellable section, so a hung network never holds a cancellation."""
+    from hermes_cli import update_custody
+
+    seen: list = []
+    real_run_git, real_prefetch = update_custody.run_git, update_custody._prefetch_for_move
+
+    def run_git(git_cmd, args, **kw):
+        seen.append(("git", args[0], juc._DEFER["depth"]))
+        return real_run_git(git_cmd, args, **kw)
+
+    def prefetch(git_cmd, args, kwargs):
+        seen.append(("prefetch", args[0], juc._DEFER["depth"]))
+        return real_prefetch(git_cmd, args, kwargs)
+
+    monkeypatch.setattr(update_custody, "run_git", run_git)
+    monkeypatch.setattr(update_custody, "_prefetch_for_move", prefetch)
+
+    juc._git(repo.root, "rev-parse", "HEAD")
+    juc._git(repo.root, "merge", "--ff-only", "HEAD")
+
+    assert ("git", "rev-parse", 0) in seen
+    assert ("prefetch", "merge", 0) in seen and ("git", "merge", 1) in seen
+
+
+@pytest.mark.platforms("posix")
+def test_a_deferred_cancellation_has_a_time_limit(monkeypatch):
+    import threading
+    import time
+
+    monkeypatch.setattr(juc, "_DEFER_LIMIT", 0.3)
+    started = time.monotonic()
+    with pytest.raises(KeyboardInterrupt):
+        with juc._CancellationSignals(False), juc._Uncancellable():
+            os.kill(os.getpid(), signal.SIGTERM)
+            threading.Event().wait(5)  # a git that never ends
+    assert time.monotonic() - started < 4
+
+
+def test_a_cancel_during_a_failing_stash_still_exits_130(repo, children, monkeypatch):
+    """(4) Ctrl-C reaches git too, so the `stash push` it lands on fails: the pending
+    cancellation wins (130, rolled back), and the user's change is still there."""
+    from hermes_cli import update_custody
+
+    pre = repo.head()
+    (repo.root / "tracked.txt").write_text("mi cambio\n", encoding="utf-8")
+    repo.publish("new.txt", "nuevo\n", "two")
+    real = update_custody.run_git
+
+    fired: list = []
+
+    def run_git(git_cmd, args, **kw):
+        if list(args[:2]) == ["stash", "push"] and not fired:
+            fired.append(True)
+            os.kill(os.getpid(), signal.SIGINT)
+            if kw.get("check"):
+                raise subprocess.CalledProcessError(130, ["git", *args])
+            return subprocess.CompletedProcess(["git", *args], 130, "", "")
+        return real(git_cmd, args, **kw)
+
+    monkeypatch.setattr(update_custody, "run_git", run_git)
+
+    assert update() == 130
+
+    assert repo.head() == pre and children.gateway_running
+    assert (repo.root / "tracked.txt").read_text(encoding="utf-8") == "mi cambio\n"
+
+
+@pytest.mark.platforms("linux")
+def test_a_step_past_its_time_limit_is_killed_with_everything_it_started(tmp_path, env):
+    """Residual: the step's own children die with it (process group)."""
+    from tests.waiting import wait_until
+
+    pid_file = tmp_path / "grandchild.pid"
+    root = tmp_path / "colgado"
+    (root / "janitor").mkdir(parents=True)
+    (root / "janitor" / "update_child.py").write_text(
+        "import subprocess, sys, threading\n"
+        "child = subprocess.Popen(['sleep', '300'])\n"
+        f"open({str(pid_file)!r}, 'w').write(str(child.pid))\n"
+        "threading.Event().wait()\n",
+        encoding="utf-8",
+    )
+
+    result = juc._run_child("sync", root, {}, timeout=2)
+
+    assert result["ok"] is False
+    grandchild = int(pid_file.read_text(encoding="utf-8"))
+    wait_until(lambda: not Path(f"/proc/{grandchild}").exists()
+               or "Z" in Path(f"/proc/{grandchild}/stat").read_text().split()[2],
+               timeout=10, what="the step's own child to die with it")

@@ -203,15 +203,20 @@ def _atomic_write_text(path: Path, text: str) -> None:
     os.replace(tmp, path)
 
 
-#: What the flow reads from the tree never depends on the user's git configuration: every
-#: untracked file is seen (``status.showUntrackedFiles``), only the repository's own ignore
-#: rules count (``core.excludesFile``), and no hook or fsmonitor runs.
+#: The only settings forced on every git of the flow, each for a reason; the user's own
+#: configuration (and their global ignore file: an ignored `.envrc` or `.idea/` is not a
+#: local change and is never stashed away) applies otherwise, the same for the checks and
+#: the saves:
+#: * ``status.showUntrackedFiles=all``: an untracked file a user setting hides would look
+#:   like a clean tree and go unsaved before a reset (review F10-52, U1);
+#: * ``core.hooksPath``: no hook of the user runs inside the update (a post-checkout hook
+#:   that writes files would make the tree dirty half-way through a move);
+#: * ``core.fsmonitor=false``: whether the tree is clean is asked to git itself, never to a
+#:   file-system monitor daemon that may answer late.
 _GIT_NEUTRAL = (
     "-c", "status.showUntrackedFiles=all",
-    "-c", f"core.excludesFile={os.devnull}",
     "-c", f"core.hooksPath={os.devnull}",
     "-c", "core.fsmonitor=false",
-    "-c", "core.quotePath=false",
 )
 
 
@@ -227,14 +232,26 @@ def _git(root: Path, *args: str, check: bool = False) -> subprocess.CompletedPro
     mutators, no detached gc, no hooks); plain ``subprocess`` when it cannot be imported."""
     kwargs: dict[str, Any] = dict(cwd=root, capture_output=True, text=True, encoding="utf-8",
                                   errors="replace")
-    # A git that writes the checkout is never killed half-way by a cancellation (it would
-    # leave index.lock behind): the cancellation waits for it. A fetch can be cut.
-    with _Uncancellable() if args[:1] != ("fetch",) else contextlib.nullcontext():
-        try:
-            from hermes_cli.update_custody import run_git
-        except Exception:  # health: allow BLE001 -- an engine without update_custody (older tree) still runs git directly
+    try:
+        from hermes_cli import update_custody
+    except Exception:  # health: allow BLE001 -- an engine without update_custody (older tree) still runs git directly
+        with _Uncancellable() if args[:1] in _WRITERS else contextlib.nullcontext():
             return subprocess.run(_git_cmd() + list(args), check=check, **kwargs)
-        return run_git(_git_cmd(), list(args), check=check, **kwargs)
+    git_cmd = _git_cmd()
+    if not update_custody.is_local_mutator(update_custody.git_argv(git_cmd, list(args))[1:]):
+        return update_custody.run_git(git_cmd, list(args), check=check, **kwargs)  # reads: always cancellable
+    # A git that writes the checkout or the index is never killed half-way by a cancellation
+    # (it would leave index.lock behind): the cancellation waits for it, up to a limit. What
+    # a move would download from a partial clone is fetched first, outside that section, so
+    # a hung network never holds a cancellation; the runner's own prefetch then finds it local.
+    update_custody._prefetch_for_move(git_cmd, list(args), dict(kwargs))
+    with _Uncancellable():
+        return update_custody.run_git(git_cmd, list(args), check=check, **kwargs)
+
+
+#: First words of the git commands that write the checkout, for a tree without update_custody.
+_WRITERS = frozenset({("reset",), ("merge",), ("switch",), ("checkout",), ("stash",), ("update-ref",),
+                      ("branch",)})
 
 
 def _git_ok(root: Path, *args: str) -> bool:
@@ -449,13 +466,29 @@ def _update_log() -> Path:
     return get_hermes_home() / "logs" / "janitor-update.log"
 
 
-def _spawn(argv: list[str], **kwargs) -> int:
-    """Run a child in the update's custody (lock fd inherited on POSIX, job-bound on Windows)."""
+def _spawn(argv: list[str], *, timeout: Optional[float] = None, **kwargs) -> int:
+    """Run a child in the update's custody (lock fd inherited on POSIX, job-bound on Windows).
+
+    With ``timeout`` (the cleanup's steps) the child runs in a process group of its own on
+    POSIX, and a child past its limit is killed with everything it started (raises
+    ``TimeoutExpired``). On Windows only the child is killed there; its descendants stay in
+    the update's kill-on-close job and die when the update ends."""
     try:
-        from hermes_cli.update_custody import run as custody_run
+        from hermes_cli import update_custody
     except Exception:  # health: allow BLE001 -- an engine without update_custody (older tree) still runs the child directly
-        return subprocess.run(argv, **kwargs).returncode  # noqa: PLW1510 — the code is the result
-    return custody_run(argv, inherit_lock=True, **kwargs).returncode
+        return subprocess.run(argv, timeout=timeout, **kwargs).returncode  # noqa: PLW1510 — the code is the result
+    if timeout is None or sys.platform == "win32":
+        return update_custody.run(argv, inherit_lock=True, timeout=timeout, **kwargs).returncode
+    proc = update_custody.popen(argv, inherit_lock=True, process_group=0, **kwargs)
+    try:
+        return proc.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        import signal
+
+        with contextlib.suppress(OSError):
+            os.killpg(proc.pid, signal.SIGKILL)
+        proc.wait()
+        raise
 
 
 def _run_child(step: str, root: Path, payload: dict, *, python: Optional[str] = None,
@@ -487,8 +520,8 @@ def _run_child(step: str, root: Path, payload: dict, *, python: Optional[str] = 
             out.write(f"\n=== {_now()} {step} ===\n".encode())
             out.flush()
             try:
-                code = _spawn(argv, cwd=root, env=child_env, stdin=subprocess.DEVNULL,
-                              stdout=out, stderr=subprocess.STDOUT, timeout=timeout)
+                code = _spawn(argv, timeout=timeout, cwd=root, env=child_env, stdin=subprocess.DEVNULL,
+                              stdout=out, stderr=subprocess.STDOUT)
             except subprocess.TimeoutExpired:
                 return {"ok": False, "failed_step": step,
                         "error": f"el paso «{step}» tardó más de {int(timeout or 0)} s y se cortó"}
@@ -629,23 +662,52 @@ def _set_handlers(handlers: dict) -> dict:
 
 
 #: Cancellation deferred while a git that writes the checkout runs (:class:`_Uncancellable`).
-_DEFER: dict = {"depth": 0, "pending": None}
+_DEFER: dict = {"depth": 0, "pending": None, "since": None}
+
+#: Longest a cancellation waits for a git that writes the checkout (seconds). A local write
+#: takes far less; past this the git is taken as hung and the cancellation goes through.
+_DEFER_LIMIT = 120.0
 
 
 class _Uncancellable:
     """A section a cancellation does not interrupt: one that arrives meanwhile is raised
-    when the section ends (only while :class:`_CancellationSignals` is installed)."""
+    when the section ends, whatever way it ends (a git killed by the same Ctrl-C fails, and
+    the cancellation still wins: 130, not 1), or once it has waited :data:`_DEFER_LIMIT`
+    seconds. Only while :class:`_CancellationSignals` is installed."""
 
     def __enter__(self):
         _DEFER["depth"] += 1
         return self
 
-    def __exit__(self, exc_type, *_exc) -> None:
+    def __exit__(self, exc_type, exc, _tb) -> None:
         _DEFER["depth"] -= 1
         if _DEFER["depth"] == 0 and _DEFER["pending"] is not None:
-            _DEFER["pending"] = None
-            if exc_type is None:
-                raise _Cancelled
+            _DEFER.update(pending=None, since=None)
+            _cancel_watchdog()
+            if exc_type is None or not issubclass(exc_type, KeyboardInterrupt):
+                raise _Cancelled from exc
+
+
+_WATCHDOG: dict = {"timer": None}
+
+
+def _cancel_watchdog() -> None:
+    timer = _WATCHDOG.pop("timer", None)
+    _WATCHDOG["timer"] = None
+    if timer is not None:
+        timer.cancel()
+
+
+def _arm_watchdog(signum: int) -> None:
+    """Re-deliver a deferred cancellation once the wait limit is over (the handler then
+    raises it even inside the section)."""
+    import threading
+
+    _cancel_watchdog()
+    timer = threading.Timer(_DEFER_LIMIT, lambda: os.kill(os.getpid(), signum))
+    timer.daemon = True
+    _WATCHDOG["timer"] = timer
+    timer.start()
 
 
 class _CancellationSignals:
@@ -658,8 +720,14 @@ class _CancellationSignals:
 
         def cancel(signum, _frame):
             if _DEFER["depth"]:
-                _DEFER["pending"] = signum
-                return
+                since = _DEFER["since"]
+                if since is None:
+                    _DEFER.update(pending=signum, since=time.monotonic())
+                    _arm_watchdog(signum)
+                    return
+                if time.monotonic() - since < _DEFER_LIMIT * 0.9:  # the watchdog fires at the limit
+                    return
+                _DEFER.update(pending=None, since=None)  # waited long enough: the git is hung
             if signum == getattr(signal, "SIGINT", None):
                 raise KeyboardInterrupt
             raise _Cancelled
@@ -669,13 +737,14 @@ class _CancellationSignals:
         self._previous: dict = {}
 
     def __enter__(self):
-        _DEFER.update(depth=0, pending=None)
+        _DEFER.update(depth=0, pending=None, since=None)
         self._previous = _set_handlers(self._handlers)
         return self
 
     def __exit__(self, *_exc) -> None:
         _set_handlers(self._previous)
-        _DEFER.update(depth=0, pending=None)
+        _cancel_watchdog()
+        _DEFER.update(depth=0, pending=None, since=None)
 
 
 class _Shielded:

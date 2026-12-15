@@ -331,12 +331,9 @@ def _reapply_skill_catalog() -> list[str]:
 
         homes = janitor_homes(Path(get_hermes_home()))
         # Layout first (it maps retired skill ids), then the catalog, both under the home's lock.
-        if not migrate_and_apply_catalog(homes, homes[0]):
-            return ["no se reaplicó el catálogo de skills: otro proceso estaba poniendo al día el home; "
-                    "se aplica en el próximo arranque"]
+        return migrate_and_apply_catalog(homes, homes[0])
     except Exception as exc:  # health: allow BLE001 -- the catalog is re-applied on next start; the failure is reported as a warning
         return [f"no se reaplicó el catálogo de skills ({exc})"]
-    return []
 
 
 def step_finish(root: Path, request: dict) -> dict:

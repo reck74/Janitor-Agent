@@ -195,7 +195,8 @@ import hermes_cli.main
 # time instead of rewriting config.yaml under the migration.
 from janitor.migrations import migrate_and_apply_catalog
 
-migrate_and_apply_catalog([Path(os.environ["HERMES_HOME"])])
+for _catalog_note in migrate_and_apply_catalog([Path(os.environ["HERMES_HOME"])]):
+    print(f"⚠ {_catalog_note}", file=sys.stderr)
 
 import cli
 

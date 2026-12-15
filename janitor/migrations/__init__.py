@@ -166,16 +166,21 @@ def _run(home: Path, *, dry_run: bool, out: Out) -> Optional[Path]:
 WAIT_SECONDS = 10.0
 
 
-def auto_migrate(home: Optional[Path] = None, *, wait: Optional[float] = None) -> bool:
-    """Launcher hook: migrate once; never block startup on failure.
+#: :func:`migrate` outcome when another process holds the home's lock past the wait.
+LOCKED = "locked"
 
-    Returns whether ``home`` is at the current layout afterwards. A process that lost the
-    lock waits up to ``wait`` seconds (:data:`WAIT_SECONDS`) for the winner's marker."""
+
+def migrate(home: Optional[Path] = None, *, wait: Optional[float] = None) -> Optional[str]:
+    """Bring ``home`` to the current layout, reporting failures on stderr.
+
+    Returns None when the layout is current afterwards, :data:`LOCKED` when another process
+    held the lock and did not finish within ``wait`` seconds (:data:`WAIT_SECONDS`), or the
+    reason the migration failed (it names the file it could not read)."""
     import time
 
     home = home or janitor_home()
     if not home.exists() or not pending(home):
-        return True
+        return None
 
     def _err(line: str) -> None:
         print(line, file=sys.stderr)
@@ -185,32 +190,76 @@ def auto_migrate(home: Optional[Path] = None, *, wait: Optional[float] = None) -
     except Exception as exc:  # health: allow BLE001 -- a failed migration must not stop the launcher; it is reported
         _err(f"⚠ No pude poner al día {home}: {exc}")
         _err("  No he borrado nada. Reinténtalo con: bash scripts/migrate-janitor-layout-v3.sh")
-        return False
+        return str(exc) or type(exc).__name__
     deadline = time.monotonic() + (WAIT_SECONDS if wait is None else wait)
     while pending(home) and time.monotonic() < deadline:
         time.sleep(0.1)
-    return not pending(home)
+    return LOCKED if pending(home) else None
+
+
+def auto_migrate(home: Optional[Path] = None, *, wait: Optional[float] = None) -> bool:
+    """Launcher hook: migrate once; never block startup on failure. Returns whether ``home``
+    is at the current layout afterwards (see :func:`migrate`)."""
+    return migrate(home, wait=wait) is None
+
+
+def _catalog_blocker(home: Path) -> Optional[str]:
+    """Why the catalog must not be applied to an unmigrated ``home``: its config cannot be
+    read, or it still lists skill ids the migration renames (the catalog would drop them)."""
+    import hermes_yaml as yaml
+
+    from janitor.migrations import v3
+
+    path = home / "config.yaml"
+    if not path.is_file():
+        return None
+    try:
+        config = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except Exception as exc:  # health: allow BLE001 -- an unreadable config is reported by name, never rewritten
+        return f"{path} no se puede leer ({exc})"
+    if config is None:
+        return None
+    if not isinstance(config, dict):
+        return f"{path} no es un mapa YAML"
+    janitor_cfg = config.get("janitor") if isinstance(config.get("janitor"), dict) else {}
+    ids = {str(i) for key in ("skills", "catalog_seen") for i in (janitor_cfg.get(key) or [])
+           if isinstance(janitor_cfg.get(key), list)}
+    if ids & (set(v3.SKILL_REPLACED) | set(v3.SKILL_RETIRED)):
+        return f"{path} espera a la migración (lleva skills que cambian de nombre)"
+    return None
 
 
 def migrate_and_apply_catalog(homes: list[Path], root: Optional[Path] = None, *,
-                              wait: Optional[float] = None) -> bool:
-    """The layout migration, then the Janitor skill catalog of each of ``homes``.
+                              wait: Optional[float] = None) -> list[str]:
+    """The layout migration, then the Janitor skill catalog of each of ``homes``, every
+    catalog rewrite under the home's lock. Returns what the user should be told (empty: all
+    done).
 
-    Every ``config.yaml`` rewrite of the catalog happens under the migration's lock, and only
-    once the layout is current (the migration maps retired skill ids first). Returns False,
-    applying nothing, when the layout could not be brought current in time or the lock stays
-    taken: the next start (or update) applies it."""
+    * Another process holds the lock (migrating, or applying the catalog): nothing is
+      applied this time; the next start or update does it.
+    * The migration failed (a config it cannot read): the catalog is still applied to every
+      home it can safely reach — readable, and without skill ids the migration renames — and
+      the message names the broken file. One broken profile never leaves the rest without
+      their catalog.
+    """
     from janitor.catalog import apply_quietly
 
     root = root or janitor_home()
-    if not auto_migrate(root, wait=wait):
-        return False
-    with MigrationLock(root, wait=WAIT_SECONDS if wait is None else wait) as lock:
+    limit = WAIT_SECONDS if wait is None else wait
+    outcome = migrate(root, wait=limit)
+    if outcome == LOCKED:
+        return ["otro proceso estaba poniendo al día el home; el catálogo de skills se aplica en el próximo arranque"]
+    notes = [] if outcome is None else [f"la puesta al día del home falló: {outcome}"]
+    with MigrationLock(root, wait=limit) as lock:
         if not lock.acquired:
-            return False
+            return [*notes, "otro proceso estaba usando el home; el catálogo de skills se aplica en el próximo arranque"]
         for home in homes:
+            blocker = None if outcome is None else _catalog_blocker(home)
+            if blocker:
+                notes.append(f"no se aplicó el catálogo de skills a {home}: {blocker}")
+                continue
             apply_quietly(home)
-    return True
+    return notes
 
 
 def main(argv: Optional[list] = None) -> int:
