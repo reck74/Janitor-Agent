@@ -123,9 +123,9 @@ test('the packaged identity is Janitor\'s on every platform', () => {
   assert.equal(merged.win.executableName, 'Janitor')
   assert.equal(merged.mac.extendInfo.CFBundleExecutable, 'Janitor')
 
-  // Nothing the packages show says Hermes or Nous. Accepted: the hermes://
-  // deep-link scheme the app code answers to, and upstream's MSIX block,
-  // which a Janitor build never packages (Windows is NSIS, D4b).
+  // Nothing the packages show says Hermes or Nous, the URL scheme included
+  // (janitor://, P23). Accepted: upstream's MSIX block, which a Janitor build
+  // never packages (Windows is NSIS, D4b).
   const offenders = []
   const visit = (value, at) => {
     if (typeof value === 'string' && /hermes|nous/i.test(value)) offenders.push(`${at}=${value}`)
@@ -136,7 +136,8 @@ test('the packaged identity is Janitor\'s on every platform', () => {
     if (key !== 'msix') visit(value, key)
   }
 
-  assert.deepEqual(offenders, ['protocols.0.schemes.0=hermes'])
+  assert.deepEqual(offenders, [])
+  assert.deepEqual(merged.protocols, [{ name: 'Protocolo de Janitor', schemes: ['janitor'] }])
 })
 
 test('no build publishes through electron-updater: Janitor updates itself (P22)', () => {

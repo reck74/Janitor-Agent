@@ -56,15 +56,26 @@ test('structural patches do what the plan contract (4.3) says', () => {
   const writes = computePatchedFiles(APP_DIR, STRUCTURAL_PATCHES)
   const text = file => writes.get(file).toString('utf8')
 
-  assert.match(text('electron/main.ts'), /return path\.join\(app\.getPath\('home'\), '\.janitor'\)\n\}\n\nconst HERMES_HOME/)
+  // Since v1.0 the default home is resolved once, in data-paths.mjs (main.ts,
+  // backend-env.ts, updater-process.ts… read it from there).
+  assert.match(text('electron/data-paths.mjs'), /return path\.posix\.join\(home, '\.janitor'\) \+ suffix/)
+  assert.doesNotMatch(text('electron/data-paths.mjs'), /return path\.posix\.join\(home, '\.hermes'\) \+ suffix/)
+  // The installer comes from the fork, pinned to the packaged commit on a repair too.
   assert.match(text('electron/bootstrap-runner.ts'), /raw\.githubusercontent\.com\/reck74\/Janitor-Agent\//)
   assert.doesNotMatch(text('electron/bootstrap-runner.ts'), /NousResearch\/hermes-agent/)
-  assert.doesNotMatch(text('electron/main.ts'), /'-m', 'hermes_cli\.main', \.\.\.backendArgs/)
-  assert.doesNotMatch(text('electron/main.ts'), /findOnPath\('hermes'\)/)
-  assert.match(text('src/i18n/languages.ts'), /DEFAULT_LOCALE: Locale = 'es'/)
+  assert.match(text('electron/bootstrap-runner.ts'), /const pinCommit = true\n/)
+  // The backend runs Janitor's launcher on both routes (source checkout, installed launcher).
+  const backend = text('electron/source-backend.ts')
+  assert.doesNotMatch(backend, /'-m', 'hermes_cli\.main', \.\.\.args/)
+  assert.match(backend, /args: \['-m', 'janitor\.cli', \.\.\.args\]/)
+  assert.match(backend, /args: \['--run-module', 'janitor\.cli', \.\.\.args\]/)
+  assert.match(backend, /execProbe\(command, \['--run-module', 'janitor\.cli', '--version'\]/)
+  // An upstream `hermes` published in ~/.local/bin is never adopted as the backend.
+  assert.doesNotMatch(text('electron/backend-resolution.ts'), /discoverUserLauncherInstall\(isWindows, hermesHome\)/)
+  assert.match(text('src/i18n/languages.ts'), /DEFAULT_LOCALE: BundledLocale = 'es'/)
   assert.match(text('index.html'), /<html lang="es">[\s\S]*<title>Janitor<\/title>/)
   // Probes that check the runtime is usable keep looking for hermes_cli.
-  assert.match(text('electron/main.ts'), /fileExists\(path\.join\(root, 'hermes_cli', 'main\.py'\)\)/)
+  assert.match(backend, /existsSync\(path\.join\(root, 'hermes_cli', 'main\.py'\)\)/)
 })
 
 test('the ownership matcher accepts the Janitor backend command line and still the upstream ones', async () => {

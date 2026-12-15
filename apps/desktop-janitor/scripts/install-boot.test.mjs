@@ -499,6 +499,27 @@ test('P2: install.sh gets --commit on a fresh install AND on the repair of an ex
 
 // ---- (d) every installer stage has a Spanish label --------------------------
 
+test('the launcher root is read from --version in English and in Spanish (es.yaml version.install_dir)', () => {
+  const source = patchedSource('electron/updater-process.ts')
+  const start = source.indexOf('function reportedInstallDirectory(')
+  const body = source.slice(start, source.indexOf('\n}\n', start) + 3)
+  const resolved = []
+  const reportedInstallDirectory = vm.runInNewContext(
+    `${module.stripTypeScriptTypes(body)}\n;reportedInstallDirectory`,
+    { realpathSync: p => (resolved.push(p), p) }
+  )
+
+  assert.equal(reportedInstallDirectory('THE JANITOR v1.0.4\nInstall directory: /home/u/.janitor/hermes-agent\n'), '/home/u/.janitor/hermes-agent')
+  assert.equal(reportedInstallDirectory('THE JANITOR v1.0.4\nDirectorio de instalación: /home/u/.janitor/hermes-agent\nAl día\n'), '/home/u/.janitor/hermes-agent')
+  assert.equal(reportedInstallDirectory('THE JANITOR v1.0.4\nAl día\n'), null)
+  assert.deepEqual(resolved, ['/home/u/.janitor/hermes-agent', '/home/u/.janitor/hermes-agent'])
+
+  // The Spanish text is the engine catalog's own, so a rewording there fails here.
+  const catalog = fs.readFileSync(path.join(REPO_ROOT, 'janitor', 'locales', 'es.yaml'), 'utf8')
+
+  assert.match(catalog, /^ {4}install_dir: "Directorio de instalación: \{path\}"$/m)
+})
+
 test('every stage of the fork installer manifest has a Spanish label', t => {
   if (process.platform === 'win32') return t.skip('install.sh needs bash')
 

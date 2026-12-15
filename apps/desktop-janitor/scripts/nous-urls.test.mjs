@@ -320,23 +320,21 @@ test('the model picker links no Nous benchmark page; its explanation stays', () 
   assert.ok(popover.indexOf('{copy.taskRankingsBody}') < open)
 })
 
-test('Bot Screen is not offered: every surface reads it as unsupported, menus and ⌘K drop it', () => {
+test('Bot Screen stays local: only the Nous-managed variant is hidden (decision D6, 2026-12-14)', () => {
   const portal = built('src/plugins/hermes-bots/screen-portal.tsx')
   const start = portal.indexOf('export function portalTone(')
-  const portalTone = runTs(portal.slice(start, portal.indexOf('\n}\n', start) + 3), {}, ['portalTone']).portalTone
+  const portalTone = runTs(portal.slice(start, portal.indexOf('\n}\n', start) + 3), { leaseHeldBy: () => false }, ['portalTone']).portalTone
 
-  for (const status of [null, { installed: false, running: false, supported: true }, { installed: true, running: true, supported: true }]) {
-    assert.equal(portalTone(status, null), 'unsupported', JSON.stringify(status))
-  }
+  // A self-managed host keeps upstream's answers (the F10-44 «always unsupported» is gone).
+  assert.equal(portalTone({ installed: true, running: true, supported: true }, null), 'live')
+  assert.equal(portalTone({ installed: false, running: false, supported: true }, null), 'missing')
+  assert.equal(portalTone({ installed: true, running: false, supported: true }, null), 'off')
 
-  // Upstream's own answer for a running screen, to prove the harness.
-  const raw = fs.readFileSync(path.join(APP_DIR, 'src/plugins/hermes-bots/screen-portal.tsx'), 'utf8')
-  const rawStart = raw.indexOf('export function portalTone(')
-  const rawTone = runTs(raw.slice(rawStart, raw.indexOf('\n}\n', rawStart) + 3), { leaseHeldBy: () => false }, ['portalTone']).portalTone
-
-  assert.equal(rawTone({ installed: true, running: true, supported: true }, null), 'live')
-
-  // Every surface that draws the screen returns nothing for «unsupported».
+  // Every surface reads its tone here: a managed bot's is «unsupported», which each draws as nothing.
+  assert.match(
+    portal,
+    /tone: isManagedBackend\(bot\) \? \('unsupported' as PortalTone\) : portalTone\(status, state\?\.lease \?\? null, state\?\.viewer \?\? null, state\?\.unavailable\)/
+  )
   for (const file of [
     'src/plugins/hermes-bots/screen-hero.tsx',
     'src/app/agent-settings/overview.tsx',
@@ -345,9 +343,70 @@ test('Bot Screen is not offered: every surface reads it as unsupported, menus an
     assert.match(fs.readFileSync(path.join(APP_DIR, file), 'utf8'), /tone === 'unsupported'/, file)
   }
 
-  assert.match(built('src/plugins/hermes-bots/bot-row.tsx'), /\{false && \(<>\n\s+<ContextMenuItem onSelect=\{\(\) => openBotScreen\(bot, meta\)\}>/)
-  assert.match(built('src/app/chat/sidebar/portal/portal-bot-agent-items.tsx'), /\{false && \(<>\n\s+<kit\.Item onSelect=\{\(\) => void openAgentScreen\(/)
-  assert.match(built('src/plugins/hermes-bots/plugin.tsx'), /if \(true \|\| !route\) \{\n\s+return\n\s+\}\n\n\s+disposeScreenCommand = ctx\.register\(\{\n\s+id: 'open-screen',/)
+  // Every door (menus, ⌘K, hero, auto-open) opens through openBotScreen, which refuses a managed bot.
+  const open = built('src/plugins/hermes-bots/screen-open.tsx')
+  assert.match(open, /export function openBotScreen\(bot: RosterRow, meta\?: BotMeta \| null\): void \{\n[^\n]*\n {2}if \(isManagedBackend\(bot\)\) \{\n[^\n]*portalUnsupported[^\n]*\n\n {4}return\n {2}\}\n/)
+  assert.match(open, /import \{ displayRequest, type DisplayStatus, isManagedBackend \} from '\.\/screen-connection'/)
+
+  // The two «Abrir pantalla» menus skip a managed bot only; the ⌘K row is upstream's again.
+  assert.match(built('src/plugins/hermes-bots/bot-row.tsx'), /\{!isManagedBackend\(bot\) && \(<>\n\s+<ContextMenuItem onSelect=\{\(\) => openBotScreen\(bot, meta\)\}>/)
+  assert.match(built('src/app/chat/sidebar/portal/portal-bot-agent-items.tsx'), /\{!isManagedBackend\(bot\) && \(<>\n\s+<kit\.Item onSelect=\{\(\) => void openAgentScreen\(/)
+  assert.match(built('src/plugins/hermes-bots/plugin.tsx'), /\n {6}if \(!route\) \{\n {8}return\n {6}\}\n\n {6}disposeScreenCommand = ctx\.register\(\{\n/)
+
+  // The local screen's Spanish names the feature «Pantalla» and never Hermes.
+  const screenEs = fs.readFileSync(path.resolve(path.dirname(INVENTORY), '..', 'plugin-locales', 'hermes-bots.es.mjs'), 'utf8')
+  const block = screenEs.slice(screenEs.indexOf('\n  screen: {'), screenEs.indexOf('\n  },', screenEs.indexOf('\n  screen: {')))
+  assert.match(block, /title: 'Pantalla'/)
+  assert.doesNotMatch(block, /Hermes/)
+})
+
+test('shared metrics are hidden everywhere and the app can never switch them on (decision D6, 2026-12-14)', async () => {
+  const store = runTs(built('src/store/shared-metrics.ts').replace(/^export (?=async function )/gm, ''), { atom: value => ({ value }) }, [
+    'sharedMetricsOfferPending',
+    'saveSharedMetricsConsent',
+    'SHARED_METRICS_CHOICES'
+  ])
+
+  // Nothing ever counts as an open offer: strip, dialog, redesign card and tray all ask this.
+  for (const consent of [null, { decided: false, enabled: false, send: false }, { decided: true, enabled: false, send: false }]) {
+    assert.equal(store.sharedMetricsOfferPending(consent), false, JSON.stringify(consent))
+  }
+
+  for (const file of [
+    'src/components/shared-metrics/consent-strip.tsx',
+    'src/components/shared-metrics/consent-dialog.tsx',
+    'src/store/usage-stats-offer.ts'
+  ]) {
+    assert.match(fs.readFileSync(path.join(APP_DIR, file), 'utf8'), /sharedMetricsOfferPending\(/, file)
+  }
+
+  // Every write the app makes (each answer goes through saveSharedMetricsConsent) is «off».
+  const sent = []
+  const request = async (method, params) => {
+    sent.push([method, params])
+
+    return { decided: true, enabled: params.enabled, send: params.send }
+  }
+
+  await store.saveSharedMetricsConsent(request, store.SHARED_METRICS_CHOICES.share, { firstRun: true })
+  await store.saveSharedMetricsConsent(request, { enabled: true, send: true })
+  assert.deepEqual(JSON.parse(JSON.stringify(sent)), [
+    ['shared_metrics.set', { enabled: false, send: false, first_run: true }],
+    ['shared_metrics.set', { enabled: false, send: false, first_run: false }]
+  ])
+  assert.deepEqual(
+    callersOf("'shared_metrics.set'").concat(callersOf('"shared_metrics.set"')),
+    ['src/store/shared-metrics.ts'],
+    'another renderer path writes the opt-ins'
+  )
+
+  // First-run guide: no question and no «es opcional» line; Settings ▸ Privacy: no switch.
+  const guide = built('src/components/onboarding/guide.tsx')
+  assert.match(guide, /\{false && <p className="text-sm text-muted-foreground">\{copy\.privacy\}<\/p>\}/)
+  assert.match(guide, /\{false && consent\?\.decided === false && \(/)
+  assert.match(built('src/app/settings/config-settings.tsx'), /showSharedMetrics: false && !hasOwner/)
+  assert.deepEqual(callersOf('<SharedMetricsSettings />').sort(), ['src/app/settings/config-settings.tsx', 'src/app/settings/portal-safety-fields.tsx'])
+  assert.match(built('src/app/settings/config-settings.tsx'), /usageStats=\{showSharedMetrics\}/)
 })
 
 test('Settings links neither Hermes docs nor upstream builds', () => {
@@ -355,7 +414,22 @@ test('Settings links neither Hermes docs nor upstream builds', () => {
 
   assert.match(home, /\.\.\.\(false\n\s+\? \[\n\s+\{\n\s+id: 'documentation' as const,/)
   assert.match(built('src/app/settings/index.tsx'), /false && <Button onClick=\{\(\) => openExternalLink\(DOCS_URL\)\}/)
-  assert.match(built('src/app/settings/update-channel-row.tsx'), /action=\{\n\s+\/\/ [^\n]*\n\s+false && <Button\n\s+asChild/)
+})
+
+test('Settings ▸ About offers no update channel: no selector, no badge, no upstream download (decision D6, 2026-12-14)', () => {
+  const row = built('src/app/settings/update-channel-row.tsx')
+
+  assert.match(row, /export function UpdateChannelRow\(_props: UpdateChannelRowProps = \{\}\): ReactElement \| null \{\n[^\n]*\n {2}return null\n\}\n/)
+  // Upstream's selector (stable / canary / main) and its downloads survive only in the renamed body.
+  assert.equal(row.split('export function UpstreamUpdateChannelRow(').length - 1, 1)
+  for (const [file, content] of builtFiles) {
+    if (file !== 'src/app/settings/update-channel-row.tsx') assert.ok(!content.toString('utf8').includes('UpstreamUpdateChannelRow'), file)
+  }
+
+  // About still mounts UpdateChannelRow (now empty) and keeps Janitor's own update rows.
+  const about = built('src/app/settings/about-settings.tsx')
+  assert.equal(about.split('<JanitorAutoUpdateRow />').length - 1, 2)
+  assert.match(about, /<UpdateChannelRow \/>/)
 })
 
 test('Capabilities lists no upstream catalog: no feed download, no official skills, no «submit a mod»', () => {

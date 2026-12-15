@@ -307,6 +307,24 @@ export const INSTALL_BOOT_PATCHES = [
     count: 1
   },
 
+  // ---- the launcher's install directory, in either language ------------------
+  // updater-process.ts reads the installation root from `<launcher> --version`.
+  // With HERMES_HOME=~/.janitor the engine prints that line through Janitor's
+  // Spanish catalog (janitor/locales/es.yaml version.install_dir, touchpoint in
+  // hermes_cli/_startup_fast.py): «Directorio de instalación: <ruta>». The app
+  // accepts both spellings, so the engine's language never hides the root
+  // (ticket minting for command backends depends on it).
+  {
+    id: 'P16-install-directory-es',
+    purpose: 'Launcher root probe: accept «Directorio de instalación:» as well as «Install directory:» in --version',
+    file: 'electron/updater-process.ts',
+    find: '  const reported: string | undefined = /^Install directory: (.+)$/m.exec(stdout)?.[1]?.trim()\n',
+    replace:
+      '  // Janitor build: the engine may print this line in Spanish (janitor/locales/es.yaml version.install_dir).\n' +
+      '  const reported: string | undefined = /^(?:Install directory|Directorio de instalación): (.+)$/m.exec(stdout)?.[1]?.trim()\n',
+    count: 1
+  },
+
   // ---- P17: install stage labels in Spanish ---------------------------------
   {
     id: 'P17-stage-labels',

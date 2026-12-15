@@ -45,11 +45,12 @@
 // connectors). The patches below cover what has no config switch:
 //   - Backup → «Transfer to Hermes Cloud» (card, ⌘K row, nav label);
 //   - the «Hermes Bench» link in the model picker's task-rankings help;
-//   - Bot Screen (the agent's own desktop, whose managed variant is Hermes
-//     Cloud's): every entry point reads its tone, which is «unsupported» here,
-//     and the two «Screen» menu items and the ⌘K row go with it;
+//   - Bot Screen's Nous-managed variant (Hermes Cloud runtimes); the local
+//     screen («Pantalla», TigerVNC + Xfce on the gateway host) stays (owner
+//     decision 2026-12-14);
 //   - the «Documentation» links to Hermes' docs site (Settings);
-//   - About → channel row: the download of upstream's canary/stable builds.
+//   - About → the update-channel row, whole (owner decision 2026-12-14);
+//   - shared metrics, all of it (owner decision 2026-12-14).
 
 export const HIDDEN_SURFACE_PATCHES = [
   // ---- Skills Hub and plugin catalog -----------------------------------------
@@ -280,89 +281,181 @@ export const HIDDEN_SURFACE_PATCHES = [
     count: 1
   },
 
-  // ---- D6: upstream release downloads ----------------------------------------
+  // ---- D6: upstream update channel -------------------------------------------
+  // Owner decision 2026-12-14: Janitor's channel is fixed (`stable`, directive 13),
+  // so Settings ▸ About shows no channel row at all: neither the stable/canary/main
+  // selector of a source checkout (client or remote backend) nor the packaged
+  // build's badge with its download of upstream's canary/stable builds. The
+  // «Actualizaciones» group keeps Janitor's own rows (P22 auto-update, prestage).
   {
-    id: 'P18-no-upstream-channel-download',
-    purpose:
-      'Settings → About (packaged build): the channel row keeps its badge but offers no download of upstream canary/stable builds',
+    id: 'P18-no-update-channel-row',
+    purpose: 'Settings ▸ About (both shells): no update-channel row (selector, badge, upstream downloads); the channel is fixed',
     file: 'src/app/settings/update-channel-row.tsx',
-    find:
-      '      action={\n' +
-      '        <Button\n' +
-      '          asChild\n' +
-      "          className={redesign ? 'text-[length:var(--portal-type-ui-size)]' : undefined}\n",
+    find: "export function UpdateChannelRow({ target = 'client', title }: UpdateChannelRowProps = {}): ReactElement | null {\n",
     replace:
-      '      action={\n' +
-      "        // Janitor build: those downloads are upstream's builds, not Janitor's (decision D6).\n" +
-      '        false && <Button\n' +
-      '          asChild\n' +
-      "          className={redesign ? 'text-[length:var(--portal-type-ui-size)]' : undefined}\n",
+      'export function UpdateChannelRow(_props: UpdateChannelRowProps = {}): ReactElement | null {\n' +
+      "  // Janitor build: the release channel is fixed (stable, directive 13; decision D6, 2026-12-14).\n" +
+      '  return null\n' +
+      '}\n' +
+      '\n' +
+      '/** Upstream\'s row, kept for the sync diff; nothing renders it in the Janitor build. */\n' +
+      "export function UpstreamUpdateChannelRow({ target = 'client', title }: UpdateChannelRowProps = {}): ReactElement | null {\n",
     count: 1
   },
 
-  // ---- D6: Bot Screen --------------------------------------------------------
+  // ---- D6: Bot Screen, only its Nous-managed variant --------------------------
+  // Owner decision 2026-12-14: the agent's own desktop («Pantalla»: TigerVNC + Xfce
+  // on the gateway host) stays; what is hidden is the variant a Hermes Cloud
+  // runtime serves (`isManagedBackend`: a `cloud` connection or a window served by
+  // the Nous cloud), whose copy pitches the Nous plans («8 GB de memoria o más»).
+  // Every surface reads its tone from useScreenPortalState and every door opens
+  // through openBotScreen, so those two gates cover sidebar portal, hero, live row,
+  // pane, auto-open and ⌘K; the two «Abrir pantalla» menus skip a managed bot.
   {
-    id: 'P18-no-bot-screen',
-    purpose:
-      'Bot Screen: every surface reads the screen as unsupported (sidebar portal, overview, hero, live row render nothing)',
+    id: 'P18-no-managed-screen-tone',
+    purpose: 'Bot Screen: a Nous-managed bot\'s screen reads as unsupported on every surface (portal, hero, live row render nothing)',
     file: 'src/plugins/hermes-bots/screen-portal.tsx',
-    find: "  if (unavailable) {\n    return 'unavailable'\n  }\n",
+    find: '    tone: portalTone(status, state?.lease ?? null, state?.viewer ?? null, state?.unavailable)\n',
     replace:
-      '  // Janitor build: Bot Screen is not offered (decision D6).\n' +
-      '  if (true || unavailable) {\n' +
-      "    return 'unsupported'\n" +
-      '  }\n',
+      '    // Janitor build: the Nous-managed variant of Screen is not offered (decision D6, 2026-12-14).\n' +
+      "    tone: isManagedBackend(bot) ? ('unsupported' as PortalTone) : portalTone(status, state?.lease ?? null, state?.viewer ?? null, state?.unavailable)\n",
     count: 1
   },
   {
-    id: 'P18-no-bot-screen-menu-open',
-    purpose: 'Bots pane (classic): a bot\'s menu has no «Screen» item nor its auto-open toggle',
+    id: 'P18-no-managed-screen-open-import',
+    purpose: 'Bot Screen: openBotScreen needs isManagedBackend (see P18-no-managed-screen-open)',
+    file: 'src/plugins/hermes-bots/screen-open.tsx',
+    find: "import { displayRequest, type DisplayStatus } from './screen-connection'\n",
+    replace: "import { displayRequest, type DisplayStatus, isManagedBackend } from './screen-connection'\n",
+    count: 1
+  },
+  {
+    id: 'P18-no-managed-screen-open',
+    purpose: 'Bot Screen: no pane opens for a Nous-managed bot (menus, ⌘K, auto-open, hero all go through openBotScreen)',
+    file: 'src/plugins/hermes-bots/screen-open.tsx',
+    find: 'export function openBotScreen(bot: RosterRow, meta?: BotMeta | null): void {\n',
+    replace:
+      'export function openBotScreen(bot: RosterRow, meta?: BotMeta | null): void {\n' +
+      '  // Janitor build: the Nous-managed variant of Screen is not offered (decision D6, 2026-12-14).\n' +
+      '  if (isManagedBackend(bot)) {\n' +
+      "    host.notify({ kind: 'info', message: botsText().screen.portalUnsupported })\n" +
+      '\n' +
+      '    return\n' +
+      '  }\n' +
+      '\n',
+    count: 1
+  },
+  {
+    id: 'P18-no-managed-screen-menu-import',
+    purpose: 'Bots pane (classic): bot-row needs isManagedBackend (see P18-no-managed-screen-menu-open)',
+    file: 'src/plugins/hermes-bots/bot-row.tsx',
+    find: "import { openBotScreen, toggleBotScreenAutoOpen } from './screen-open'\n",
+    replace:
+      "import { isManagedBackend } from './screen-connection'\n" +
+      "import { openBotScreen, toggleBotScreenAutoOpen } from './screen-open'\n",
+    count: 1
+  },
+  {
+    id: 'P18-no-managed-screen-menu-open',
+    purpose: 'Bots pane (classic): a Nous-managed bot\'s menu has no «Abrir pantalla» item nor its auto-open toggle',
     file: 'src/plugins/hermes-bots/bot-row.tsx',
     find: '        <ContextMenuItem onSelect={() => openBotScreen(bot, meta)}>{b.screen.menu}</ContextMenuItem>\n',
     replace:
-      '        {/* Janitor build: Bot Screen is not offered (decision D6). */}\n' +
-      '        {false && (<>\n' +
+      '        {/* Janitor build: the Nous-managed variant of Screen is not offered (decision D6, 2026-12-14). */}\n' +
+      '        {!isManagedBackend(bot) && (<>\n' +
       '        <ContextMenuItem onSelect={() => openBotScreen(bot, meta)}>{b.screen.menu}</ContextMenuItem>\n',
     count: 1
   },
   {
-    id: 'P18-no-bot-screen-menu-close',
-    purpose: 'Closing half of P18-no-bot-screen-menu-open',
+    id: 'P18-no-managed-screen-menu-close',
+    purpose: 'Closing half of P18-no-managed-screen-menu-open',
     file: 'src/plugins/hermes-bots/bot-row.tsx',
     find: '          {b.screen.autoOpenMenu}\n        </ContextMenuCheckboxItem>\n',
     replace: '          {b.screen.autoOpenMenu}\n        </ContextMenuCheckboxItem>\n        </>)}\n',
     count: 1
   },
   {
-    id: 'P18-no-agent-screen-menu-open',
-    purpose: 'Redesign sidebar: an agent\'s menu has no «Screen» item nor its auto-open toggle',
+    id: 'P18-no-managed-agent-screen-import',
+    purpose: 'Redesign sidebar: the agent menu needs isManagedBackend (see P18-no-managed-agent-screen-open)',
+    file: 'src/app/chat/sidebar/portal/portal-bot-agent-items.tsx',
+    find: "import { toggleBotScreenAutoOpen } from '@/plugins/hermes-bots/screen-open'\n",
+    replace:
+      "import { isManagedBackend } from '@/plugins/hermes-bots/screen-connection'\n" +
+      "import { toggleBotScreenAutoOpen } from '@/plugins/hermes-bots/screen-open'\n",
+    count: 1
+  },
+  {
+    id: 'P18-no-managed-agent-screen-open',
+    purpose: 'Redesign sidebar: a Nous-managed agent\'s menu has no «Abrir pantalla» item nor its auto-open toggle',
     file: 'src/app/chat/sidebar/portal/portal-bot-agent-items.tsx',
     find: '      <kit.Item onSelect={() => void openAgentScreen(owner.connectionId, owner.profile)}>\n',
     replace:
-      '      {/* Janitor build: Bot Screen is not offered (decision D6). */}\n' +
-      '      {false && (<>\n' +
+      '      {/* Janitor build: the Nous-managed variant of Screen is not offered (decision D6, 2026-12-14). */}\n' +
+      '      {!isManagedBackend(bot) && (<>\n' +
       '      <kit.Item onSelect={() => void openAgentScreen(owner.connectionId, owner.profile)}>\n',
     count: 1
   },
   {
-    id: 'P18-no-agent-screen-menu-close',
-    purpose: 'Closing half of P18-no-agent-screen-menu-open',
+    id: 'P18-no-managed-agent-screen-close',
+    purpose: 'Closing half of P18-no-managed-agent-screen-open',
     file: 'src/app/chat/sidebar/portal/portal-bot-agent-items.tsx',
     find: '        {b.screen.autoOpenMenu}\n      </kit.CheckboxItem>\n',
     replace: '        {b.screen.autoOpenMenu}\n      </kit.CheckboxItem>\n      </>)}\n',
     count: 1
   },
+
+  // ---- D6: shared metrics ---------------------------------------------------
+  // Owner decision 2026-12-14: hide it all. The opt-ins stay as the engine
+  // defaults ship them (telemetry.shared_metrics.enabled/send: false) and the app
+  // has no way left to switch them on: the offer never counts as pending (strip,
+  // dialog, redesign card and tray all read sharedMetricsOfferPending), the
+  // first-run guide drops the question and its «es opcional» line, Settings ▸
+  // Privacy drops the switch with its docs link, and every write the app could
+  // still make (saveSharedMetricsConsent, behind every answer) is forced to «off».
   {
-    id: 'P18-no-bot-screen-palette',
-    purpose: '⌘K: no «Screen» row for the focused agent',
-    file: 'src/plugins/hermes-bots/plugin.tsx',
-    find: '      if (!route) {\n        return\n      }\n\n      disposeScreenCommand = ctx.register({\n',
+    id: 'P18-no-metrics-offer',
+    purpose: 'Shared metrics: the consent offer is never pending (strip, dialog, redesign card and tray never show)',
+    file: 'src/store/shared-metrics.ts',
+    find: 'export function sharedMetricsOfferPending(consent: SharedMetricsConsent | null): boolean {\n  return consent?.decided === false\n}\n',
     replace:
-      '      // Janitor build: Bot Screen is not offered (decision D6).\n' +
-      '      if (true || !route) {\n' +
-      '        return\n' +
-      '      }\n\n' +
-      '      disposeScreenCommand = ctx.register({\n',
+      'export function sharedMetricsOfferPending(consent: SharedMetricsConsent | null): boolean {\n' +
+      '  // Janitor build: shared metrics are never offered (decision D6, 2026-12-14).\n' +
+      '  return false && consent?.decided === false\n' +
+      '}\n',
+    count: 1
+  },
+  {
+    id: 'P18-metrics-never-on',
+    purpose: 'Shared metrics: whatever answer reaches the backend from the app writes enabled/send false',
+    file: 'src/store/shared-metrics.ts',
+    find: "  const consent = await request<SharedMetricsConsent>('shared_metrics.set', { ...flags, first_run: firstRun })\n",
+    replace:
+      '  // Janitor build: the app never switches shared metrics on (decision D6, 2026-12-14).\n' +
+      '  void flags\n' +
+      "  const consent = await request<SharedMetricsConsent>('shared_metrics.set', { enabled: false, send: false, first_run: firstRun })\n",
+    count: 1
+  },
+  {
+    id: 'P18-no-metrics-guide',
+    purpose: 'First-run guide: no shared-metrics question nor its «Compartir métricas de uso es opcional» line',
+    file: 'src/components/onboarding/guide.tsx',
+    find:
+      '            <p className="text-sm text-muted-foreground">{copy.privacy}</p>\n' +
+      '            {consent?.decided === false && (\n',
+    replace:
+      '            {/* Janitor build: shared metrics are never offered (decision D6, 2026-12-14). */}\n' +
+      '            {false && <p className="text-sm text-muted-foreground">{copy.privacy}</p>}\n' +
+      '            {false && consent?.decided === false && (\n',
+    count: 1
+  },
+  {
+    id: 'P18-no-metrics-settings',
+    purpose: 'Settings ▸ Privacy (both shells): no usage-statistics switch nor its «Qué se cuenta» docs link',
+    file: 'src/app/settings/config-settings.tsx',
+    find: "    showSharedMetrics: !hasOwner && activeSectionId === 'safety' && (portalSafety || subpage === 'privacy')\n",
+    replace:
+      '    // Janitor build: shared metrics are never offered (decision D6, 2026-12-14).\n' +
+      "    showSharedMetrics: false && !hasOwner && activeSectionId === 'safety' && (portalSafety || subpage === 'privacy')\n",
     count: 1
   },
 

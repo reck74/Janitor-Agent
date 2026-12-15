@@ -160,7 +160,8 @@ export const ALLOWLIST = [
   {
     id: 'protocol-scheme',
     pattern: /hermes:\/\//g,
-    reason: 'The deep-link scheme registered by the app is still hermes://.'
+    reason:
+      'hermes://open/… stays the in-app navigation syntax of the plugin SDK (hermes-open-target.ts); the scheme the OS hands the app is janitor:// (P23, brand/deep-link.mjs).'
   }
 ]
 

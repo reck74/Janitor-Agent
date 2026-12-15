@@ -367,6 +367,150 @@ export const LITERALS = {
       "    'Bot Mode — a one-chat-per-agent roster with avatars, routines, group chats, and bot-to-bot messaging. Ships with the app; disable here if unwanted.',",
       "    'Modo Bot: una lista con un chat por agente, avatares, rutinas, chats de grupo y mensajes entre bots. Viene con la app; desactívalo aquí si no lo quieres.',"
     ]
+  ],
+  // — remate de escritorio (2026-12-14): links that pointed at upstream, and
+  //   reachable English left outside the catalogs —
+  // Settings ▸ About ▸ version details: the commit is the fork's.
+  'src/components/version-details.tsx': [
+    [
+      'href={`https://github.com/NousResearch/hermes-agent/commit/${version.commit}`}',
+      'href={`https://github.com/reck74/Janitor-Agent/commit/${version.commit}`}'
+    ]
+  ],
+  // Boot failure ▸ «reinstall the app»: Janitor's install guide.
+  'src/lib/docs.ts': [
+    [
+      "export const DESKTOP_DOCS_URL = 'https://hermes-agent.nousresearch.com/docs/user-guide/desktop'",
+      "export const DESKTOP_DOCS_URL = 'https://github.com/reck74/Janitor-Agent/blob/main/docs/janitor/instalar-app.md'"
+    ]
+  ],
+  // An update the updater refused (downgrade_refused): Spanish, Janitor's guide,
+  // and no advice to switch channels (the channel is fixed, decision D6).
+  'electron/update-stop-remedy.ts': [
+    [
+      "const UPDATES_GUIDE = 'https://hermes-agent.nousresearch.com/docs/getting-started/updating'",
+      "const UPDATES_GUIDE = 'https://github.com/reck74/Janitor-Agent/blob/main/docs/janitor/instalar-app.md#8-actualizar'"
+    ],
+    [
+      "    message: 'Hermes kept your install: the offered release is older than it',",
+      "    message: 'Janitor dejó tu instalación como estaba: la versión ofrecida es más antigua',"
+    ],
+    [
+      "      'The updater refused to move this install back to the release it offered, because that release predates the ' +\n" +
+        "      'gateway runtime your session stores already use. Downgrading is unsupported, and nothing was changed: you are ' +\n" +
+        "      'still on the version you had.\\n\\n' +\n" +
+        "      'To follow this checkout instead of the release channel, run `hermes update --set-channel main`, or pick a ' +\n" +
+        '      `channel in About ▸ Updates.\\n\\n${UPDATES_GUIDE}`',
+      "      'El actualizador no quiso llevar esta instalación a la versión que ofrecía, porque es anterior al motor que ya ' +\n" +
+        "      'usan tus sesiones guardadas. Volver a una versión anterior no está soportado y no se cambió nada: sigues en la ' +\n" +
+        "      'versión que tenías.\\n\\n' +\n" +
+        "      'Janitor solo instala versiones publicadas: espera a la siguiente. Guía de actualización:' +\n" +
+        '      `\\n\\n${UPDATES_GUIDE}`'
+    ]
+  ],
+  // «What's in this update»: release notes of the fork.
+  'src/lib/update-notes.ts': [["const REPOSITORY = 'NousResearch/hermes-agent'", "const REPOSITORY = 'reck74/Janitor-Agent'"]],
+  // The wing of the empty chat, as screen readers announce it.
+  'src/components/chat/wing.tsx': [['aria-label="Hermes Agent"', 'aria-label="Janitor"']],
+  // Settings ▸ Model / Advanced (redesign): link rows and summaries.
+  'src/app/settings/model-settings-unified.tsx': [
+    ["  return custom > 0 ? `${custom} custom` : 'Auto'", "  return custom > 0 ? `${custom} personalizados` : 'Auto'"],
+    ["'Inherits main'", "'Hereda el principal'", 2],
+    ["    return 'Off'\n", "    return 'Desactivado'\n", 2],
+    [
+      'description="Specialized models for background tasks, delegation, and synthesis."',
+      'description="Modelos especializados para tareas en segundo plano, delegación y síntesis."'
+    ],
+    ['title="More model settings"', 'title="Más ajustes de modelo"'],
+    [
+      'description="Vision, compression, web extraction, and background tasks"',
+      'description="Visión, compresión, extracción web y tareas en segundo plano"'
+    ],
+    [
+      'description="Model, provider, and routing rules for delegated subagents"',
+      'description="Modelo, proveedor y reglas de enrutado de los subagentes delegados"'
+    ],
+    [
+      'description="Combine multiple reference models and an aggregator preset"',
+      'description="Combina varios modelos de referencia con un preajuste agregador"'
+    ],
+    [
+      '<SettingsGroup description="Additional workspace-wide tools and plugin configuration." title="More settings">',
+      '<SettingsGroup description="Herramientas y configuración de plugins para todo el espacio de trabajo." title="Más ajustes">'
+    ],
+    [
+      'description="Back up or transfer your Hermes setup and agents"',
+      'description="Haz una copia de seguridad de tu configuración de Janitor y de tus agentes"'
+    ],
+    [
+      'description="Tool credentials, provider keys, and custom environment variables"',
+      'description="Credenciales de herramientas, claves de proveedores y variables de entorno propias"'
+    ],
+    ['description="Configure installed desktop and agent plugins"', 'description="Configura los plugins instalados de la app y del agente"'],
+    [
+      '`${selectedProviderRow.name} needs an API key — set it up to choose a model.`',
+      '`${selectedProviderRow.name} necesita una clave API: configúrala para elegir un modelo.`'
+    ],
+    [
+      '`${selectedProviderRow.name} signs in through your browser — Hermes runs the flow for you.`',
+      '`${selectedProviderRow.name} inicia sesión en tu navegador: Janitor se encarga del proceso.`'
+    ]
+  ],
+  // Capabilities ▸ Computer Use: the cua-driver preflight card.
+  'src/app/settings/computer-use-panel.tsx': [
+    [
+      "  linux: 'Drives your desktop via the X11/XWayland accessibility stack — no permission prompt.',",
+      "  linux: 'Controla tu escritorio mediante la accesibilidad de X11/XWayland, sin pedir permisos.',"
+    ],
+    [
+      "  win32: 'First run may trigger a Windows SmartScreen prompt for the cua-driver UIAccess worker — allow it.'",
+      "  win32: 'La primera vez, Windows SmartScreen puede preguntar por el proceso UIAccess de cua-driver: permítelo.'"
+    ],
+    [
+      "{granted === true ? 'Granted' : granted === false ? 'Not granted' : 'Unknown'}",
+      "{granted === true ? 'Concedido' : granted === false ? 'No concedido' : 'Desconocido'}"
+    ],
+    ["notifyError(err, 'Could not read Computer Use status')", "notifyError(err, 'No se pudo leer el estado del uso del ordenador')"],
+    ["'Could not request permissions')", "'No se pudieron pedir los permisos')", 2],
+    ["        title: 'Approve in System Settings',", "        title: 'Apruébalo en Ajustes del Sistema',"],
+    [
+      "        message: 'macOS will show a permission dialog attributed to CuaDriver. Approve it, then return here.'",
+      "        message: 'macOS mostrará un diálogo de permisos a nombre de CuaDriver. Apruébalo y vuelve aquí.'"
+    ],
+    ['        Checking Computer Use status…\n', '        Comprobando el uso del ordenador…\n'],
+    [
+      '        Computer Use isn&apos;t supported on this platform ({status.platform}).\n',
+      '        El uso del ordenador no está disponible en esta plataforma ({status.platform}).\n'
+    ],
+    [
+      '        Install the cua-driver backend below to drive this machine.\n',
+      '        Instala abajo el backend cua-driver para controlar este equipo.\n'
+    ],
+    [
+      "{status.can_grant && ' Then grant Accessibility and Screen Recording here.'}",
+      "{status.can_grant && ' Después concede aquí Accesibilidad y Grabación de pantalla.'}"
+    ],
+    [
+      '              Grants attach to CuaDriver&apos;s own identity (com.trycua.driver), not Hermes — so the dialog is\n' +
+        '              attributed to the process that drives your Mac.\n',
+      '              Los permisos van a la identidad propia de CuaDriver (com.trycua.driver), no a Janitor: por eso el\n' +
+        '              diálogo nombra al proceso que controla tu Mac.\n'
+    ],
+    ['          Recheck\n', '          Volver a comprobar\n'],
+    [
+      'hint="Lets cua-driver post clicks, keystrokes, and read the accessibility tree."',
+      'hint="Permite a cua-driver hacer clics, pulsar teclas y leer el árbol de accesibilidad."'
+    ],
+    ['hint="Lets cua-driver capture screenshots of app windows."', 'hint="Permite a cua-driver capturar las ventanas de las apps."'],
+    [
+      "{status.ready === true ? 'Ready' : status.ready === false ? 'Not ready' : 'Unknown'}",
+      "{status.ready === true ? 'Listo' : status.ready === false ? 'No está listo' : 'Desconocido'}"
+    ],
+    [
+      '          Computer Use is ready. Ask the agent to capture an app and click around.\n',
+      '          El uso del ordenador está listo. Pide al agente que capture una app y haga clic en ella.\n'
+    ],
+    ["{granting ? 'Waiting for approval…' : 'Grant permissions'}", "{granting ? 'Esperando la aprobación…' : 'Conceder permisos'}"]
   ]
 }
 

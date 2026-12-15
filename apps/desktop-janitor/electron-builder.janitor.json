@@ -4,7 +4,7 @@
   "executableName": "Janitor",
   "artifactName": "Janitor-${os}-${arch}.${ext}",
   "icon": "assets/janitor-icon.png",
-  "protocols": [{ "name": "Protocolo de Janitor", "schemes": ["hermes"] }],
+  "protocols": [{ "name": "Protocolo de Janitor", "schemes": ["janitor"] }],
   "publish": null,
   "extraMetadata": {
     "name": "Janitor",
