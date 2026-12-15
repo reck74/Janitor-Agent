@@ -32,6 +32,25 @@ export const MISSING_KEY_PATTERN = '/No usable credentials found for /i'
 export const MISSING_KEY_NOTICE =
   'El proveedor configurado todavía no tiene clave API. Pega tu clave de MiniMax (recomendado) o elige otro proveedor.'
 
+// F10-52: every door into Settings ▸ Billing (⌘K, `?tab=billing` links from the
+// status bar, the agent directory, the STT «view plans» button, a slash command
+// or a janitor://open/settings?tab=billing deep link) lands on the same view; it
+// shows the Nous billing page only with a Nous account (or its free tier) behind
+// it, like the nav. Without one the view goes to Providers, the way upstream
+// sends a hidden Web Access tab to Gateways; while the state is still loading
+// nothing is drawn (never the Nous sign-in pitch). Injected as its own source.
+export const BILLING_REDIRECT_SOURCE = [
+  '/** Janitor build (F10-52): where `?tab=billing` goes when the Nous billing page has nothing to show. */',
+  "function janitorBillingRedirect(requestedTab: string | null, status: string): 'providers' | null {",
+  "  if (requestedTab !== 'billing' || status === 'loading') {",
+  '    return null',
+  '  }',
+  '',
+  "  return status === 'normal' || status === 'free_tier' ? null : 'providers'",
+  '}',
+  ''
+].join('\n')
+
 export const FIRST_RUN_PATCHES = [
   // ---- MiniMax first -------------------------------------------------------
   {
@@ -359,6 +378,69 @@ export const FIRST_RUN_PATCHES = [
       '              }\n' +
       '            ]\n' +
       '          : []),\n',
+    count: 1
+  },
+  {
+    id: 'P9-billing-redirect-helper',
+    purpose: 'Settings: the rule that sends ?tab=billing to Providers without a Nous account (F10-52)',
+    file: 'src/app/settings/index.tsx',
+    find: '/** The Settings pages that carry the page hero band',
+    replace: `${BILLING_REDIRECT_SOURCE}\n/** The Settings pages that carry the page hero band`,
+    count: 1
+  },
+  {
+    id: 'P9-billing-redirect',
+    purpose: 'Settings: ?tab=billing from any door (⌘K, links, deep link) goes to Providers when the page would only be a Nous sign-in',
+    file: 'src/app/settings/index.tsx',
+    find: "  const janitorShowBilling = billingPresentation.status === 'normal' || billingPresentation.status === 'free_tier'\n",
+    replace:
+      "  const janitorShowBilling = billingPresentation.status === 'normal' || billingPresentation.status === 'free_tier'\n" +
+      '\n' +
+      '  useEffect(() => {\n' +
+      '    const janitorTarget = janitorBillingRedirect(requestedTab, billingPresentation.status)\n' +
+      '\n' +
+      '    if (janitorTarget) {\n' +
+      '      setActiveView(janitorTarget)\n' +
+      '    }\n' +
+      '  }, [billingPresentation.status, requestedTab, setActiveView])\n',
+    count: 1
+  },
+  {
+    id: 'P9-billing-view-guard',
+    purpose: 'Settings: the Billing view draws the Nous page only with a Nous account behind it (nothing while loading or redirecting)',
+    file: 'src/app/settings/index.tsx',
+    find: "  ) : activeView === 'billing' ? (\n    <BillingSettings />\n",
+    replace: "  ) : activeView === 'billing' ? (\n    janitorShowBilling ? <BillingSettings /> : null\n",
+    count: 1
+  },
+  {
+    id: 'P9-billing-no-palette',
+    purpose: '⌘K: no «Facturación» destination (the page is the Nous account\'s; Settings keeps it when one is signed in)',
+    file: 'src/app/command-palette/settings-destinations.ts',
+    find: '    ...DESTINATIONS.filter(entry => portal || !entry.portalOnly).map(entry => {\n',
+    replace:
+      '    ...DESTINATIONS.filter(entry => portal || !entry.portalOnly)\n' +
+      "      .filter(entry => entry.key !== 'billing') // Janitor build (F10-52): Nous billing is not a ⌘K destination\n" +
+      '      .map(entry => {\n',
+    count: 1
+  },
+
+  // ---- F10-52: «Repetir la configuración inicial» only where it can run -----
+  // P9-no-onboarding-chat makes startOnboarding() refuse in the classic shell, so
+  // the Settings row (Avanzado) could only fail there. The redesign reruns the
+  // setup guide dialog, which works: the row stays in that shell.
+  {
+    id: 'P9-no-rerun-onboarding-classic',
+    purpose: 'Classic shell: Settings does not offer «Repetir la configuración inicial» (the guided chat is off, the button always failed)',
+    file: 'src/app/settings/onboarding-settings.tsx',
+    find: '  return (\n    <ListRow\n',
+    replace:
+      '  // Janitor build (F10-52): without the guided chat (P9-no-onboarding-chat) only the setup guide reruns.\n' +
+      '  if (!setupGuide) {\n' +
+      '    return null\n' +
+      '  }\n' +
+      '\n' +
+      '  return (\n    <ListRow\n',
     count: 1
   }
 ]

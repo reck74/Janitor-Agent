@@ -379,3 +379,15 @@ apps/desktop/release/
 /pm/.lock.json.lock
 
 apps/desktop/.dist-build*
+
+# Janitor desktop build (apps/desktop-janitor/scripts/build.mjs): leftovers of a
+# build in progress or killed. The upstream files it overwrites cannot be
+# ignored; `build.mjs --check` fails while a journal is pending.
+/apps/desktop/.janitor-build-journal/
+/apps/desktop/.janitor-build.lock
+/apps/desktop/.janitor-build.lock.*.tmp
+/apps/desktop/electron-builder.upstream.cjs
+/apps/desktop/electron/janitor-app-update.mjs
+/apps/desktop/assets/janitor-icon.png
+/apps/desktop/assets/janitor-icon.icns
+/apps/desktop/public/janitor-logo-banner.png

@@ -152,7 +152,7 @@ function resolveInside(appDir, relative) {
   return full
 }
 
-function processAlive(pid) {
+export function processAlive(pid) {
   try {
     process.kill(pid, 0)
 

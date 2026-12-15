@@ -13,8 +13,16 @@
 // for a wrapper that deep-merges electron-builder.janitor.json into it, inside
 // one journaled transaction (scripts/patch-engine.mjs); then it runs upstream's
 // own build (`pnpm run build`) and packaging (scripts/run-electron-builder.mjs),
-// and restores every file it touched — in `finally`, or on the next run /
-// `--restore` if the process was killed.
+// and restores every file it touched — in `finally`, on SIGINT/SIGTERM/SIGHUP
+// (exit 130; the build steps are asynchronous children, so the handler runs at
+// once and forwards the signal to them), or on the next run / `--restore` if the
+// process was killed outright (SIGKILL, power loss).
+//
+// One build at a time per apps/desktop (F10-52): an exclusive lock file
+// (.janitor-build.lock, created atomically before any patch is computed) is held
+// from the first write to the last restore; a lock whose pid is dead is an
+// orphan and is cleared. `--check` refuses while a journal is pending, so a
+// half-patched tree is never mistaken for upstream.
 //
 // Since Hermes v1.0 the whole builder config is the .cjs module (no `build`
 // field in package.json any more) and run-electron-builder.mjs always packages
@@ -44,7 +52,7 @@
 
 import fs from 'node:fs'
 import path from 'node:path'
-import { spawnSync } from 'node:child_process'
+import { spawn } from 'node:child_process'
 import { createRequire } from 'node:module'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
@@ -52,7 +60,16 @@ import { janitorAppVersion } from '../brand/app-version.mjs'
 import { COMPAT_FILE, readDesktopContract } from '../brand/compat.mjs'
 
 import { allPatches } from './brand-patches.mjs'
-import { beginTransaction, checkPatches, computePatchedFiles, recoverInterrupted, restoreJournal } from './patch-engine.mjs'
+import {
+  beginTransaction,
+  checkPatches,
+  computePatchedFiles,
+  defaultJournalDir,
+  processAlive,
+  readJournal,
+  recoverInterrupted,
+  restoreJournal
+} from './patch-engine.mjs'
 import { checkTranspiles } from './transpile-check.mjs'
 
 export const OVERLAY_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
@@ -159,34 +176,238 @@ export function builderConfigWrapper(overrides) {
   ].join('\n')
 }
 
+// ---- one build at a time ----------------------------------------------------------
+
+export const LOCK_FILENAME = '.janitor-build.lock'
+
+export function buildLockPath(appDir = APP_DIR) {
+  return path.join(appDir, LOCK_FILENAME)
+}
+
+/** The pid recorded in a build lock, or null when it is missing or unreadable. */
+export function readBuildLock(lock) {
+  try {
+    const pid = JSON.parse(fs.readFileSync(lock, 'utf8')).pid
+
+    return Number.isInteger(pid) && pid > 0 ? pid : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Take the exclusive build lock of appDir. The lock is created atomically with
+ * its content (hard link of a written temp file), so it is never seen half
+ * written. A lock held by a live process refuses; one whose process is gone is
+ * an orphan of a killed build and is cleared. Returns release(), idempotent.
+ */
+export function acquireBuildLock(appDir = APP_DIR, { log = () => {} } = {}) {
+  const lock = buildLockPath(appDir)
+  const temp = `${lock}.${process.pid}.tmp`
+
+  fs.writeFileSync(temp, JSON.stringify({ pid: process.pid, createdAt: new Date().toISOString() }))
+
+  try {
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      try {
+        fs.linkSync(temp, lock)
+
+        let released = false
+
+        return () => {
+          if (released) return
+          released = true
+
+          if (readBuildLock(lock) === process.pid) fs.rmSync(lock, { force: true })
+        }
+      } catch (error) {
+        if (error.code !== 'EEXIST') throw error
+      }
+
+      const holder = readBuildLock(lock)
+
+      if (holder === process.pid) throw new Error(`this process already holds ${lock}`)
+      if (holder !== null && processAlive(holder)) {
+        throw new Error(`another Janitor desktop build (pid ${holder}) holds ${lock}: wait for it to finish`)
+      }
+
+      // Re-read right before removing: never delete a lock a live build just took.
+      if (readBuildLock(lock) === holder) {
+        log(`clearing an orphaned build lock (pid ${holder ?? 'unknown'} is gone)`)
+        fs.rmSync(lock, { force: true })
+      }
+    }
+
+    throw new Error(`could not take ${lock}`)
+  } finally {
+    fs.rmSync(temp, { force: true })
+  }
+}
+
 /**
  * Copy the overlay assets and apply `patches` to appDir in one journaled
- * transaction. Every anchor is verified before anything is written. With
- * `builderOverrides`, electron-builder.config.cjs becomes the Janitor wrapper.
- * Returns restore(), which puts every touched file back.
+ * transaction, under the build lock (taken before anything is computed). Every
+ * anchor is verified before anything is written. With `builderOverrides`,
+ * electron-builder.config.cjs becomes the Janitor wrapper. Returns restore(),
+ * which puts every touched file back and releases the lock.
  */
 export function applyOverlay(appDir = APP_DIR, overlayDir = OVERLAY_DIR, { patches = [], builderOverrides, journalDir, log } = {}) {
-  recoverInterrupted(appDir, { journalDir, log })
-  const writes = computePatchedFiles(appDir, patches)
+  const release = acquireBuildLock(appDir, { log })
 
-  for (const [source, target] of OVERLAY_FILES) {
-    writes.set(target, fs.readFileSync(path.join(overlayDir, source)))
+  try {
+    recoverInterrupted(appDir, { journalDir, log })
+    const writes = computePatchedFiles(appDir, patches)
+
+    for (const [source, target] of OVERLAY_FILES) {
+      writes.set(target, fs.readFileSync(path.join(overlayDir, source)))
+    }
+
+    if (builderOverrides) {
+      const config = path.join(appDir, BUILDER_CONFIG)
+
+      if (!fs.existsSync(config)) throw new Error(`${config} not found: upstream moved its electron-builder config`)
+
+      writes.set(UPSTREAM_BUILDER_CONFIG, fs.readFileSync(config))
+      writes.set(BUILDER_CONFIG, Buffer.from(builderConfigWrapper(builderOverrides), 'utf8'))
+    }
+
+    const restore = beginTransaction(appDir, writes, { journalDir, log })
+
+    return () => {
+      try {
+        return restore()
+      } finally {
+        release()
+      }
+    }
+  } catch (error) {
+    release()
+    throw error
+  }
+}
+
+/**
+ * Why apps/desktop is not upstream's right now, or null: a journal (a build in
+ * progress, or one that was killed) or a lock held by a live build.
+ */
+export function pendingBuild(appDir = APP_DIR, journalDir = defaultJournalDir(appDir)) {
+  if (fs.existsSync(journalDir)) {
+    const manifest = readJournal(journalDir)
+    const owner = manifest && processAlive(manifest.pid) && manifest.pid !== process.pid ? `build pid ${manifest.pid} is running` : 'its build is gone'
+
+    return (
+      `apps/desktop has a pending build journal (${journalDir}; ${owner}): the tree is patched, not upstream's. ` +
+      'Wait for that build to finish, or run `node apps/desktop-janitor/scripts/build.mjs --restore`.'
+    )
   }
 
-  if (builderOverrides) {
-    const config = path.join(appDir, BUILDER_CONFIG)
+  const holder = readBuildLock(buildLockPath(appDir))
 
-    if (!fs.existsSync(config)) throw new Error(`${config} not found: upstream moved its electron-builder config`)
-
-    writes.set(UPSTREAM_BUILDER_CONFIG, fs.readFileSync(config))
-    writes.set(BUILDER_CONFIG, Buffer.from(builderConfigWrapper(builderOverrides), 'utf8'))
+  if (holder !== null && holder !== process.pid && processAlive(holder)) {
+    return `a Janitor desktop build (pid ${holder}) holds ${buildLockPath(appDir)}: wait for it to finish.`
   }
 
-  return beginTransaction(appDir, writes, { journalDir, log })
+  return null
+}
+
+/**
+ * `--restore`: undo an interrupted build under the lock, so the files of a build
+ * that is still running are never put back underneath it (an orphaned lock is
+ * cleared). Returns the restored targets, or null when there was no journal.
+ */
+export function restoreInterrupted(appDir = APP_DIR, { force = false, log = () => {} } = {}) {
+  const release = acquireBuildLock(appDir, { log })
+
+  try {
+    return restoreJournal(appDir, { force })
+  } finally {
+    release()
+  }
+}
+
+// ---- interruption ---------------------------------------------------------------
+
+export const INTERRUPT_SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP']
+export const INTERRUPTED_EXIT_CODE = 130
+
+// Children of the build steps still running, so a signal reaches them too.
+const activeChildren = new Set()
+
+/** Run one build step as an asynchronous child (the signal handlers keep running meanwhile). */
+export function runAsync(command, args, { cwd = APP_DIR, env, stdio = 'inherit' } = {}) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, args, { cwd, env, stdio })
+
+    activeChildren.add(child)
+    child.once('error', error => {
+      activeChildren.delete(child)
+      reject(error)
+    })
+    child.once('exit', (code, signal) => {
+      activeChildren.delete(child)
+
+      if (code === 0) resolve()
+      else reject(new Error(`${command} ${args.join(' ')} exited with ${code ?? signal}`))
+    })
+  })
+}
+
+/**
+ * Apply the overlay, run `steps`, restore. On SIGINT/SIGTERM/SIGHUP the signal
+ * is forwarded to the running step, apps/desktop is restored and the process
+ * exits with 130 (1 if the restore itself refused: the journal then stays for
+ * `--restore`).
+ */
+export async function withOverlay(steps, { appDir = APP_DIR, overlayDir = OVERLAY_DIR, patches = [], builderOverrides, journalDir, log = () => {}, exit = code => process.exit(code) } = {}) {
+  const restore = applyOverlay(appDir, overlayDir, { patches, builderOverrides, journalDir, log })
+  let interrupted = false
+
+  const onSignal = signal => {
+    if (interrupted) return
+    interrupted = true
+    log(`${signal}: stopping the build and restoring ${appDir}`)
+
+    for (const child of activeChildren) {
+      try {
+        child.kill(signal)
+      } catch {
+        // already gone
+      }
+    }
+
+    let code = INTERRUPTED_EXIT_CODE
+
+    try {
+      restore()
+      log(`restored ${appDir}`)
+    } catch (error) {
+      console.error(`[janitor-desktop] ${error.message}`)
+      code = 1
+    }
+
+    exit(code)
+  }
+
+  for (const signal of INTERRUPT_SIGNALS) process.on(signal, onSignal)
+
+  try {
+    return await steps()
+  } finally {
+    for (const signal of INTERRUPT_SIGNALS) process.off(signal, onSignal)
+    restore()
+  }
 }
 
 /** --check: anchors, transforms (catalog guard) and transpilation; never writes. */
 export function runCheck(appDir = APP_DIR, patches = allPatches(appDir), out = console.log) {
+  const pending = pendingBuild(appDir)
+
+  if (pending) {
+    out(`FAIL ${pending}`)
+
+    return false
+  }
+
   const { ok, results } = checkPatches(appDir, patches)
 
   for (const result of results) {
@@ -313,16 +534,7 @@ export function buildEnv(env = process.env, version = janitorAppVersion()) {
   return { ...env, HERMES_PAYLOAD_VERSION: version }
 }
 
-function run(command, args, { cwd = APP_DIR, env } = {}) {
-  const result = spawnSync(command, args, { cwd, env, stdio: 'inherit' })
-
-  if (result.error) throw result.error
-  if (result.status !== 0) {
-    throw new Error(`${command} ${args.join(' ')} exited with ${result.status ?? result.signal}`)
-  }
-}
-
-const node = (script, args, options) => run(process.execPath, [script, ...args], options)
+const node = (script, args, options) => runAsync(process.execPath, [script, ...args], options)
 
 /**
  * Windows NSIS (D4b). Upstream's prepared packaging refuses the format, so this
@@ -341,8 +553,8 @@ async function packageNsis(builderArgs, env) {
   // `--publish never` once: electron-builder reads a repeated flag as a list.
   const args = builderArgs.filter((arg, i) => !['--publish', '-p'].includes(arg) && !['--publish', '-p'].includes(builderArgs[i - 1]))
 
-  node(path.join(desktop, 'stage-native-deps.mjs'), ['--source', REPO_ROOT, '--out', native, '--platform', 'win32', '--arch', 'x64'], { env })
-  run(
+  await node(path.join(desktop, 'stage-native-deps.mjs'), ['--source', REPO_ROOT, '--out', native, '--platform', 'win32', '--arch', 'x64'], { env })
+  await runAsync(
     process.execPath,
     ['--import', pathToFileURL(path.join(desktop, 'patch-electron-builder-copy.mjs')).href, cli, ...args, '--config', BUILDER_CONFIG, '--publish', 'never'],
     { env: { ...env, NODE_OPTIONS: builderNodeOptions(env.NODE_OPTIONS ?? ''), HERMES_PREPARED_NATIVE_DEPS: native } }
@@ -357,7 +569,7 @@ async function packageNsis(builderArgs, env) {
  * around them. Needs the workspace install (`pnpm install --frozen-lockfile`
  * at the repo root, or a previous `--install`).
  */
-export function runTypecheck({ appDir = APP_DIR, overlayDir = OVERLAY_DIR, log = () => {}, spawn = spawnSync } = {}) {
+export function runTypecheck({ appDir = APP_DIR, overlayDir = OVERLAY_DIR, log = () => {}, runStep = runAsync } = {}) {
   const script = path.join(appDir, 'scripts', 'typecheck.mjs')
 
   if (!fs.existsSync(script)) throw new Error(`${script} not found: upstream moved its typecheck; update runTypecheck`)
@@ -365,18 +577,24 @@ export function runTypecheck({ appDir = APP_DIR, overlayDir = OVERLAY_DIR, log =
     throw new Error('--typecheck needs the workspace install: run `pnpm install --frozen-lockfile` at the repo root first')
   }
 
-  const restore = applyOverlay(appDir, overlayDir, { patches: allPatches(appDir), builderOverrides: janitorBuilderOverrides(), log })
-  let status = 1
+  return withOverlay(() => runStep(process.execPath, [script], { cwd: appDir }), {
+    appDir,
+    overlayDir,
+    patches: allPatches(appDir),
+    builderOverrides: janitorBuilderOverrides(),
+    log
+  }).then(
+    () => {
+      log('typecheck of the patched tree: 0 errors')
 
-  try {
-    status = spawn(process.execPath, [script], { cwd: appDir, stdio: 'inherit' }).status ?? 1
-  } finally {
-    restore()
-  }
+      return 0
+    },
+    error => {
+      log(`typecheck of the patched tree failed (${error.message})`)
 
-  log(status === 0 ? 'typecheck of the patched tree: 0 errors' : `typecheck of the patched tree failed (exit ${status})`)
-
-  return status === 0 ? 0 : 1
+      return 1
+    }
+  )
 }
 
 async function main(argv) {
@@ -397,7 +615,7 @@ async function main(argv) {
   }
 
   if (argv.includes('--restore')) {
-    const restored = restoreJournal(APP_DIR, { force: argv.includes('--force') })
+    const restored = restoreInterrupted(APP_DIR, { force: argv.includes('--force'), log })
     log(restored ? `restored ${restored.length} file(s)` : 'no interrupted build to restore')
 
     return 0
@@ -410,23 +628,22 @@ async function main(argv) {
   log(`app version: ${env.HERMES_PAYLOAD_VERSION} (pyproject.toml)`)
   log(`packaging: ${plan.builderArgs.join(' ')} (${plan.route})`)
 
-  if (plan.install) run('pnpm', ['install', '--frozen-lockfile'], { cwd: REPO_ROOT, env })
+  if (plan.install) await runAsync('pnpm', ['install', '--frozen-lockfile'], { cwd: REPO_ROOT, env })
 
   // Since Electron 42 `pnpm install` leaves node_modules/electron/dist empty and
   // upstream's packaging refuses a lazy download; this explicit step unpacks the
   // lock-pinned binary (a no-op when it is already there), as `just electron-runtime` does.
-  node(path.join(REPO_ROOT, 'scripts', 'build', 'electron-runtime.mjs'), ['--source', REPO_ROOT], { cwd: REPO_ROOT, env })
+  await node(path.join(REPO_ROOT, 'scripts', 'build', 'electron-runtime.mjs'), ['--source', REPO_ROOT], { cwd: REPO_ROOT, env })
 
-  const restore = applyOverlay(APP_DIR, OVERLAY_DIR, { patches: allPatches(), builderOverrides: janitorBuilderOverrides(), log })
+  await withOverlay(
+    async () => {
+      if (!plan.skipBuild) await runAsync('pnpm', ['run', 'build'], { env })
 
-  try {
-    if (!plan.skipBuild) run('pnpm', ['run', 'build'], { env })
-
-    if (plan.route === 'nsis') await packageNsis(plan.builderArgs, env)
-    else node(path.join(APP_DIR, 'scripts', 'run-electron-builder.mjs'), plan.builderArgs, { env })
-  } finally {
-    restore()
-  }
+      if (plan.route === 'nsis') await packageNsis(plan.builderArgs, env)
+      else await node(path.join(APP_DIR, 'scripts', 'run-electron-builder.mjs'), plan.builderArgs, { env })
+    },
+    { patches: allPatches(), builderOverrides: janitorBuilderOverrides(), log }
+  )
 
   return 0
 }

@@ -341,7 +341,11 @@ test('F6-04a: the app home is ~/.janitor on Windows too, whatever upstream Herme
   assert.equal(platformDefaultHermesHome('/users/ana', { HERMES_DATA_DIR_SUFFIX: '-canal' }, 'linux'), '/users/ana/.janitor-canal')
   // Overrides checked before the platform default are untouched.
   assert.equal(resolveWin({ HERMES_DESKTOP_USER_DATA_DIR: 'D:\\fresh' }), 'D:\\fresh\\hermes-home')
-  assert.equal(resolveWin({ HERMES_HOME: 'D:\\x' }), 'D:\\x')
+  // F10-52 (P1-inherited-home): an inherited HERMES_HOME is a Hermes install's and is ignored,
+  // unless an explicit sandbox (HERMES_DESKTOP_USER_DATA_DIR) sets it or it names ~/.janitor.
+  assert.equal(resolveWin({ HERMES_HOME: 'D:\\x' }), `${winHome}\\.janitor`)
+  assert.equal(resolveWin({ HERMES_HOME: 'D:\\x', HERMES_DESKTOP_USER_DATA_DIR: 'D:\\fresh' }), 'D:\\x')
+  assert.equal(resolveWin({ HERMES_HOME: `${winHome}\\.JANITOR` }), `${winHome}\\.JANITOR`)
   assert.equal(resolveDesktopHermesHome({ home: '/users/ana', env: { HERMES_HOME: '/users/ana/.janitor/profiles/b' }, platform: 'linux' }), '/users/ana/.janitor')
 })
 

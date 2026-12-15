@@ -11,7 +11,7 @@ import { test } from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import { allPatches } from './brand-patches.mjs'
-import { APP_DIR, OVERLAY_FILES, applyOverlay } from './build.mjs'
+import { APP_DIR, OVERLAY_FILES, applyOverlay, restoreInterrupted } from './build.mjs'
 import {
   applyPatch,
   beginTransaction,
@@ -181,8 +181,8 @@ test('a build killed with SIGKILL is restored by --restore and by the next build
   else assert.equal(first.signal, 'SIGKILL', first.stderr)
   assert.notDeepEqual(snapshot(appDir), before, 'the killed build left the tree patched')
 
-  // `build.mjs --restore`
-  const restored = restoreJournal(appDir)
+  // `build.mjs --restore` (clears the dead build's lock too)
+  const restored = restoreInterrupted(appDir)
   assert.ok(restored.length > 0)
   assert.deepEqual(snapshot(appDir), before)
 

@@ -99,6 +99,37 @@ export const HIDDEN_SURFACE_PATCHES = [
     count: 1
   },
 
+  // F10-52: the same Skills Hub and plugin catalog reached by deep link. A
+  // janitor://skill/install?identifier=… link installed from upstream's Skills
+  // Hub (installHubSkill) and janitor://plugin/install?catalog=… resolved a name
+  // in upstream's curated catalog (backend plugins.catalog.lookup): both are
+  // ignored now. A `catalog` param still claims the link outright, so a `repo`
+  // riding along is never installed instead. plugin/install?repo=… (a Git URL
+  // the user confirms) stays, as the Capabilities management actions do.
+  {
+    id: 'P18-no-catalog-deep-link',
+    purpose: 'Deep link plugin/install?catalog=…: ignored (upstream curated catalog, directive #19)',
+    file: 'src/lib/deeplink-routes.ts',
+    find: "    return { type: 'plugin-catalog-install', name: payload.params.catalog.trim() }\n",
+    replace: "    return { type: 'ignore' } // Janitor build (F10-52): no upstream plugin catalog (directive #19)\n",
+    count: 1
+  },
+  {
+    id: 'P18-no-skill-hub-deep-link',
+    purpose: 'Deep link skill/install?identifier=…: ignored (upstream Skills Hub, directive #19)',
+    file: 'src/lib/deeplink-routes.ts',
+    find:
+      "    return payload.name === 'install' && identifier && identifier === identifier.trim()\n" +
+      "      ? { type: 'skill-install', identifier }\n" +
+      "      : { type: 'ignore' }\n",
+    replace:
+      '    // Janitor build (F10-52): skills come from the Janitor catalog only (directive #19).\n' +
+      "    return (false as boolean) && payload.name === 'install' && identifier && identifier === identifier.trim()\n" +
+      "      ? { type: 'skill-install', identifier }\n" +
+      "      : { type: 'ignore' }\n",
+    count: 1
+  },
+
   // ---- Upstream project grouping ---------------------------------------------
   {
     id: 'P18-no-project-grouping-option',

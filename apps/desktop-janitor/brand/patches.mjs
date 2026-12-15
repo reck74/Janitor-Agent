@@ -23,6 +23,34 @@ export const STRUCTURAL_PATCHES = [
     count: 1
   },
   {
+    // F10-52: upstream gives an inherited HERMES_HOME priority over the default,
+    // so a user who exports it for their Hermes made the Janitor app resolve,
+    // install into (bootstrap --hermes-home) and start in ~/.hermes. Like the
+    // installer (scripts/install.sh) and the launcher (janitor/home.py), the app
+    // now ignores an inherited HERMES_HOME unless it names the Janitor home (or
+    // one of its profiles, which the resolver folds into the root). Explicit
+    // isolation keeps working: HERMES_HOME together with
+    // HERMES_DESKTOP_USER_DATA_DIR (upstream's e2e harness, smoke-packaged.mjs),
+    // HERMES_DESKTOP_USER_DATA_DIR alone (<dir>/hermes-home) and
+    // HERMES_DATA_DIR_SUFFIX (~/.janitor<suffix>).
+    id: 'P1-inherited-home',
+    purpose: 'An inherited HERMES_HOME (a Hermes install\'s) never moves the app off ~/.janitor; explicit test isolation still sets it',
+    file: 'electron/data-paths.mjs',
+    find: '  if (env.HERMES_HOME) {\n    return normalizeHermesHomeRoot(env.HERMES_HOME, paths)\n  }\n',
+    replace:
+      '  if (env.HERMES_HOME) {\n' +
+      '    // Janitor build (P1-inherited-home): HERMES_HOME counts only inside an explicit sandbox\n' +
+      '    // (HERMES_DESKTOP_USER_DATA_DIR) or when it already names the Janitor home.\n' +
+      '    const inheritedHome = normalizeHermesHomeRoot(env.HERMES_HOME, paths)\n' +
+      '    const janitorHome = normalizeHermesHomeRoot(platformDefaultHermesHome(home, env, platform), paths)\n' +
+      "    const fold = value => (platform === 'win32' ? value.toLowerCase() : value)\n" +
+      '    if (env.HERMES_DESKTOP_USER_DATA_DIR || fold(inheritedHome) === fold(janitorHome)) {\n' +
+      '      return inheritedHome\n' +
+      '    }\n' +
+      '  }\n',
+    count: 1
+  },
+  {
     id: 'P2-installer-source',
     purpose: 'First-run installer download: NousResearch/hermes-agent → reck74/Janitor-Agent',
     file: 'electron/bootstrap-runner.ts',
