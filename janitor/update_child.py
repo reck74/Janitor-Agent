@@ -343,8 +343,6 @@ def step_finish(root: Path, request: dict) -> dict:
 
         local = root / ".hermes" / "bin"
         ensure_install_launchers(root, local)  # out_dir == the checkout's own: nothing reaches the PATH
-        if sys.platform == "win32":
-            return []  # install.ps1 owns the Windows command
         published = ensure_command_link(Path.home() / ".local" / "bin", root)
         if published.startswith("kept: "):
             return [f"no se publicó el comando janitor ({published.removeprefix('kept: ')})"]

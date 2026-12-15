@@ -286,6 +286,11 @@ class TestUpdateChildUpstreamCalls:
         ("hermes_cli.venv_sync", "clear_completion", (Path("r"),), {}),
         ("hermes_cli._launchers", "resolve_store_python", (Path("r"),), {}),
         ("hermes_cli._launchers", "ensure_install_launchers", (Path("r"), Path("o")), {}),
+        # janitor.seed._upstream_exe_tools: the private helpers janitor.exe is published with.
+        ("hermes_cli._launchers", "_load_script_maker", (), {}),
+        ("hermes_cli._launchers", "_store_script_maker", (Path("p"),), {}),
+        ("hermes_cli._launchers", "_install_staged_exe", (Path("c"), Path("t")), {}),
+        ("hermes_cli._launchers", "_collect_retired", (Path("t"),), {}),
         ("hermes_cli.source_build", "build_update_products", (Path("r"),), {"desktop": False}),
         ("hermes_cli.source_stamp", "write_source_stamp", (Path("r"),), {}),
         ("hermes_cli.config", "check_config_version", (), {"raise_on_parse_error": True}),
@@ -318,6 +323,23 @@ class TestUpdateChildUpstreamCalls:
 
         target = getattr(importlib.import_module(module), name)
         inspect.signature(target).bind(*args, **kwargs)
+
+    def test_janitor_exe_tools_keep_their_shapes(self, tmp_path):
+        """``janitor.seed`` reads ``_install_staged_exe``'s result as ``(path or None, ...)``
+        and subclasses the maker with distlib's ``_get_script_text`` hook."""
+        from janitor.seed import _upstream_exe_tools
+
+        maker, install_staged, collect_retired = _upstream_exe_tools(tmp_path / "python.exe")
+        assert maker is None or callable(getattr(maker, "_get_script_text", None))
+        bin_dir = tmp_path / "bin"
+        bin_dir.mkdir()
+        candidate, target = bin_dir / "new.exe", bin_dir / "janitor.exe"
+        candidate.write_bytes(b"new")
+        target.write_bytes(b"old")
+        (bin_dir / "janitor.exe.1.deleteme").write_bytes(b"older")
+        assert install_staged(candidate, target)[0] == target and target.read_bytes() == b"new"
+        collect_retired(target)
+        assert sorted(p.name for p in bin_dir.iterdir()) == ["janitor.exe"]
 
     def test_product_build_error_still_lists_failures(self):
         from hermes_cli.source_build import ProductBuildError

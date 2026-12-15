@@ -391,19 +391,138 @@ def test_command_waits_for_the_managed_python(tmp_path, checkout):
     assert not link_dir.exists() and not (checkout / ".hermes").exists()
 
 
-def test_command_on_windows_touches_nothing(tmp_path, checkout):
-    """Windows gets its command from install.ps1: nothing written, not even the directory."""
+# ── janitor.exe (Windows) ──────────────────────────────────────────────────
+# distlib only builds exe launchers on Windows. Elsewhere the publication runs with a stand-in
+# maker that writes the same layout (loader bytes + shebang + a ZIP holding __main__.py), and
+# the published file runs the way t64.exe runs it: ``python -I janitor.exe <args>``.
+
+_PROBE_CLI = (
+    "import json, os, sys\n"
+    "print(json.dumps({'argv': sys.argv[1:], 'pythonpath': os.environ.get('PYTHONPATH'),"
+    " 'exe_on_path': [p for p in sys.path if p.lower().endswith('.exe')],"
+    " 'bootstrap': 'hermes_bootstrap' in sys.modules}))\n"
+)
+
+
+class _StandInMaker:
+    """distlib's ``ScriptMaker`` surface ``_ensure_windows_command`` uses, minus the real loader."""
+
+    stamp = 0
+
+    def __init__(self, source_dir, target_dir, add_launchers=True):
+        self.target_dir = Path(target_dir)
+
+    def _get_script_text(self, entry):
+        raise NotImplementedError
+
+    def make(self, specification, options=None):
+        import io
+        import zipfile
+
+        _StandInMaker.stamp += 1  # distlib's ZIP records the current time: never byte-equal
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w") as archive:
+            info = zipfile.ZipInfo("__main__.py", date_time=(2020, 1, 1, 0, 0, _StandInMaker.stamp % 60))
+            archive.writestr(info, self._get_script_text(None))
+        shebang = f'#!{self.executable} {" ".join(options["interpreter_args"])}\r\n'.encode()
+        name = specification.split("=")[0].strip()
+        out = self.target_dir / f"{name}.exe"
+        out.write_bytes(b"MZ stand-in loader\0" + shebang + buffer.getvalue())
+        return [str(out)]
+
+
+@pytest.fixture
+def stand_in_maker(monkeypatch):
+    from hermes_cli import _launchers
+
+    tools = (_StandInMaker, _launchers._install_staged_exe, _launchers._collect_retired)
+    monkeypatch.setattr(seed, "_upstream_exe_tools", lambda python: tools)
+
+
+def _run_exe(exe: Path, tmp_path: Path, *args: str) -> dict:
+    env = {"PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "PYTHONPATH": "/elsewhere"}
+    result = subprocess.run([sys.executable, "-I", str(exe), *args], capture_output=True, text=True,
+                            env=env, cwd=tmp_path, timeout=60, check=False)
+    assert result.returncode == 0, result.stderr
+    return json.loads(result.stdout.strip().splitlines()[-1])
+
+
+def test_windows_command_is_one_exe_running_janitor_cli_first(tmp_path, checkout, stand_in_maker):
+    (checkout / "janitor" / "cli.py").write_text(_PROBE_CLI, encoding="utf-8")
     link_dir = tmp_path / "bin"
-    result = seed.ensure_command_link(link_dir, checkout, python=Path(sys.executable), platform="win32")
-    assert result.startswith("kept")
+    python = Path(sys.executable)
+
+    assert seed.ensure_command_link(link_dir, checkout, python=python, platform="win32") == "created"
+    assert seed.ensure_command_link(link_dir, checkout, python=python, platform="win32") == "unchanged"
+
+    assert sorted(p.name for p in link_dir.iterdir()) == ["janitor.exe"]
+    assert not (checkout / ".hermes").exists()
+    assert f'#!{python} -I'.encode() in (link_dir / "janitor.exe").read_bytes()
+    seen = _run_exe(link_dir / "janitor.exe", tmp_path, "sessions", "--json")
+    assert seen == {"argv": ["sessions", "--json"], "pythonpath": None, "exe_on_path": [], "bootstrap": False}
+
+
+def test_windows_command_follows_a_python_repin_and_sweeps_what_it_retired(tmp_path, checkout, stand_in_maker):
+    link_dir = tmp_path / "bin"
+    seed.ensure_command_link(link_dir, checkout, python=Path(sys.executable), platform="win32")
+    retired = link_dir / "janitor.exe.4242.deleteme"  # a running exe an earlier update renamed aside
+    retired.write_bytes(b"old")
+    repinned = tmp_path / "Ana Pérez" / "python-3.15" / "python.exe"  # a profile folder with a space
+
+    assert seed.ensure_command_link(link_dir, checkout, python=repinned, platform="win32") == "updated"
+    assert f'#!"{repinned}" -I'.encode() in (link_dir / "janitor.exe").read_bytes()
+    assert not retired.exists()
+
+
+def test_windows_command_leaves_a_foreign_janitor_exe_alone(tmp_path, checkout, stand_in_maker):
+    import io
+    import zipfile
+
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr("__main__.py", "print('mine')\n")
+    for name, body in (("plain", b"MZ not ours"), ("zipapp", b"MZ" + buffer.getvalue())):
+        link_dir = tmp_path / name
+        link_dir.mkdir()
+        (link_dir / "janitor.exe").write_bytes(body)
+        result = seed.ensure_command_link(link_dir, checkout, python=Path(sys.executable), platform="win32")
+        assert result.startswith("kept"), name
+        assert (link_dir / "janitor.exe").read_bytes() == body
+
+
+def test_windows_command_without_distlib_writes_nothing(tmp_path, checkout, monkeypatch):
+    monkeypatch.setattr(seed, "_upstream_exe_tools", lambda python: (None, None, None))
+    link_dir = tmp_path / "bin"
+    assert seed.ensure_command_link(link_dir, checkout, python=Path(sys.executable), platform="win32").startswith("kept")
     assert not link_dir.exists() and not (checkout / ".hermes").exists()
 
 
 @pytest.mark.platforms("windows")
-def test_command_on_a_real_windows_host_touches_nothing(tmp_path, checkout):
+def test_windows_command_is_a_real_exe_replaced_while_it_runs(tmp_path, checkout):
+    """Real distlib: the published ``janitor.exe`` runs ``janitor.cli`` and, while it runs (what
+    ``janitor update`` does from it), a repin republishes it by renaming the running one aside."""
     link_dir = tmp_path / "bin"
-    assert seed.ensure_command_link(link_dir, checkout, python=Path(sys.executable)).startswith("kept")
-    assert not link_dir.exists()
+    exe = link_dir / "janitor.exe"
+    repinned = tmp_path / "store" / "python.exe"
+    (checkout / "janitor" / "cli.py").write_text(
+        "import json, subprocess, sys\n"
+        "code = ('import sys; from pathlib import Path; sys.path.insert(0, sys.argv[1]); '\n"
+        "        'from janitor import seed; '\n"
+        "        'print(seed.ensure_command_link(Path(sys.argv[2]), Path(sys.argv[3]), python=Path(sys.argv[4])))')\n"
+        f"done = subprocess.run([sys.executable, '-I', '-c', code, {str(REPO_ROOT)!r}, {str(link_dir)!r},"
+        f" {str(checkout)!r}, {str(repinned)!r}], capture_output=True, text=True)\n"
+        "print(json.dumps({'argv': sys.argv[1:], 'republished': done.stdout.strip(), 'err': done.stderr[-400:]}))\n",
+        encoding="utf-8",
+    )
+    assert seed.ensure_command_link(link_dir, checkout, python=Path(sys.executable)) == "created"
+    assert seed.ensure_command_link(link_dir, checkout, python=Path(sys.executable)) == "unchanged"
+
+    env = {k: v for k, v in os.environ.items() if k not in ("PYTHONPATH", "PYTHONHOME")}
+    result = subprocess.run([str(exe), "chat"], capture_output=True, text=True, env=env, timeout=120, check=False)
+    assert result.returncode == 0, result.stderr
+    seen = json.loads(result.stdout.strip().splitlines()[-1])
+    assert seen["argv"] == ["chat"] and seen["republished"] == "updated", seen
+    assert str(repinned).encode() in exe.read_bytes()
 
 
 # ── the launcher, end to end ───────────────────────────────────────────────

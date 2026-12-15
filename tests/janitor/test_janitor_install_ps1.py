@@ -5,7 +5,7 @@ stage by stage (``-Manifest``, then ``-Stage <name> -NonInteractive -Json``,
 ``apps/desktop/electron/bootstrap-runner.ts``). Since v1.0 it is a thin layer over
 upstream's PM installer: the fork, ``%USERPROFILE%\\.janitor``, the ``stable`` branch
 (a ``-Commit`` pin lands on it, never detached), no Chromium and no cua-driver, the
-Janitor seed in the config stage, ``update_child.py finish`` plus ``janitor.cmd`` in
+Janitor seed in the config stage, ``update_child.py finish`` plus ``janitor.exe`` in
 ``%USERPROFILE%\\.local\\bin`` in the products stage, and the home's ``bin`` (where
 upstream keeps ``hermes.exe``) off the PATH.
 

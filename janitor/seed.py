@@ -227,6 +227,111 @@ def _command_launcher(root: Path, python: Path) -> str:
     )
 
 
+def _windows_command_script(root: Path) -> str:
+    """``__main__.py`` of ``janitor.exe``: :func:`_command_launcher`'s Python on Windows.
+
+    ``janitor.cli`` runs as ``__main__`` before anything imports ``hermes_bootstrap``, and it
+    sets ``HERMES_HOME`` itself (``janitor.home.resolve_hermes_home``). distlib's ``t64.exe``
+    runs ``python -I janitor.exe``, which puts the exe on ``sys.path`` as a zip: it goes off
+    again first, so nothing keeps it open and ``janitor update`` can rename it aside
+    (upstream's ``hermes_bootstrap._drop_zipapp_launcher_from_sys_path``).
+    """
+    return (
+        f"{COMMAND_MARKER}\n"
+        "import os, runpy, sys\n"
+        "for name in ('PYTHONHOME', 'PYTHONPATH', 'VIRTUAL_ENV'):\n"
+        "    os.environ.pop(name, None)\n"
+        "for entry in [p for p in sys.path if p.lower().endswith('.exe')]:\n"
+        "    sys.path.remove(entry)\n"
+        "    sys.path_importer_cache.pop(entry, None)\n"
+        f"sys.path.insert(0, {str(root)!r})\n"
+        "runpy.run_module('janitor.cli', run_name='__main__', alter_sys=True)\n"
+    )
+
+
+def _upstream_exe_tools(python: Path):
+    """The private ``hermes_cli._launchers`` helpers ``janitor.exe`` is published with.
+
+    The one place this module reaches into upstream's private launcher code, so a sync that
+    changes it fails ``tests/janitor/test_janitor_monkeypatch_signatures.py``, not a user's
+    install. Returns ``(ScriptMaker or None, install_staged, collect_retired)``: distlib's
+    ``ScriptMaker`` (standalone, pip's vendored copy, or the one in the pip of the store
+    Python being bound), the atomic publication that renames a running exe aside, and the
+    sweep of the aside copies whose process has exited.
+    """
+    from hermes_cli import _launchers
+
+    maker = _launchers._load_script_maker() or _launchers._store_script_maker(python)
+    return maker, _launchers._install_staged_exe, _launchers._collect_retired
+
+
+def _exe_parts(path: Path) -> Optional[tuple[bytes, bytes]]:
+    """``(loader + shebang, __main__.py)`` of a distlib launcher, or None for anything else."""
+    from zipfile import BadZipFile, ZipFile
+
+    try:
+        with ZipFile(path) as archive:
+            if archive.namelist() != ["__main__.py"]:
+                return None
+            return path.read_bytes()[: archive.infolist()[0].header_offset], archive.read("__main__.py")
+    except (OSError, BadZipFile, KeyError):
+        return None
+
+
+def _exe_is_ours(path: Path) -> bool:
+    parts = _exe_parts(path)
+    return parts is not None and parts[1].decode("utf-8", "replace").splitlines()[:1] == [COMMAND_MARKER]
+
+
+def _ensure_windows_command(link_dir: Path, root: Path, python: Path) -> str:
+    """:func:`ensure_command_link` on Windows: ``janitor.exe`` in ``link_dir``.
+
+    A distlib launcher like upstream's ``hermes.exe`` (``hermes_cli._launchers.mint_launcher``),
+    bound to PM's store Python with ``-I``, running :func:`_windows_command_script`. Unlike
+    POSIX there is no stable forwarder: an exe launcher names its interpreter, so any
+    forwarder changes with every Python repin too; the one exe is rewritten instead. An
+    unchanged launcher is left alone (distlib's ZIP records the time, so loader, shebang and
+    script are compared); a running one (``janitor update`` runs from it) is renamed aside to
+    ``janitor.exe.<pid>.deleteme`` and swept by the next publication.
+    """
+    import tempfile
+
+    target = link_dir / f"{COMMAND_NAME}.exe"
+    if target.exists() and not _exe_is_ours(target):
+        return f"kept: {target} no lo publicó Janitor"
+    maker_cls, install_staged, collect_retired = _upstream_exe_tools(python)
+    if maker_cls is None:
+        return f"kept: no hay distlib para generar {target}"
+    script = _windows_command_script(root)
+
+    class _JanitorScriptMaker(maker_cls):  # type: ignore[misc,valid-type]
+        def _get_script_text(self, entry):
+            return script
+
+    link_dir.mkdir(parents=True, exist_ok=True)
+    state = "updated" if target.exists() else "created"
+    with tempfile.TemporaryDirectory(prefix=f".{COMMAND_NAME}-", dir=link_dir) as staging:
+        maker = _JanitorScriptMaker(None, staging, add_launchers=True)
+        # Quoted when it has a space (``C:\\Users\\Ana Pérez``), as distlib does for the
+        # interpreter it picks itself; an explicit one it leaves to the caller.
+        maker.executable = f'"{python}"' if " " in str(python) else str(python)
+        maker.variants = {""}
+        maker.clobber = True
+        try:
+            made = maker.make(f"{COMMAND_NAME} = janitor.cli:main", {"interpreter_args": ["-I"]})
+        except Exception as exc:  # distlib's own errors (no launcher for this machine, a bad shebang)
+            return f"kept: distlib no generó {target} ({exc})"
+        candidate = next((Path(p) for p in made if Path(p).suffix.lower() == ".exe"), None)
+        if candidate is None:
+            return f"kept: distlib no generó {target}"
+        if state == "updated" and _exe_parts(target) == _exe_parts(candidate):
+            state = "unchanged"
+        elif install_staged(candidate, target)[0] is None:
+            return f"kept: no se pudo reemplazar {target}"
+    collect_retired(target)
+    return state
+
+
 def _is_ours(path: Path) -> bool:
     try:
         lines = path.read_text(encoding="utf-8").splitlines()
@@ -259,10 +364,9 @@ def ensure_command_link(link_dir: Path, root: Optional[Path] = None, *, python: 
     Returns ``created``, ``updated``, ``unchanged`` or ``kept: <reason>``. A ``janitor`` in
     ``link_dir`` is replaced only when it is this helper's forwarder or a link into ``root``
     (the ``venv/bin/janitor`` the pre-PM installers linked) or to nothing; anything else is
-    left alone. On Windows nothing is touched: ``scripts/install.ps1`` owns the command there.
+    left alone. On Windows (``platform == "win32"``) the command is ``janitor.exe`` in
+    ``link_dir`` (:func:`_ensure_windows_command`).
     """
-    if platform == "win32":
-        return "kept: en Windows el comando janitor lo instala install.ps1"
     root = Path(root or REPO_ROOT).resolve()
     if python is None:
         from hermes_cli._launchers import resolve_store_python
@@ -270,6 +374,8 @@ def ensure_command_link(link_dir: Path, root: Optional[Path] = None, *, python: 
         python = resolve_store_python(root, publication=True)
     if python is None:
         return f"kept: {root} todavía no tiene el Python de PM"
+    if platform == "win32":
+        return _ensure_windows_command(link_dir, root, Path(python))
     launcher = root / ".hermes" / "bin" / COMMAND_NAME
     _publish(launcher, _command_launcher(root, Path(python)))
 
@@ -309,7 +415,8 @@ def main(argv: Optional[list] = None) -> int:
         link_dir = args.link_command.expanduser()
         result = ensure_command_link(link_dir)
         shown = _LINK_RESULTS.get(result, result.removeprefix("kept: ") + "; no se tocó")
-        print(f"Comando janitor en {link_dir / COMMAND_NAME}: {shown}")
+        name = f"{COMMAND_NAME}.exe" if sys.platform == "win32" else COMMAND_NAME
+        print(f"Comando janitor en {link_dir / name}: {shown}")
         return 0
 
     home = (args.home or janitor_home()).expanduser()

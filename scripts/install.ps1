@@ -2046,7 +2046,7 @@ function Stage-Products {
     }
     $binDir = Get-JanitorCommandDir
     Invoke-JanitorEngine (Get-JanitorText "Publicando el comando janitor") @('-s', '-B', '-X', 'utf8', '-m', 'janitor.seed', '--link-command', $binDir)
-    if ($LASTEXITCODE -or -not (Test-Path -LiteralPath (Join-Path $binDir 'janitor.cmd'))) {
+    if ($LASTEXITCODE -or -not (Test-Path -LiteralPath (Join-Path $binDir 'janitor.exe'))) {
         Fail (Get-JanitorText "No se pudo publicar el comando janitor en {0}" @($binDir)) products_build_failed
     }
     Remove-JanitorHomeBinFromPath
