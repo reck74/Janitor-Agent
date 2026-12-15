@@ -116,7 +116,10 @@ Resolución por archivo:
   `.gitignore` y `AGENTS.md`, que upstream también cambia, hace falta fusión a tres
   bandas: en `AGENTS.md`, la parte del fork (por encima de
   `# Hermes Agent - Development Guide`) es del fork y lo de debajo debe quedar
-  idéntico al `AGENTS.md` del tag.
+  idéntico al `AGENTS.md` del tag. Esa parte del fork es solo un resumen
+  normativo: el texto completo y vinculante de las directivas está en
+  `docs/janitor/directivas.md` (zona del fork); un cambio de directiva se hace
+  allí y se refleja en el resumen.
 - **Workflows**: los de upstream se borran; los cuatro de Janitor se conservan.
 - **Archivos upstream que el fork no declara**: siempre la versión de upstream.
 - **Tests upstream que asertan el banner** (directiva #12): cambiar

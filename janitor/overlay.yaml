@@ -262,6 +262,20 @@ touchpoints:
     verify: test:dashboard-update-janitor
     merge: reapply
 
+  - id: agents-md-fork-block
+    files: [scripts/ci/check_agents_md_size.py]
+    why: >-
+      Upstream caps the root AGENTS.md at 12,100 chars and its own guide already
+      takes 11,910, so no summary of the fork's 20 directives can fit. Owner
+      decision (2026-12-15): the root keeps a normative summary of the
+      directives (full, binding text in docs/janitor/directivas.md) and this
+      check leaves that block, everything above upstream's guide heading, out
+      of upstream's root and chain caps, under a cap of its own (21,000) so it
+      cannot grow back. Upstream's guide is still measured against upstream's
+      numbers. Marked lines only.
+    verify: test:agents-md-fork-block
+    merge: reapply
+
   - id: desktop-update-ui
     files: [scripts/desktop-update/ui.html, scripts/desktop-update/update-panel.js]
     why: >-

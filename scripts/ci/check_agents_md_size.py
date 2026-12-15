@@ -26,6 +26,10 @@ from hermes_agent.compat.paths import tree_moves
 
 ROOT_MAX_CHARS = 12_100
 CHAIN_MAX_CHARS = 30_600  # 30,720 at 128k, less the "## <label>" header and join the loader adds per file
+# Janitor: the root file opens with the fork's directive summary (overlay touchpoint agents-md-fork-block).
+# It has its own cap and is left out of the upstream caps below, which keep measuring upstream's guide.
+JANITOR_GUIDE_MARKER = "# Hermes Agent - Development Guide"
+JANITOR_BLOCK_MAX_CHARS = 21_000
 
 
 def _int_constant(source: Path, name: str) -> int:
@@ -49,6 +53,12 @@ def main(repo: Path) -> int:
     ).stdout.decode("utf-8").split("\0")
     sizes = {rel: len((repo / rel).read_text(encoding="utf-8-sig")) for rel in filter(None, tracked)}
     over = []
+    root_text = (repo / "AGENTS.md").read_text(encoding="utf-8-sig") if "AGENTS.md" in sizes else ""  # Janitor
+    fork_block = max(root_text.find(JANITOR_GUIDE_MARKER), 0)  # Janitor
+    if fork_block:  # Janitor
+        sizes["AGENTS.md"] -= fork_block
+        if fork_block > JANITOR_BLOCK_MAX_CHARS:
+            over.append(f"AGENTS.md (Janitor directive summary): {fork_block} chars > {JANITOR_BLOCK_MAX_CHARS} cap")
     for rel, size in sorted(sizes.items()):
         cap = ROOT_MAX_CHARS if rel == "AGENTS.md" else hint_cap
         if size > cap:

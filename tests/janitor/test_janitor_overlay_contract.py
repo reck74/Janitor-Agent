@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import importlib.metadata
 import re
+import subprocess
 
 import pytest
 
@@ -302,7 +303,43 @@ def _dashboard_update_refused(tmp_path):
     assert reply["update_command"] == "janitor update" and "Janitor" in reply["message"], reply
     assert "hermes" not in reply["message"].lower(), reply
 
+def check_agents_md_fork_block():
+    """Upstream's AGENTS.md size check passes on this tree, keeps capping the fork's summary and
+    still measures upstream's own guide (a guide grown past its cap fails)."""
+    import importlib.util
+    import shutil
+    import tempfile
+    from pathlib import Path
+
+    script = REPO_ROOT / "scripts" / "ci" / "check_agents_md_size.py"
+    spec = importlib.util.spec_from_file_location("check_agents_md_size", script)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    assert module.main(REPO_ROOT) == 0
+
+    text = (REPO_ROOT / "AGENTS.md").read_text(encoding="utf-8")
+    assert module.JANITOR_GUIDE_MARKER in text
+    head, guide = text.split(module.JANITOR_GUIDE_MARKER, 1)
+    guide = module.JANITOR_GUIDE_MARKER + guide
+
+    def verdict(root_text: str) -> int:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            subprocess.run(["git", "init", "-q", str(repo)], check=True)
+            (repo / "AGENTS.md").write_text(root_text, encoding="utf-8")
+            hints = module.tree_moves(REPO_ROOT).current("agent/subdirectory_hints.py")
+            (repo / hints).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(REPO_ROOT / hints, repo / hints)
+            subprocess.run(["git", "-C", str(repo), "add", "AGENTS.md"], check=True)
+            return module.main(repo)
+
+    assert verdict(head + guide) == 0
+    assert verdict(head + "x" * module.JANITOR_BLOCK_MAX_CHARS + guide) == 1
+    assert verdict(head + guide + "x" * module.ROOT_MAX_CHARS) == 1
+
+
 CHECKS = {
+    "agents-md-fork-block": check_agents_md_fork_block,
     "backend-user-copy": check_backend_user_copy,
     "runtime-copy": check_runtime_copy,
     "version": check_version,
