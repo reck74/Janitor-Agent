@@ -129,6 +129,20 @@ export default {
   metaCreatedBy: 'Creada por',
   metaCreated: 'Creada',
   metaWorkerPid: 'PID del worker',
+  blockKindTip: kind =>
+    kind === 'needs_input'
+      ? 'El worker pidió intervención humana.'
+      : kind === 'capability'
+        ? 'El worker chocó con un límite de capacidad que no puede superar.'
+        : kind === 'transient'
+          ? 'El worker falló por un error transitorio.'
+          : 'El worker informó de una dependencia que debe esperar.',
+  blockReason: 'Tipo de bloqueo',
+  blockRecurrences: 'Bloqueos repetidos',
+  blockRecurrencesTip: 'Veces que esta tarea volvió a bloquearse por el mismo motivo después de que alguien la desbloqueara.',
+  consecutiveFailures: 'Fallos seguidos',
+  lastFailureError: 'Último fallo',
+  unblockedMessage: id => `${id} desbloqueada. La tarea está lista para el siguiente ciclo.`,
   readyUnassignedTitle: 'Lista, pero sin asignar: esta tarjeta nunca se ejecutará.',
   readyUnassignedBody:
     'El despachador solo toma tarjetas listas que tienen responsable. Elige un perfil en el campo Responsable de arriba (o configura un responsable predeterminado en la configuración de orquestación) y se ejecutará en menos de un minuto.',
@@ -172,6 +186,10 @@ export default {
   board: 'Tablero',
   newBoard: 'Nuevo tablero',
   switchBoard: 'Cambiar de tablero',
+  pinBoard: 'Fijar tablero',
+  unpinBoard: 'Dejar de fijar el tablero',
+  pinnedBoards: 'Tableros fijados',
+  pinnedBoardsHint: 'Arrastra para reordenar o pulsa Alt + Izquierda/Derecha',
   newBoardDots: 'Nuevo tablero…',
   exportDots: 'Exportar…',
   importDots: 'Importar…',
@@ -187,6 +205,8 @@ export default {
   deleteBoardConfirm: 'El tablero se archiva, no se borra: sus tareas y adjuntos siguen en el disco y se pueden restaurar.',
   boardArchived: path => `Tablero archivado en ${path}`,
   boardSettingsFor: name => `Configuración del tablero — ${name}`,
+  projectOwnerMissing: agent =>
+    `El proyecto de este tablero pertenecía al agente «${agent}», que ya no lo tiene. Las tareas nuevas se rechazan hasta que elijas aquí un proyecto.`,
   name: 'Nombre',
   boardNamePlaceholder: 'Nombre del tablero',
   slug: slug => `slug: ${slug}`,

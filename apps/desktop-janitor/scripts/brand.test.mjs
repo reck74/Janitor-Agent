@@ -8,7 +8,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
 
-import { ALLOWLIST, RULES } from '../brand/catalog-rules.mjs'
+import { ALLOWLIST, CATALOG_FILES, CATALOG_SCOPES, RULES } from '../brand/catalog-rules.mjs'
 import { LITERALS } from '../brand/literals.mjs'
 import { STRUCTURAL_PATCHES } from '../brand/patches.mjs'
 
@@ -21,7 +21,7 @@ import {
   catalogViolations,
   identicalToEnglish
 } from './catalog-brand.mjs'
-import { applyCatalogOverrides } from './catalog-overrides.mjs'
+import { applyCatalogOverrides, sourceReader } from './catalog-overrides.mjs'
 import { checkPatches, computePatchedFiles } from './patch-engine.mjs'
 import { checkTranspiles } from './transpile-check.mjs'
 import { classifyLiterals, literalText, skeleton } from './ts-literals.mjs'
@@ -29,7 +29,9 @@ import { classifyLiterals, literalText, skeleton } from './ts-literals.mjs'
 const read = file => fs.readFileSync(path.join(APP_DIR, file), 'utf8')
 const ES = 'src/i18n/es.ts'
 // es.ts as P6 sees it in the build: P10 overrides already applied.
-const overridden = () => applyCatalogOverrides(read(ES), read('src/i18n/en.ts'))
+const overridden = () => applyCatalogOverrides(read(ES), sourceReader(APP_DIR))
+// A catalog file as P6 sees it (only es.ts gets P10 first).
+const beforeP6 = file => (file === ES ? overridden() : read(file))
 
 // ---- drift detector -------------------------------------------------------
 
@@ -78,36 +80,71 @@ test('the ownership matcher accepts the Janitor backend command line and still t
 // ---- P6 catalog -----------------------------------------------------------
 
 test('catalog transform: only literal text changes, keys are untouched', () => {
-  const source = read(ES)
-  const { output } = brandCatalog(source)
+  for (const file of CATALOG_FILES) {
+    const source = read(file)
+    const { output } = brandCatalog(source, { scope: CATALOG_SCOPES[file] })
 
-  assertOnlyLiteralTextChanged(source, output)
+    assertOnlyLiteralTextChanged(source, output)
+    assert.deepEqual(
+      classifyLiterals(output).keys.map(k => k.path),
+      classifyLiterals(source).keys.map(k => k.path),
+      file
+    )
+  }
 
-  const keys = classifyLiterals(output).keys.map(k => k.path)
+  // internal keys that contain "Hermes" (restartHermes, updateHermes, …) survive
+  const keys = classifyLiterals(brandCatalog(read(ES)).output).keys.map(k => k.path)
 
-  assert.deepEqual(keys, classifyLiterals(source).keys.map(k => k.path))
-  // the 13 internal keys that contain "Hermes" survive
-  assert.ok(keys.filter(k => /hermes/i.test(k.split('.').pop())).length >= 13)
+  assert.ok(keys.filter(k => /hermes/i.test(k.split('.').pop())).length >= 8)
 })
 
-test('catalog guard: no Hermes left in Spanish values outside the allowlist', () => {
-  const { output, stats } = brandCatalog(overridden())
-  const violations = catalogViolations(output)
+test('catalog guard: no Hermes left in Spanish values outside the allowlist, in any Spanish file', () => {
+  let replacedProduct = 0
 
-  assert.deepEqual(violations, [], violations.map(v => `${v.path} = ${v.value}`).join('\n'))
+  for (const file of CATALOG_FILES) {
+    const scope = CATALOG_SCOPES[file]
+    const { output, stats } = brandCatalog(beforeP6(file), { scope })
+    const violations = catalogViolations(output, { scope })
 
-  const replaced = Object.values(stats.replaced).reduce((a, b) => a + b, 0)
-  const allowlisted = Object.values(stats.allowlisted).reduce((a, b) => a + b, 0)
+    assert.deepEqual(violations, [], `${file}:\n${violations.map(v => `${v.path} = ${v.value}`).join('\n')}`)
 
-  assert.equal(replaced + allowlisted, stats.matchesBefore, 'every Hermes in a value is either rebranded or allowlisted')
-  assert.ok(stats.replaced['product-name'] > 0)
+    const replaced = Object.values(stats.replaced).reduce((a, b) => a + b, 0)
+    const allowlisted = Object.values(stats.allowlisted).reduce((a, b) => a + b, 0)
+
+    assert.equal(replaced + allowlisted, stats.matchesBefore, `${file}: every Hermes in a value is either rebranded or allowlisted`)
+    replacedProduct += stats.replaced['product-name']
+  }
+
+  assert.ok(replacedProduct > 0)
+})
+
+test('a scoped file only brands its Spanish block', () => {
+  const source = [
+    'export const copy = {',
+    "  en: { a: 'Open Hermes' },",
+    "  es: { a: 'Abrir Hermes', nested: { b: `Hola ${n}, soy Hermes` } },",
+    "  fr: { a: 'Ouvrir Hermes' }",
+    '}',
+    "const es = { c: 'Usa Hermes' }",
+    "const de = { c: 'Hermes nutzen' }"
+  ].join('\n')
+
+  assert.equal(
+    brandCatalog(source, { scope: { key: 'es' } }).output,
+    source.replace("'Abrir Hermes'", "'Abrir Janitor'").replace('soy Hermes', 'soy Janitor')
+  )
+  assert.equal(brandCatalog(source, { scope: { const: 'es' } }).output, source.replace("'Usa Hermes'", "'Usa Janitor'"))
+  assert.deepEqual(
+    catalogViolations(source, { scope: { key: 'es' } }).map(v => v.path),
+    ['es.a', 'es.nested.b']
+  )
 })
 
 test('a new upstream "Hermes" string the rules miss fails the guard with its key path', () => {
   const base = overridden()
   const planted = base.replace(
-    'connectors: {\n',
-    "connectors: {\n    plantedNew: 'Instala HERMES-CLI para continuar',\n    plantedFn: (n: string) => `Hola ${n}, soy HERMES`,\n    plantedUrl: 'Guía: https://hermes-agent.nousresearch.com/docs/nueva',\n"
+    '  catalog: {\n',
+    "  catalog: {\n    plantedNew: 'Instala HERMES-CLI para continuar',\n    plantedFn: (n: string) => `Hola ${n}, soy HERMES`,\n    plantedUrl: 'Guía: https://hermes-agent.nousresearch.com/docs/nueva',\n"
   )
 
   assert.notEqual(planted, base, 'plant anchor moved')
@@ -119,9 +156,9 @@ test('a new upstream "Hermes" string the rules miss fails the guard with its key
   // upstream link with "hermes" in it is named too.
   assert.deepEqual(
     violations.map(v => v.path),
-    ['connectors.plantedNew', 'connectors.plantedFn', 'connectors.plantedUrl']
+    ['catalog.plantedNew', 'catalog.plantedFn', 'catalog.plantedUrl']
   )
-  assert.throws(() => catalogTransform(ES)(planted), /connectors\.plantedNew = "Instala HERMES-CLI para continuar"/)
+  assert.throws(() => catalogTransform(ES)(planted), /catalog\.plantedNew = "Instala HERMES-CLI para continuar"/)
 })
 
 test('brand rules rewrite commands, home and prose but keep allowlisted text', () => {
@@ -151,8 +188,8 @@ test('every allowlist entry and rule documents a reason', () => {
   }
 })
 
-test('the branded catalog still transpiles as a TypeScript module', t => {
-  const result = checkTranspiles(brandCatalog(read(ES)).output, ES, APP_DIR)
+test('the branded catalog (with the P10 overrides) still transpiles as a TypeScript module', t => {
+  const result = checkTranspiles(brandCatalog(overridden()).output, ES, APP_DIR)
 
   if (result.ok === null) return t.skip(result.reason)
   assert.equal(result.ok, true, result.error)

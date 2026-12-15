@@ -1,21 +1,34 @@
-// F1-10 "Spanish everywhere": catalog overrides (P10), the enforced
-// untranslated check, and the plugin Spanish bundles (P11). Read-only on
+// F1-10 / F10-43 "Spanish everywhere": catalog overrides (P10), the enforced
+// untranslated check over the composed catalog, the list of Spanish files the
+// brand rules cover (P6), and the plugin Spanish bundles (P11). Read-only on
 // apps/desktop.
 
 import { pathToFileURL } from 'node:url'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
+import module from 'node:module'
 import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
+import vm from 'node:vm'
 
-import { ES_OVERRIDES, IDENTICAL_TO_ENGLISH } from '../brand/catalog-overrides.mjs'
+import { ENGLISH_FALLBACK, ES_OVERRIDES, IDENTICAL_TO_ENGLISH } from '../brand/catalog-overrides.mjs'
+import { CATALOG_FILES } from '../brand/catalog-rules.mjs'
 
 import { allPatches } from './brand-patches.mjs'
 import { APP_DIR } from './build.mjs'
-import { applyCatalogOverrides, spanishCoverage } from './catalog-overrides.mjs'
-import { computePatchedFiles } from './patch-engine.mjs'
+import {
+  applyCatalogOverrides,
+  ES_FILE,
+  linkEnglish,
+  linkSpanish,
+  OVERRIDES_CONST,
+  overrideText,
+  sourceReader,
+  spanishCoverage
+} from './catalog-overrides.mjs'
+import { planPatches } from './patch-engine.mjs'
 import {
   bundleLiteral,
   bundlePath,
@@ -26,76 +39,216 @@ import {
   shapeDifferences
 } from './plugin-locales.mjs'
 import { checkTranspiles } from './transpile-check.mjs'
-import { classifyLiterals, literalText } from './ts-literals.mjs'
+import { linkCatalog, tokenize } from './ts-literals.mjs'
 
 const read = file => fs.readFileSync(path.join(APP_DIR, file), 'utf8')
-const patched = computePatchedFiles(APP_DIR, allPatches())
-const finalText = file => patched.get(file).toString('utf8')
-const EN = read('src/i18n/en.ts')
+const disk = sourceReader(APP_DIR)
+// Every patch planned in order; a failure in another task's patch does not
+// hide what P6/P10/P11 do to their own files (those are asserted below).
+const { files: planned, results } = planPatches(APP_DIR, allPatches())
+const finalText = file => planned.get(file)?.patched ?? disk(file)
+const OWN = /^P(6|10|11)-/
 
-// ---- es.ts ------------------------------------------------------------------
+test('every P6, P10 and P11 patch resolves against the current apps/desktop', () => {
+  const failed = results.filter(r => OWN.test(r.id) && !r.ok)
 
-test('every es.ts leaf is Spanish: none missing, none identical to English outside the reasoned allowlist', () => {
-  const { missing, identical, stale } = spanishCoverage(finalText('src/i18n/es.ts'), EN)
+  assert.deepEqual(failed.map(f => f.error), [])
+})
 
-  assert.deepEqual(missing, [], `keys en.ts has and es.ts lacks (they render in English) — add them to brand/catalog-overrides.mjs:\n${missing.join('\n')}`)
+// ---- composed catalog --------------------------------------------------------
+
+test('the Spanish catalog as the build ships it: no key renders English, none identical to English outside the reasoned lists', () => {
+  const { missing, identical, stale } = spanishCoverage(finalText)
+
+  assert.deepEqual(
+    missing,
+    [],
+    `keys English has and Spanish lacks (they render in English) — translate them in brand/catalog-overrides.mjs ES_OVERRIDES, or declare them in ENGLISH_FALLBACK if a Janitor patch hides them:\n${missing.join('\n')}`
+  )
   assert.deepEqual(
     identical.map(i => `${i.path} = ${JSON.stringify(i.value)}`),
     [],
-    'es.ts values identical to English — translate them in brand/catalog-overrides.mjs or allowlist them with a reason'
+    'Spanish values identical to English — translate them in brand/catalog-overrides.mjs or allowlist them with a reason'
   )
-  assert.deepEqual(stale, [], 'IDENTICAL_TO_ENGLISH entries that are no longer identical — remove them')
+  assert.deepEqual(stale, [], 'IDENTICAL_TO_ENGLISH / ENGLISH_FALLBACK entries that no longer apply — remove them')
 })
 
-test('a new untranslated upstream string fails the check with its key path', () => {
-  const es = finalText('src/i18n/es.ts')
-  const en = EN.replace("  connectors: {\n", "  connectors: {\n    plantedNew: 'Brand new upstream text',\n    plantedSame: 'Copied text',\n")
-  const esPlanted = es.replace('connectors: {\n', "connectors: {\n    plantedSame: 'Copied text',\n")
+test('a new untranslated upstream string fails the check with its key path, wherever upstream keeps it', () => {
+  const plantEn = file => (file === 'src/i18n/en_boot.ts' ? read(file).replace('  boot: {\n', "  boot: {\n    plantedNew: 'Brand new upstream text',\n    plantedSame: 'Copied text',\n") : null)
+  const plantEs = file => (file === 'src/i18n/es_boot.ts' ? read(file).replace('  boot: {\n', "  boot: {\n    plantedSame: 'Copied text',\n") : null)
 
-  assert.notEqual(en, EN, 'plant anchor moved in en.ts')
-  assert.notEqual(esPlanted, es, 'plant anchor moved in es.ts')
+  assert.notEqual(plantEn('src/i18n/en_boot.ts'), read('src/i18n/en_boot.ts'), 'plant anchor moved in en_boot.ts')
+  assert.notEqual(plantEs('src/i18n/es_boot.ts'), read('src/i18n/es_boot.ts'), 'plant anchor moved in es_boot.ts')
 
-  const { missing, identical } = spanishCoverage(esPlanted, en)
+  const { missing, identical } = spanishCoverage(file => plantEn(file) ?? plantEs(file) ?? finalText(file))
 
-  assert.deepEqual(missing, ['connectors.plantedNew'])
-  assert.deepEqual(identical.map(i => i.path), ['connectors.plantedSame'])
+  assert.deepEqual(missing, ['boot.plantedNew'])
+  assert.deepEqual(identical.map(i => i.path), ['boot.plantedSame'])
 })
 
-test('overrides insert missing keys into the right object and replace untranslated values', () => {
-  const es = applyCatalogOverrides(read('src/i18n/es.ts'), EN)
-  const values = new Map(classifyLiterals(es).values.map(v => [v.path, literalText(es, v)]))
+test('the linker follows every composition form es.ts and en.ts use', () => {
+  const en = new Set(linkEnglish(disk).keys.map(k => k.path))
+  const es = linkSpanish(disk)
+  const esKeys = new Set(es.keys.map(k => k.path))
 
-  for (const override of ES_OVERRIDES) {
-    assert.equal(values.get(override.path), override.es.replace(/'/g, "\\'"), override.path)
+  // `boot: esBoot.boot` (accessor), `...esNotices` (spread), `approval: esApproval`
+  // (nested ref), `simplifiedAgents: simplifiedAgentsCopy['es']` (index), and a
+  // module that composes others (es_notices → es_session_commands).
+  for (const key of ['boot.steps', 'promptNotices', 'assistant.approval', 'simplifiedAgents.title']) {
+    assert.ok(en.has(key), `en: ${key}`)
+    assert.ok(esKeys.has(key), `es: ${key}`)
   }
 
-  // A key with a dot ('composer.dictate') lands in keybinds.actions, quoted.
-  assert.match(es, /actions: \{\n\s+'composer\.dictate': 'Iniciar \/ detener dictado',/)
+  assert.ok(es.values.some(v => v.file === 'src/i18n/es_session_commands.ts'))
+  assert.ok(es.values.some(v => v.file === 'src/i18n/simplified-agents.ts' && v.path.startsWith('simplifiedAgents.')))
+})
+
+// ---- P10 ----------------------------------------------------------------------
+
+const leafText = (linked, at) =>
+  linked.values
+    .filter(v => v.path.replace(/~\d+$/, '') === at)
+    .map(v => v.text)
+    .join(' | ')
+
+test('every override reaches the catalog: in place in es.ts or merged over the overlay', () => {
+  const es = applyCatalogOverrides(read(ES_FILE), disk)
+  const reader = file => (file === ES_FILE ? es : disk(file))
+  const merged = linkCatalog(reader, ES_FILE, OVERRIDES_CONST)
+  const spanish = linkSpanish(reader)
+
+  for (const override of ES_OVERRIDES) {
+    const expected = overrideText(override)
+    const inMerge = leafText(merged, override.path)
+
+    const unescape = text => text.replace(/\\'/g, "'")
+
+    assert.equal(unescape(inMerge || leafText(spanish, override.path)), unescape(expected), override.path)
+  }
+
+  assert.match(es, /export const es = defineLocale\(janitorMerge\(esOverrides, janitorEsOverrides\) as TranslationOverrides\)/)
+  assert.doesNotMatch(es, /export const es = defineLocale\(esOverrides\)/)
 })
 
 test('an override fails loudly when upstream changes or removes its English, or translates it', () => {
-  const es = read('src/i18n/es.ts')
+  const es = read(ES_FILE)
   const [first] = ES_OVERRIDES
 
-  assert.throws(() => applyCatalogOverrides(es, EN, [{ ...first, en: 'Something else' }]), new RegExp(`${first.path.replace(/\./g, '\\.')}: en\\.ts now reads`))
-  assert.throws(() => applyCatalogOverrides(es, EN, [{ path: 'nope.gone', en: 'x', es: 'y' }]), /nope\.gone: en\.ts no longer has this key/)
+  assert.throws(() => applyCatalogOverrides(es, disk, [{ ...first, en: 'Something else' }]), new RegExp(`${first.path.replace(/\./g, '\\.')}: en\\.ts now reads`))
+  assert.throws(() => applyCatalogOverrides(es, disk, [{ path: 'nope.gone', en: 'x', es: 'y' }]), /nope\.gone: en\.ts no longer has this key/)
   assert.throws(
-    () => applyCatalogOverrides(es, EN, [{ path: 'common.error', en: 'Error', from: 'Fallo', es: 'Error' }]),
+    () => applyCatalogOverrides(es, disk, [{ path: 'common.error', en: 'Error', from: 'Fallo', es: 'Error' }]),
     /common\.error: es\.ts now reads "Error"/
+  )
+  // A key upstream keeps in a module (es_boot.ts) is checked there too.
+  assert.throws(
+    () => applyCatalogOverrides(es, disk, [{ path: 'boot.ready', en: 'Hermes Desktop is ready', es: 'x' }]),
+    /boot\.ready: es\.ts now reads "Hermes Desktop está listo"/
   )
 })
 
-test('every IDENTICAL_TO_ENGLISH group gives a reason and lists each path once', () => {
-  const all = IDENTICAL_TO_ENGLISH.flatMap(g => g.paths)
+test('the overridden es.ts still transpiles', t => {
+  const result = checkTranspiles(finalText(ES_FILE), ES_FILE, APP_DIR)
 
-  assert.equal(new Set(all).size, all.length)
-
-  for (const group of IDENTICAL_TO_ENGLISH) assert.ok(group.reason.length > 10)
+  if (result.ok === null) return t.skip(result.reason)
+  assert.equal(result.ok, true, result.error)
 })
 
-// ---- plugin bundles ---------------------------------------------------------
+// The source of an English leaf (a function), evaluated in a sandbox.
+function englishLeaf(linked, at) {
+  const key = linked.keys.find(k => k.path === at)
+  const source = disk(key.file)
+  const tokens = tokenize(source)
+  const k = tokens.findIndex(t => t.start === key.start)
+  let depth = 0
+  let end = k + 2
 
-for (const entry of PLUGIN_LOCALES) {
+  for (; end < tokens.length; end++) {
+    const v = tokens[end].type === 'punct' ? tokens[end].value : null
+
+    if (v === '(' || v === '[' || v === '{') depth++
+    else if (v === ')' || v === ']' || v === '}') {
+      if (depth === 0) break
+      depth--
+    } else if (v === ',' && depth === 0) break
+  }
+
+  return vm.runInNewContext(module.stripTypeScriptTypes(`(${source.slice(tokens[k + 2].start, tokens[end - 1].end)})`))
+}
+
+test('function overrides take English arguments and render every one English renders', () => {
+  const english = linkEnglish(disk)
+
+  for (const override of ES_OVERRIDES.filter(o => typeof o.es === 'function')) {
+    assert.deepEqual(shapeDifferences({ v: englishLeaf(english, override.path) }, { v: override.es }), [], override.path)
+  }
+})
+
+test('every IDENTICAL_TO_ENGLISH and ENGLISH_FALLBACK group gives a reason and lists each path once', () => {
+  for (const groups of [IDENTICAL_TO_ENGLISH, ENGLISH_FALLBACK]) {
+    const all = groups.flatMap(g => g.paths)
+
+    assert.equal(new Set(all).size, all.length)
+
+    for (const group of groups) assert.ok(group.reason.length > 10)
+  }
+})
+
+test('overrides never say Hermes, and one path is overridden once', () => {
+  const paths = ES_OVERRIDES.map(o => o.path)
+
+  assert.equal(new Set(paths).size, paths.length)
+
+  for (const override of ES_OVERRIDES) assert.doesNotMatch(overrideText(override), /hermes/i, override.path)
+})
+
+// ---- every Spanish file is covered by the brand rules -------------------------
+
+function walk(dir, out = []) {
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (entry.name === 'node_modules' || entry.name.startsWith('.')) continue
+    const full = path.join(dir, entry.name)
+
+    if (entry.isDirectory()) walk(full, out)
+    else if (/\.(ts|tsx)$/.test(entry.name) && !/\.(test|spec)\.tsx?$/.test(entry.name)) out.push(full)
+  }
+
+  return out
+}
+
+// A Spanish block: an `es`/'es' key holding an object, a `const es… = {`, or a file named for Spanish.
+const SPANISH_BLOCK = /(?:^|[^\w.'"])['"]?es['"]?:\s*\{|^(?:export )?const es[A-Z]?\w*\b[^=\n]*= \{/m
+const SPANISH_NAME = /(?:^|[/_-])es(?:_[\w]+)?\.ts$/
+
+test('every apps/desktop file that holds Spanish copy is in CATALOG_FILES (P6), or is P11 plugin glue', () => {
+  const listed = new Set(CATALOG_FILES)
+  const p11 = new Set(PLUGIN_LOCALES.map(e => e.file))
+  const found = []
+
+  for (const root of ['src', 'electron']) {
+    for (const full of walk(path.join(APP_DIR, root))) {
+      const file = path.relative(APP_DIR, full).split(path.sep).join('/')
+      const source = fs.readFileSync(full, 'utf8')
+
+      if ((SPANISH_BLOCK.test(source) || SPANISH_NAME.test(file)) && !listed.has(file) && !p11.has(file)) found.push(file)
+    }
+  }
+
+  for (const value of linkSpanish(disk).values) {
+    if (!listed.has(value.file)) found.push(value.file)
+  }
+
+  assert.deepEqual(
+    [...new Set(found)],
+    [],
+    'Spanish copy the brand rules do not see — add the file to brand/catalog-rules.mjs (KEYED_ES, CONST_ES or I18N_MODULES)'
+  )
+  assert.ok(CATALOG_FILES.every(file => fs.existsSync(path.join(APP_DIR, file))), 'a CATALOG_FILES entry no longer exists')
+})
+
+// ---- plugin bundles -----------------------------------------------------------
+
+for (const entry of PLUGIN_LOCALES.filter(e => e.english && !e.upstreamSpanish)) {
   test(`plugin ${entry.plugin}: the injected es bundle has the English key set, value kinds and arguments`, async () => {
     const english = evaluateLiteral(objectLiteralAfter(read(entry.file), entry.english))
     const injected = evaluateLiteral(objectLiteralAfter(finalText(entry.file), entry.spanish))
@@ -106,7 +259,64 @@ for (const entry of PLUGIN_LOCALES) {
     assert.deepEqual(renderedStrings(injected), renderedStrings(authored))
     assert.deepEqual(renderedStrings(evaluateLiteral(bundleLiteral(entry.plugin))), renderedStrings(authored))
   })
+}
 
+for (const entry of PLUGIN_LOCALES.filter(e => e.upstreamSpanish)) {
+  test(`plugin ${entry.plugin}: ours plus upstream's own Spanish cover every English key; ours has no key English lacks`, async () => {
+    const english = linkCatalog(disk, entry.file, entry.english.match(/const (\w+)/)[1])
+    const upstream = linkCatalog(disk, entry.file, entry.upstreamSpanish.exportName)
+    const prefix = `${entry.upstreamSpanish.key}.`
+    const theirs = new Set(upstream.keys.map(k => k.path).filter(p => p.startsWith(prefix)).map(p => p.slice(prefix.length)))
+    const oursSource = `const x = ${bundleLiteral(entry.plugin)}`
+    const ours = new Set(linkCatalog(() => oursSource, 'x.ts', 'x').keys.map(k => k.path))
+    const enKeys = english.keys.map(k => k.path)
+    const leaves = enKeys.filter(p => !enKeys.some(o => o.startsWith(`${p}.`)))
+
+    assert.deepEqual(leaves.filter(p => !theirs.has(p) && !ours.has(p)), [], 'English keys neither bundle translates (they render in English)')
+    assert.deepEqual([...ours].filter(p => !enKeys.includes(p)), [], 'keys in brand/plugin-locales that English no longer has')
+
+    const authored = (await import(pathToFileURL(bundlePath(entry.plugin)).href)).default
+    const finalSource = finalText(entry.file)
+
+    assert.deepEqual(renderedStrings(evaluateLiteral(objectLiteralAfter(finalSource, entry.spanish))), renderedStrings(authored))
+    assert.match(finalSource, /es: janitorBotsMerge\(janitorBotsEs, \{ canonical: CANONICAL_GROUP_LOCALES\.es/)
+  })
+
+  test(`plugin ${entry.plugin}: our functions take English arguments and render every one English renders`, async () => {
+    const english = linkCatalog(disk, entry.file, entry.english.match(/const (\w+)/)[1])
+    const authored = (await import(pathToFileURL(bundlePath(entry.plugin)).href)).default
+    const skipped = []
+
+    for (const [at, value] of Object.entries(flatten(authored))) {
+      if (typeof value !== 'function') continue
+      let en
+
+      try {
+        en = englishLeaf(english, at)
+      } catch {
+        skipped.push(at)
+        continue
+      }
+
+      assert.deepEqual(shapeDifferences({ v: en }, { v: value }), [], at)
+    }
+
+    assert.ok(skipped.length < 5, `English functions that could not be evaluated: ${skipped.join(', ')}`)
+  })
+}
+
+function flatten(tree, prefix = '', out = {}) {
+  for (const [key, value] of Object.entries(tree)) {
+    const at = prefix ? `${prefix}.${key}` : key
+
+    if (value && typeof value === 'object' && !Array.isArray(value)) flatten(value, at, out)
+    else out[at] = value
+  }
+
+  return out
+}
+
+for (const entry of PLUGIN_LOCALES.filter(e => e.english)) {
   test(`plugin ${entry.plugin}: Spanish text never says Hermes and keeps the Janitor command`, async () => {
     const authored = (await import(pathToFileURL(bundlePath(entry.plugin)).href)).default
 

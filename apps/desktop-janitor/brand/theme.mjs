@@ -139,21 +139,14 @@ export function janitorPresetSource(skin) {
 export function themePatches(skin = readJanitorSkin()) {
   return [
     {
-      id: 'P12-theme-import',
-      purpose: 'presets.ts imports upstream skinToDesktopTheme (no cycle: skin.ts imports color/types only)',
-      file: 'src/themes/presets.ts',
-      find: "import type { DesktopTheme, DesktopThemeTypography } from './types'\n",
-      replace: "import { skinToDesktopTheme } from './skin'\nimport type { DesktopTheme, DesktopThemeTypography } from './types'\n",
-      count: 1
-    },
-    {
       id: 'P12-theme-preset',
       purpose: 'Built-in `sentry-janitor` theme from the skin YAML, first in the picker; every upstream theme stays',
       file: 'src/themes/presets.ts',
-      find: 'export const BUILTIN_THEMES: Record<string, DesktopTheme> = {\n  nous: nousTheme,\n',
+      // presets.ts already imports skinToDesktopTheme since v1.0 (classicPalette).
+      find: 'export const BUILTIN_THEMES: Record<string, DesktopTheme> = {\n  portal: portalTheme,\n  nous: nousTheme,\n',
       replace:
         janitorPresetSource(skin) +
-        `export const BUILTIN_THEMES: Record<string, DesktopTheme> = {\n  ${tsString(skin.name)}: janitorTheme,\n  nous: nousTheme,\n`,
+        `export const BUILTIN_THEMES: Record<string, DesktopTheme> = {\n  ${tsString(skin.name)}: janitorTheme,\n  portal: portalTheme,\n  nous: nousTheme,\n`,
       count: 1
     },
     {
@@ -162,6 +155,14 @@ export function themePatches(skin = readJanitorSkin()) {
       file: 'src/themes/presets.ts',
       find: "export const DEFAULT_SKIN_NAME = 'nous'",
       replace: `export const DEFAULT_SKIN_NAME = ${tsString(skin.name)}`,
+      count: 1
+    },
+    {
+      id: 'P12-theme-default-redesign',
+      purpose: 'The redesigned shell defaults to its own Portal skin; the Janitor build paints sentry-janitor in both shells (an explicit pick still wins)',
+      file: 'src/themes/presets.ts',
+      find: '  return portalShell ? PORTAL_SKIN_NAME : DEFAULT_SKIN_NAME\n',
+      replace: '  return portalShell ? DEFAULT_SKIN_NAME : DEFAULT_SKIN_NAME // Janitor build: the Janitor skin in both shells\n',
       count: 1
     },
     {
@@ -175,27 +176,27 @@ export function themePatches(skin = readJanitorSkin()) {
     {
       id: 'P12-native-theme-default',
       purpose: 'Native appearance on a fresh install: system → dark, so the window backing and the index.html pre-paint are dark before the renderer loads',
-      file: 'electron/main.ts',
-      find: "    // Missing / malformed → follow the OS like a fresh install.\n  }\n\n  return 'system'\n}\n",
-      replace: "    // Missing / malformed → follow the OS like a fresh install.\n  }\n\n  return 'dark' // Janitor build: the renderer defaults to dark too\n}\n",
+      file: 'electron/native-theme-source.ts',
+      find: "    // Fall through to the OS default.\n  }\n\n  return 'system'\n}\n",
+      replace: "    // Fall through to the OS default.\n  }\n\n  return 'dark' // Janitor build: the renderer defaults to dark too\n}\n",
       count: 1
     },
     {
       id: 'P12-look-banner-import',
-      purpose: 'intro.tsx: the banner image replaces the text wordmark, so its now-unused import goes',
+      purpose: 'intro.tsx: the banner image replaces the Hermes wing mark, so its now-unused import goes',
       file: 'src/components/chat/intro.tsx',
-      find: "import introCopyJsonl from './intro-copy.jsonl?raw'\nimport { Wordmark } from './wordmark'\n",
+      find: "import introCopyJsonl from './intro-copy.jsonl?raw'\nimport { Wing } from './wing'\n",
       replace: "import introCopyJsonl from './intro-copy.jsonl?raw'\n",
       count: 1
     },
     {
       id: 'P12-look-banner',
-      purpose: 'Empty chat: the J4NITOR-AGENT banner (línea gráfica) instead of the fitted text wordmark; additive blend drops its black backing',
+      purpose: 'Empty chat: the J4NITOR-AGENT banner (línea gráfica) instead of the Hermes wing mark; additive blend drops its black backing',
       file: 'src/components/chat/intro.tsx',
-      find: '        <Wordmark className="mb-1" text={WORDMARK} />\n',
+      find: '        <Wing className="mb-3" />\n',
       replace:
         '        <img\n' +
-        '          alt={WORDMARK}\n' +
+        '          alt="Janitor"\n' +
         '          className="mx-auto mb-3 h-auto w-full max-w-3xl mix-blend-plus-lighter"\n' +
         '          height={809}\n' +
         '          src={`${import.meta.env.BASE_URL}' + BANNER_ASSET + '`}\n' +

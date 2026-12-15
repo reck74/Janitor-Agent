@@ -64,8 +64,8 @@ export const STRUCTURAL_PATCHES = [
     id: 'P4-locale',
     purpose: 'Default UI language: en → es',
     file: 'src/i18n/languages.ts',
-    find: "export const DEFAULT_LOCALE: Locale = 'en'",
-    replace: "export const DEFAULT_LOCALE: Locale = 'es'",
+    find: "export const DEFAULT_LOCALE: BundledLocale = 'en'",
+    replace: "export const DEFAULT_LOCALE: BundledLocale = 'es'",
     count: 1
   },
   {

@@ -1,12 +1,45 @@
-// Spanish bundle for the bundled `hermes-bots` desktop plugin (Bot Mode; ON by
-// default) — patch P11, F1-10. Injected at build time into
-// apps/desktop/src/plugins/hermes-bots/i18n.ts as `const es: BotsMessages =
-// <this object>`. Same shape as `en` there (enforced by
-// scripts/plugin-locales.test.mjs). Hermes → Janitor; the `hermes model`
-// command → `janitor model`. Nouns follow es.ts: bot, perfil, gateway, Skills,
+// Spanish bundle for the bundled `hermes-bots` desktop plugin (Bot Mode) —
+// patch P11, F1-10, refreshed for v1.0.4 in F10-43. Since v1.0.4 upstream
+// ships part of Bot Mode in Spanish itself (canonical, crossGateway and the
+// group surface, `BOTS_LOCALES.es`); at build time this object is merged
+// UNDER upstream's Spanish (apps/desktop/src/plugins/hermes-bots/i18n.ts), so
+// upstream's newer text wins wherever it exists and this fills the rest
+// (editor, waiting, cron, …). Keys follow `en` there (enforced by
+// scripts/spanish.test.mjs). Hermes → Janitor; the `hermes model` command →
+// `janitor model`. Nouns follow es.ts: bot, perfil, gateway, Skills,
 // conjuntos de herramientas, SOUL.md, cron.
 
 export default {
+  waiting: {
+    title: 'Esperando a los compañeros',
+    queued: 'En cola',
+    claimed: 'Recogido',
+    working: 'Trabajando en ello',
+    waitingClarify: 'Te espera a ti: responde a su pregunta',
+    waitingApproval: 'Te espera a ti: aprueba o rechaza',
+    failed: reason => `Falló: ${reason}`,
+    reasons: {
+      provider_auth_or_access: 'su proveedor de modelos rechazó la clave',
+      provider_quota_limit: 'su proveedor se quedó sin créditos',
+      provider_rate_limit: 'su proveedor está limitando las peticiones',
+      provider_server_error: 'no se puede llegar a su proveedor',
+      missing_config: 'no tiene ningún modelo configurado',
+      model_unavailable: 'su modelo no está disponible',
+      context_overflow: 'su contexto está lleno',
+      runtime_offline: 'está desconectado',
+      queued_expired: 'nunca lo recogió',
+      delivery_timeout: 'se agotó el tiempo',
+      agent_blocked: 'está bloqueado',
+      cancelled: 'cancelado',
+      unknown: 'error desconocido'
+    },
+    unknownOutcome: 'Resultado desconocido',
+    open: 'Abrir',
+    dismiss: 'Descartar',
+    neverResent:
+      'Aquí nunca se reenvía nada. Un resultado desconocido significa que el compañero puede haber actuado ya: abre su chat antes de volver a pedirlo.',
+    stale: 'No se pudo actualizar: se muestra el último estado conocido.'
+  },
   editor: {
     fullConfigHint: 'La configuración completa necesita un gateway más reciente (reinícialo después de actualizar Janitor).',
     liveCapabilities: 'Capacidades (se aplican al instante: skills, herramientas, MCP)',
@@ -39,8 +72,19 @@ export default {
     inheritedModel: 'heredado del perfil de inicio',
     soul: 'SOUL.md (opcional; reemplaza la persona generada)',
     shareKeys: 'Compartir claves y cuentas con el perfil principal',
+    shareKeysOn: target => `Compartir claves y cuentas con el perfil predeterminado en ${target}`,
     shareKeysHint:
-      'Las suscripciones, los inicios de sesión OAuth y las claves API se comparten (no se copian), así que la renovación de un token nunca invalida al otro. Desmárcalo para obtener una copia aislada.',
+      'Los inicios de sesión se comparten con el perfil predeterminado (no se copian), así que la renovación de un token nunca invalida al otro. Si el bot parte de otro perfil con sus propios inicios de sesión (el bot que clona o, para un bot nuevo, el perfil con nombre que lo crea), recibe una copia de esos. Las claves API se copian en ambos casos. Desmárcalo para obtener una copia aislada. Los inicios de sesión de suscripción que no se pueden copiar se leen del perfil predeterminado, salvo que la copia tenga su propio inicio de sesión guardado para ese proveedor.',
+    needsModel:
+      'Todavía no hay ningún proveedor de modelos listo para él, así que se saltó su presentación. Elige un proveedor y un modelo en Avanzado.',
+    configureModel: 'Configurar modelo',
+    nameReserved: name => `«${name}» es un nombre reservado: elige otro.`,
+    plugins: 'Plugins',
+    pluginsHint: 'Los plugins marcados se instalan justo después de Crear, en la máquina donde se crea.',
+    noPlugins: 'No hay plugins del catálogo para ofrecer aquí.',
+    pluginInstallFailed: name => `No se pudo instalar el plugin «${name}»`,
+    nameHint: 'Su @alias se forma a partir de esto, p. ej., inbox-triage.',
+    titleHint: 'Opcional. Se muestra en los chats en lugar del nombre.',
     createEmpty: 'Crear vacío (sin las skills incluidas)',
     nameTakenHint: 'Ese nombre ya existe: elige otro antes de configurar las capacidades.',
     nameFirstHint: 'Primero ponle nombre al bot: al abrir esta pestaña se crea un perfil borrador (se descarta si cancelas).',
@@ -48,8 +92,6 @@ export default {
     newerGateway: 'El catálogo de capacidades necesita un gateway más reciente (reinícialo después de actualizar Janitor).',
     emptySkillsHint: '“Crear vacío” está marcado: no se instalará ninguna skill incluida.',
     defaultToolsHint: 'Dejarlos todos marcados (o ninguno) mantiene el comportamiento predeterminado de las herramientas.',
-    catalog: 'catálogo',
-    catalogInstalled: 'catálogo · instalado',
     mcpHint:
       'Los servidores configurados se copian del perfil principal; las entradas del catálogo son el menú MCP incluido. Las que necesitan claves API pasan primero por la configuración (las credenciales siguen la opción de claves compartidas).',
     creating: 'Creando…',
@@ -184,6 +226,10 @@ export default {
     openChatFailedMessage: 'Vuelve a intentarlo.',
     openGateways: 'Abrir gateways',
     chatEmpty: 'Escribe algo para empezar.',
+    chatEmptyAsk: name => `¿En qué quieres que trabaje ${name}?`,
+    openReasonParked: name => `${name} no se está ejecutando en esta máquina ahora mismo: vuelve a intentarlo en un momento.`,
+    openReasonUnreachable: 'No se pudo llegar a la máquina donde se ejecuta: comprueba que esté encendida y conectada.',
+    openReasonTimeout: name => `${name} tardó demasiado en responder: vuelve a intentarlo.`,
     kickoff: '¡Hola! Cuéntame sobre ti.'
   },
   avatar: {
@@ -290,29 +336,7 @@ export default {
     answerTo: member => `Responder a @${member}`
   },
   tools: {
-    installHint: name => `Instalar “${name}” y añadirla a la lista de arriba`,
-    installed: name => `Skill “${name}” instalada`,
-    installFailed: name => `Falló la instalación de “${name}”`,
-    searchHint: 'Buscando en la comunidad y en fuentes conocidas; puede tardar unos 10 s…',
-    resizeHint: 'Arrastra la esquina para cambiar el tamaño.',
-    addServerFailed: 'No se pudo añadir el servidor',
-    noTarget: 'No hay perfil de destino',
-    setKeyFailed: key => `No se pudo guardar ${key}`,
-    configured: name => `${name} configurado`,
-    authenticated: name => `${name} autenticado`,
-    testFailed: 'Falló la prueba del servidor después de configurarlo',
-    completeSignIn: 'Completa el inicio de sesión en tu navegador...',
-    needsSetup: keys => `necesita configuración (${keys}): reinicia el gateway para activar la configuración desde la app`,
-    setUpDone: 'configurado ✓',
-    saveTest: 'Guardar y probar',
-    authorizing: 'Autorizando…',
-    working: 'Trabajando…',
-    setupFailed: 'Falló la configuración',
-    signIn: 'Iniciar sesión…',
-    setUp: 'Configurar…',
-    skillsHub: 'Skills Hub',
     filterSkills: 'Filtrar skills…',
-    searchHub: 'Buscar en el hub (comunidad y fuentes conocidas)…',
     noMcpServers: 'No hay servidores MCP configurados ni en el catálogo.'
   },
   screen: {
@@ -345,6 +369,21 @@ export default {
     portalNotInstalled: 'No instalada en el host',
     portalUnsupported: 'No disponible en este host',
     portalUnavailable: 'Actualiza el Janitor del bot para usar Pantalla',
+    portalUnavailableManaged: 'Pantalla todavía no está disponible en esta versión gestionada de Janitor',
+    managedNotIncludedTitle: 'Pantalla no está incluida en este bot',
+    managedNotIncludedBody:
+      'El servicio gestionado de Nous incluye Pantalla en los bots con 8 GB de memoria o más. No se puede instalar en un bot más pequeño.',
+    placementSandbox: sandbox => `Pantalla se ejecuta dentro del sandbox ${sandbox}, junto a la terminal`,
+    imageSwitchTitle: 'Hay una imagen de sandbox nueva',
+    imageSwitchBody: (current, next) =>
+      `Tu sandbox todavía usa ${current}, que no tiene escritorio. Cambiar a ${next} recrea el contenedor la próxima vez que el bot use su terminal: los archivos de /root y /workspace se quedan en esta máquina y los paquetes instalados dentro del contenedor se reinstalan cuando hagan falta.`,
+    imageSwitchApprove: 'Cambiar de imagen',
+    imageSwitchKeep: 'Mantener la imagen actual',
+    needsHttps:
+      'Las pantallas de los bots necesitan una conexión segura. Abre la Webapp por HTTPS, o mediante un túnel SSH a 127.0.0.1, para ver esta.',
+    holderAgent: 'Bot',
+    holderYou: 'Tú',
+    holderViewer: 'Espectador',
     unavailableTitle: 'Pantalla necesita una versión más reciente de Janitor',
     autoOpenMenu: 'Abrir Pantalla cuando el bot la use',
     autoOpenOnToast: name => `La Pantalla de ${name} se abre cuando empieza a usar su escritorio`,

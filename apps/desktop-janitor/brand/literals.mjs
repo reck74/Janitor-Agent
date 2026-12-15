@@ -38,25 +38,12 @@ export const LITERALS = {
     ["label: 'Actual Size',", "label: 'Tamaño real',"],
     ["label: 'Zoom In',", "label: 'Acercar',"],
     ["label: 'Zoom Out',", "label: 'Alejar',"],
-    ["label: 'Window',", "label: 'Ventana',"],
     ["label: 'Help',", "label: 'Ayuda',"],
     // — update hand-off dialogs —
-    ["title: 'Hermes update',", "title: 'Actualización de Janitor',", 2],
-    ["message: 'The update finished, but needs one more step',", "message: 'La actualización terminó, pero falta un paso más',"],
-    ['message: "Hermes couldn\'t finish updating",', "message: 'Janitor no pudo terminar la actualización',"],
-    [
-      '"You\'re still on the previous version and can keep using it. Try the update again, or open the update log to report the problem.\\n\\n" +',
-      "'Janitor se abrió igualmente y puedes seguir usándolo. Vuelve a intentar la actualización o abre el registro de actualización para informar del problema.\\n\\n' +"
-    ],
-    ['`Details: ${result.message}`', '`Detalles: ${result.message}`'],
-    ["buttons: ['Try again', 'Open log', 'Close'],", "buttons: ['Reintentar', 'Abrir registro', 'Cerrar'],"],
-    // — plugin compatibility dialog —
-    ["buttons: ['Open Plugins', 'OK'],", "buttons: ['Abrir plugins', 'Aceptar'],"],
     // — file dialogs —
     ["title: 'Save Image',", "title: 'Guardar imagen',"],
-    ["'Save File'", "'Guardar archivo'", 3],
+    ["'Save File'", "'Guardar archivo'"],
     ["title: options?.title || 'Add context',", "title: options?.title || 'Añadir contexto',"],
-    ["title: options?.title || 'Save',", "title: options?.title || 'Guardar',"],
     ["title: 'Choose default project directory',", "title: 'Elegir directorio de proyecto predeterminado',"],
     // — boot progress (rendered verbatim by the onboarding overlay) —
     ["message: 'Waiting to start Hermes backend',", "message: 'Esperando para iniciar el backend de Janitor',"],
@@ -71,6 +58,68 @@ export const LITERALS = {
     ],
     ["'Restarting Hermes to load the updated app…'", "'Reiniciando Janitor para cargar la app actualizada…'"],
     // — update hand-off progress (F1-21b; shown by the updates overlay before the app quits) —
+    ["advanceBootProgress('runtime.external', `Using ${backend.label}`", "advanceBootProgress('runtime.external', `Usando ${backend.label}`"],
+    ["message: 'Restarting desktop connection',", "message: 'Reiniciando la conexión de escritorio',"],
+    ["'Resolving Hermes backend'", "'Buscando el backend de Janitor'", 2],
+    ["'Resolving Hermes runtime'", "'Buscando el entorno de ejecución de Janitor'"],
+    ['message: `Desktop boot failed: ${message}`,', 'message: `Falló el inicio de la app: ${message}`,'],
+    ["'Starting Hermes gateway...'", "'Iniciando el gateway de Janitor…'"],
+    ["message: 'Hermes gateway is ready',", "message: 'El gateway de Janitor está listo',"],
+    // — renderer crash recovery page —
+    ["title: 'Hermes desktop UI was terminated',", "title: 'La interfaz de Janitor se cerró inesperadamente',"],
+    [
+      'errorDescription: `The desktop UI process was terminated unexpectedly (reason: ${reason}${exit}). Your sessions and the background gateway are unaffected — reload to continue.`,',
+      'errorDescription: `El proceso de la interfaz se cerró inesperadamente (motivo: ${reason}${exit}). Tus sesiones y el gateway en segundo plano no se vieron afectados; recarga para continuar.`,'
+    ],
+    [
+      "errorDescription: 'The desktop renderer crashed repeatedly (Windows STATUS_STACK_BUFFER_OVERRUN / 0xC0000409). GPU fallback could not recover the window.',",
+      "errorDescription: 'La interfaz se cerró repetidamente (Windows STATUS_STACK_BUFFER_OVERRUN / 0xC0000409). El modo sin aceleración gráfica no pudo recuperar la ventana.',"
+    ],
+    ["errorDescription: 'The desktop renderer failed to load repeatedly after the update.',", "errorDescription: 'La interfaz no se pudo cargar varias veces seguidas después de la actualización.',"],
+    [
+      'errorDescription: `The desktop renderer bundle is incomplete after the last update (${tornAssets.length} missing file(s)).`,',
+      'errorDescription: `A la interfaz le faltan archivos después de la última actualización (${tornAssets.length} archivo(s)).`,'
+    ],
+    // The repair command shown on the error page (renderer-load-error-page.ts prints it).
+    ["repairHint: 'hermes desktop --force-build',", "repairHint: 'janitor desktop --force-build',", 3],
+    ['`, exit code ${String(details.exitCode)}`', '`, código de salida ${String(details.exitCode)}`'],
+    // — open-in-terminal result shown to the user —
+    ["error: 'Hermes is not installed yet' }", "error: 'Janitor aún no está instalado' }"]
+  ],
+
+  'electron/window-menu.ts': [
+    ["label: 'Window',", "label: 'Ventana',"],
+    ["label: 'Close',", "label: 'Cerrar',"]
+  ],
+
+  // Update hand-off dialogs (moved out of main.ts).
+  'electron/update-handoff-report.ts': [
+    ["title: 'Hermes update',", "title: 'Actualización de Janitor',", 4],
+    ["message: 'Hermes updated, but some follow-up steps need another try',", "message: 'Janitor se actualizó, pero algunos pasos posteriores deben repetirse',"],
+    [
+      'detail: `${result.warnings.join(\'\\n\')}\\n\\nHermes retries them on the next launch or the next update.`',
+      'detail: `${result.warnings.join(\'\\n\')}\\n\\nJanitor los reintenta en el próximo inicio o en la próxima actualización.`'
+    ],
+    ["message: 'The update finished, but needs one more step',", "message: 'La actualización terminó, pero falta un paso más',"],
+    ['message: explained?.message ?? "Hermes couldn\'t finish updating",', "message: explained?.message ?? 'Janitor no pudo terminar la actualización',"],
+    [
+      '"You\'re still on the previous version and can keep using it. Try the update again, or open the update log to report the problem.\\n\\n" +',
+      "'Sigues en la versión anterior y puedes seguir usándola. Vuelve a intentar la actualización o abre el registro de actualización para informar del problema.\\n\\n' +"
+    ],
+    ['`Details: ${result.message}`', '`Detalles: ${result.message}`'],
+    [': `${explained.detail}\\n\\nDetails: ${result.message}`,', ': `${explained.detail}\\n\\nDetalles: ${result.message}`,'],
+    [
+      "buttons: explained === null ? ['Try again', 'Open log', 'Close'] : ['Update settings', 'Open log', 'Close'],",
+      "buttons: explained === null ? ['Reintentar', 'Abrir registro', 'Cerrar'] : ['Ajustes de actualización', 'Abrir registro', 'Cerrar'],"
+    ]
+  ],
+
+  'electron/save-text-file.ts': [["title: options?.title || 'Save',", "title: options?.title || 'Guardar',"]],
+
+  'electron/gateway-file-download.ts': [["title: 'Save File'", "title: 'Guardar archivo'", 2]],
+
+  // Update hand-off progress (F1-21b; shown by the updates overlay before the app quits).
+  'electron/updater/checkout.ts': [
     [
       "'Updating Hermes — this window will close and the updater will open. Don’t reopen Hermes yourself; it restarts automatically when the update finishes.',",
       "'Actualizando Janitor: esta ventana se cerrará y se abrirá el actualizador. No vuelvas a abrir Janitor; se abre solo cuando termina la actualización.',"
@@ -78,43 +127,18 @@ export const LITERALS = {
     [
       "'Updating Hermes — this window will close. Don’t reopen Hermes yourself; it restarts automatically when the update finishes.',",
       "'Actualizando Janitor: esta ventana se cerrará. No vuelvas a abrir Janitor; se abre solo cuando termina la actualización.',"
-    ],
-    ["advanceBootProgress('runtime.external', `Using ${backend.label}`", "advanceBootProgress('runtime.external', `Usando ${backend.label}`"],
-    ["message: 'Hermes runtime is ready',", "message: 'El entorno de ejecución de Janitor está listo',"],
-    ["message: 'Restarting desktop connection',", "message: 'Reiniciando la conexión de escritorio',"],
-    ["'Resolving Hermes backend'", "'Buscando el backend de Janitor'", 2],
-    ['`Connecting to remote Hermes backend at ${remote.baseUrl}`', '`Conectando al backend remoto de Janitor en ${remote.baseUrl}`'],
-    ["message: 'Remote Hermes backend is ready',", "message: 'El backend remoto de Janitor está listo',"],
-    ["'Resolving Hermes runtime'", "'Buscando el entorno de ejecución de Janitor'"],
-    ["message: 'Attached to the running Hermes backend',", "message: 'Conectado al backend de Janitor en ejecución',"],
-    [
-      "advanceBootProgress('backend.spawn', `Starting Hermes backend via ${backend.label}`",
-      "advanceBootProgress('backend.spawn', `Iniciando el backend de Janitor (${backend.label})`"
-    ],
-    ['message: `Hermes backend failed to start: ${error.message}`,', 'message: `El backend de Janitor no pudo iniciarse: ${error.message}`,'],
-    ["'Waiting for Hermes backend to launch'", "'Esperando a que arranque el backend de Janitor'"],
-    ["'Waiting for Hermes backend to become ready'", "'Esperando a que el backend de Janitor esté listo'"],
-    [
-      "message: 'Hermes backend is ready. Finalizing desktop startup',",
-      "message: 'El backend de Janitor está listo. Terminando de iniciar la app',"
-    ],
-    ['message: `Desktop boot failed: ${message}`,', 'message: `Falló el inicio de la app: ${message}`,'],
-    // The managed-runtime label is interpolated into the spawn message above.
-    ['label: `Hermes at ${ACTIVE_HERMES_ROOT}`,', 'label: `Janitor en ${ACTIVE_HERMES_ROOT}`,'],
-    // — renderer crash recovery page —
-    ["title: 'Hermes desktop UI was terminated',", "title: 'La interfaz de Janitor se cerró inesperadamente',"],
-    [
-      '`The desktop UI process was terminated unexpectedly (reason: ${reason}${exit}). ` +',
-      '`El proceso de la interfaz se cerró inesperadamente (motivo: ${reason}${exit}). ` +'
-    ],
-    [
-      "'Your sessions and the background gateway are unaffected — reload to continue.',",
-      "'Tus sesiones y el gateway en segundo plano no se vieron afectados; recarga para continuar.',"
-    ],
-    ['`, exit code ${String(details.exitCode)}`', '`, código de salida ${String(details.exitCode)}`'],
-    // — open-in-terminal result shown to the user —
-    ["error: 'Hermes is not installed yet' }", "error: 'Janitor aún no está instalado' }"]
+    ]
   ],
+
+  // Boot progress of a remote primary backend (rendered verbatim by the onboarding overlay).
+  'electron/primary-remote-startup.ts': [
+    ['`Connecting to remote Hermes backend at ${remote.baseUrl}`', '`Conectando al backend remoto de Janitor en ${remote.baseUrl}`'],
+    ["message: 'Remote Hermes backend is ready',", "message: 'El backend remoto de Janitor está listo',"]
+  ],
+
+  // The managed-runtime label, interpolated into the boot progress line
+  // (`Using ${backend.label}`, main.ts).
+  'electron/source-backend.ts': [['label: `Hermes at ${root}`,', 'label: `Janitor en ${root}`,']],
 
   'electron/quit-guard.ts': [
     ["buttons: backendOwned ? ['Keep Running', 'Quit Anyway'] : ['Cancel', 'Quit'],", "buttons: backendOwned ? ['Seguir ejecutando', 'Salir de todos modos'] : ['Cancelar', 'Salir'],"],
@@ -124,8 +148,8 @@ export const LITERALS = {
       "'Salir detiene al agente a mitad de turno. Se pierde todo lo que aún no haya terminado de escribir.'"
     ],
     [
-      "'The agent keeps running on the remote backend. Quitting only closes Hermes on this computer; reconnect later to see the results.'",
-      "'El agente sigue ejecutándose en el backend remoto. Salir solo cierra Janitor en este equipo; vuelve a conectarte más tarde para ver los resultados.'"
+      "'The agent keeps running on the gateway. Quitting only closes Hermes on this computer; reconnect later to see the results.'",
+      "'El agente sigue ejecutándose en el gateway. Salir solo cierra Janitor en este equipo; vuelve a conectarte más tarde para ver los resultados.'"
     ],
     [
       "work.count === 1 ? 'Hermes is still working on 1 chat.' : `Hermes is still working on ${work.count} chats.`",
@@ -137,27 +161,6 @@ export const LITERALS = {
     ["tray.setToolTip('Hermes')", "tray.setToolTip('Janitor')"],
     ["{ label: 'Show Hermes', click: restore }", "{ label: 'Mostrar Janitor', click: restore }"],
     ["{ label: 'Quit Hermes', click: () => app.quit() }", "{ label: 'Salir de Janitor', click: () => app.quit() }"]
-  ],
-
-  'electron/plugin-compat-notice.ts': [
-    ["title: 'Some plugins were turned off',", "title: 'Se desactivaron algunos plugins',"],
-    [
-      'message: `These plugins were built for an older Hermes and were turned off: ${nameList}. Hermes works normally without them.`,',
-      'message: `Estos plugins se crearon para una versión anterior de Janitor y se desactivaron: ${nameList}. Janitor funciona con normalidad sin ellos.`,'
-    ],
-    [
-      'detail: `Look for an updated version of each plugin or ask its author.\\n\\n${list}`',
-      'detail: `Busca una versión actualizada de cada plugin o consulta a su autor.\\n\\n${list}`'
-    ],
-    ["title: 'Some plugins need an update',", "title: 'Algunos plugins necesitan una actualización',"],
-    [
-      'message: `These plugins were built for an older Hermes and will stop working on ${report.removal_date}: ${nameList}.`,',
-      'message: `Estos plugins se crearon para una versión anterior de Janitor y dejarán de funcionar el ${report.removal_date}: ${nameList}.`,'
-    ],
-    [
-      "detail: `Look for an updated version or ask the plugin's author before then.\\n\\n${list}`",
-      'detail: `Busca una versión actualizada o consulta al autor del plugin antes de esa fecha.\\n\\n${list}`'
-    ]
   ],
 
   'electron/bootstrap-failure-copy.ts': [
@@ -214,15 +217,16 @@ export const LITERALS = {
     ['`its files were locked.</p><ul>${items}</ul>`', '`sus archivos estaban bloqueados.</p><ul>${items}</ul>`'],
     ["'Hermes couldn\\u2019t start the desktop UI'", "'Janitor no pudo iniciar la interfaz'"],
     ["'The desktop renderer failed to load.'", "'No se pudo cargar la interfaz de escritorio.'"],
-    [
-      '`<p>Repair with: <code>hermes desktop --force-build</code></p>`',
-      '`<p>Repárala con: <code>janitor desktop --force-build</code></p>`'
-    ],
     ['<html lang="en">', '<html lang="es">'],
     [
-      '<p>If this keeps happening, check <code>logs/desktop.log</code> and try\n  <code>hermes desktop --force-build</code>, then restart the app.</p>',
-      '<p>Si sigue ocurriendo, revisa <code>logs/desktop.log</code> y prueba\n  <code>janitor desktop --force-build</code>; luego reinicia la app.</p>'
-    ]
+      '`<p>Repair with: <code>${escapeHtml(details.repairHint)}</code></p>`',
+      '`<p>Repárala con: <code>${escapeHtml(details.repairHint)}</code></p>`'
+    ],
+    [
+      '`check <code>logs/desktop.log</code> and try\\n  <code>${escapeHtml(details.repairHint)}</code>, then restart the app.`',
+      '`revisa <code>logs/desktop.log</code> y prueba\\n  <code>${escapeHtml(details.repairHint)}</code>; luego reinicia la app.`'
+    ],
+    ["'check <code>logs/desktop.log</code> and restart the app.'", "'revisa <code>logs/desktop.log</code> y reinicia la app.'"],
   ],
 
   'electron/notification-ipc.ts': [["title: payload?.title || 'Hermes',", "title: payload?.title || 'Janitor',"]],
@@ -240,20 +244,21 @@ export const LITERALS = {
 
   'electron/update-marker.ts': [
     [
-      'message: `An update is already running (PID ${owner.pid}, started ${elapsed} ago). Wait for it to finish, then try again.`',
-      'message: `Ya hay una actualización en curso (PID ${owner.pid}, iniciada hace ${elapsed}). Espera a que termine y vuelve a intentarlo.`'
+      'return `An update is already running (PID ${owner.pid}, started ${elapsed} ago). Wait for it to finish, then try again.`',
+      'return `Ya hay una actualización en curso (PID ${owner.pid}, iniciada hace ${elapsed}). Espera a que termine y vuelve a intentarlo.`'
     ]
   ],
 
   // ---- P8: renderer chrome that bypasses i18n ----
 
-  'src/components/chat/intro.tsx': [["const WORDMARK = 'HERMES AGENT'", "const WORDMARK = 'JANITOR'"]],
   'src/components/pane-shell/tree/renderer/tree-group.tsx': [['cursor prefix={1} text="HERMES" />', 'cursor prefix={1} text="JANITOR" />']],
   'src/app/contrib/context.tsx': [['cursor prefix={1} text="HERMES" />', 'cursor prefix={1} text="JANITOR" />']],
   // «Obtener el instalador» / «Abrir la página de descarga»: the Janitor app is downloaded from the
   // fork's releases, never from upstream's site (which installs Hermes).
-  'src/app/updates-overlay.tsx': [["const INSTALLER_URL = 'https://hermes-agent.nousresearch.com/'", "const INSTALLER_URL = 'https://github.com/reck74/Janitor-Agent/releases/latest'"]],
-  'src/app/settings/about-settings.tsx': [["const RELEASE_NOTES_URL = 'https://github.com/NousResearch/hermes-agent/releases'", "const RELEASE_NOTES_URL = 'https://github.com/reck74/Janitor-Agent/releases'"], ["const INSTALLER_URL = 'https://hermes-agent.nousresearch.com/'", "const INSTALLER_URL = 'https://github.com/reck74/Janitor-Agent/releases/latest'"]],
+  'src/components/update-status.tsx': [
+    ["const RELEASE_NOTES_URL = 'https://github.com/NousResearch/hermes-agent/releases'", "const RELEASE_NOTES_URL = 'https://github.com/reck74/Janitor-Agent/releases'"],
+    ["const INSTALLER_URL = 'https://hermes-agent.nousresearch.com/'", "const INSTALLER_URL = 'https://github.com/reck74/Janitor-Agent/releases/latest'"]
+  ],
   // F1-21b / Nous links (brand/inventory/nous-urls.tsv, decisions a and b).
   // «Obtener clave» of the custom-endpoint option pointed at a section of upstream's README; no link.
   'src/components/onboarding/index.tsx': [
@@ -271,15 +276,13 @@ export const LITERALS = {
   'src/app/messaging/telegram-qr-setup.tsx': [
     ['startTelegramOnboarding(undefined, scopeProfile)', "startTelegramOnboarding('Janitor', scopeProfile)"]
   ],
-  // /topup (Nous balance and billing) leaves the slash palette and /help, like
+  // /billing (Nous balance and plan; v1.0.4 folds /topup and /subscription
+  // into it as aliases) leaves the slash palette and /help, like
   // /login already does (plan 2.2: Nous account flows hidden). The offline
   // registry row decides, because a non-null row is never overridden by the
   // live catalog (desktop-slash-commands.ts, REGISTRY_OFFERED_NAMES).
   'src/lib/desktop-slash-registry.json': [
-    ['"/topup": null,', '"/topup": "settings",'],
-    // F1-19: /subscription (alias /upgrade) is the Nous plan page; hidden like /topup.
-    ['"/subscription": null,', '"/subscription": "advanced",'],
-    ['"/upgrade": null,', '"/upgrade": "advanced",'],
+    ['"/billing": null,', '"/billing": "settings",'],
     // /debug uploads logs (conversation text) to a public paste service or to
     // Nous staff storage and says to share the links with the Hermes team: an
     // upstream support flow. `janitor debug share --local` stays in the terminal.
@@ -294,8 +297,8 @@ export const LITERALS = {
       '`${command} no está en la paleta de comandos de la app. Usa el control de la app que corresponda o la terminal.`'
     ],
     [
-      '\'Voice chat lives in the composer here: click the microphone button and choose "Start voice chat" (or press Ctrl+B).\'',
-      "'El chat de voz está en el compositor: pulsa el micrófono y elige «Iniciar conversación de voz» (o Ctrl+B).'"
+      '\'Voice chat lives in the composer here: click the microphone button and choose "Start voice chat", or use the voice shortcut from Settings → Keyboard Shortcuts.\',',
+      "'El chat de voz está en el compositor: pulsa el micrófono y elige «Iniciar conversación de voz», o usa el atajo de voz de Ajustes → Atajos de teclado.',"
     ],
     ['`${command} is only used from messaging platforms.`', '`${command} solo se usa desde las plataformas de mensajería.`'],
     ['`${command} is managed from the desktop sidebar.`', '`${command} se gestiona desde la barra lateral de la app.`'],
@@ -306,26 +309,15 @@ export const LITERALS = {
     ["meta: 'Cycle to the next desktop theme'", "meta: 'Pasar al siguiente tema'"],
     ["${theme.name === activeThemeName ? ' (current)' : ''}", "${theme.name === activeThemeName ? ' (actual)' : ''}"]
   ],
-  'src/app/chat/composer/hooks/use-slash-completions.ts': [["display: 'Browse all sessions…',", "display: 'Ver todas las sesiones…',"]],
   'src/app/session/hooks/use-prompt-actions/slash.ts': [
     ['`/${name} is not available in the desktop app.`', '`/${name} no está disponible en la app.`', 2]
   ],
-  'src/components/assistant-ui/thread/status.tsx': [["label={hint || 'Hermes is working'}", "label={hint || 'Janitor está trabajando'}"]],
   'src/components/assistant-ui/thread/message-reactions.tsx': [['title="Reacted by Hermes"', 'title="Reacción de Janitor"']],
   'src/main.tsx': [["document.title = 'Hermes HUD'", "document.title = 'Janitor HUD'"]],
-  'src/components/intro-reveal/intro-root.tsx': [["document.title = 'Hermes'", "document.title = 'Janitor'"]],
-  'src/components/onboarding-chat/setup-profile.ts': [
-    // Title of the welcome chat (stored as the session title).
-    ["export const SETUP_CHAT_TITLE = 'Welcome to Hermes'", "export const SETUP_CHAT_TITLE = 'Bienvenido a Janitor'"],
-    // Model-facing prompts: the agent must not call itself Hermes.
-    ['`You are Hermes. The user', '`You are Janitor. The user'],
-    ['a piece of the Hermes app itself', 'a piece of the Janitor app itself'],
-    ['never touch the Hermes install itself', 'never touch the Janitor install itself']
-  ],
   // F1-08/F1-10: English renderer literals seen on a fresh install.
   'src/lib/model-status-label.ts': [
     // Provider titles in the first-run picker and the model pill.
-    ["  anthropic: 'Anthropic API Key',", "  anthropic: 'Anthropic (clave API)',"],
+    ["  anthropic: 'Anthropic Account',", "  anthropic: 'Cuenta de Anthropic',"],
     [
       "  'claude-code': 'Anthropic OAuth: Required Extra Usage Credits to Use Subscription',",
       "  'claude-code': 'Anthropic OAuth: requiere créditos de uso adicional para usar la suscripción',"
@@ -336,9 +328,27 @@ export const LITERALS = {
   // absent, so the English fallback label renders).
   'src/app/settings/constants.ts': [["    label: 'Browser',", "    label: 'Navegador',"]],
   // Composer "+" button label.
-  'src/app/chat/index.tsx': [["        label: 'Add context',", "        label: 'Añadir contexto',"]],
-  // Boot overlay decode word ("CONE" stays legible via prefix={4}).
-  'src/components/gateway-connecting-overlay.tsx': [["const TEXT = 'CONNECTING'", "const TEXT = 'CONECTANDO'"]],
+  'src/app/chat/use-chat-bar-state.ts': [["        label: 'Add context',", "        label: 'Añadir contexto',"]],
+  // F10-43: the redesign names Capabilities "Hermes Market" in hardcoded
+  // literals (the catalog rule `market` covers the i18n copy); same Spanish name.
+  'src/app/chat/route-tile.tsx': [["    label: () => 'Hermes Market'", "    label: () => 'Capacidades'"]],
+  'src/app/chat/sidebar/simplified-global-nav.tsx': [
+    ["      label: 'Hermes Market',", "      label: 'Capacidades',"],
+    // Product wordmark at the head of the redesign's navigation.
+    ['<span className="portal-nav-brand">Hermes Agent</span>', '<span className="portal-nav-brand">Janitor</span>']
+  ],
+  'src/app/command-palette/index.tsx': [["const REDESIGN_CAPABILITIES_LABEL = 'Hermes Market'", "const REDESIGN_CAPABILITIES_LABEL = 'Capacidades'"]],
+  'src/app/overlays/page-header-skeleton.tsx': [["    capabilities: { title: 'Hermes Market', tabs: true },", "    capabilities: { title: 'Capacidades', tabs: true },"]],
+  'src/app/capabilities/index.tsx': [["!catalogDrilldown ? 'Hermes Market' : undefined,", "!catalogDrilldown ? 'Capacidades' : undefined,"]],
+  'src/app/capabilities/catalog/catalog-drilldown.tsx': [["const MARKET_TITLE = 'Hermes Market'", "const MARKET_TITLE = 'Capacidades'"]],
+  // Spoken by the live voice when a hand-off to the agent fails.
+  'src/app/chat/composer/hooks/use-voice-live-conversation.ts': [
+    ["session.speak(delegationId, 'Sorry, I could not reach Hermes for that request.')", "session.speak(delegationId, 'Lo siento, no pude contactar con Janitor para esa petición.')"]
+  ],
+  // Directive #17, Spanish by default: v1.0.4 follows the OS language when the
+  // user has not chosen one (resolveInitialLocale). Janitor starts in Spanish;
+  // an explicit choice still wins (P4 sets DEFAULT_LOCALE to 'es').
+  'src/i18n/languages.ts': [["  return osPreferredLocale(osLocale) ?? DEFAULT_LOCALE\n}", "  return DEFAULT_LOCALE\n}"]],
   // Capabilities ▸ Plugins descriptions of the bundled plugins.
   'src/plugins/kanban/plugin.tsx': [
     [
@@ -357,15 +367,6 @@ export const LITERALS = {
       "    'Bot Mode — a one-chat-per-agent roster with avatars, routines, group chats, and bot-to-bot messaging. Ships with the app; disable here if unwanted.',",
       "    'Modo Bot: una lista con un chat por agente, avatares, rutinas, chats de grupo y mensajes entre bots. Viene con la app; desactívalo aquí si no lo quieres.',"
     ]
-  ],
-  'src/store/onboarding-script.ts': [
-    // Onboarding runbook/persona sent to the model.
-    ['that Hermes installs and runs locally', 'that Janitor installs and runs locally', 2],
-    ['"You are Hermes, and this is a brand-new user', '"You are Janitor, and this is a brand-new user'],
-    ['you are Hermes, one thing, talking to them', 'you are Janitor, one thing, talking to them'],
-    ['so Hermes can connect to them later', 'so Janitor can connect to them later'],
-    ['Hermes can build pieces of its own interface', 'Janitor can build pieces of its own interface'],
-    ['a piece of the Hermes interface', 'a piece of the Janitor interface']
   ]
 }
 

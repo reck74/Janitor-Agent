@@ -365,3 +365,370 @@ export function rewriteLiterals(source, literals, rewrite) {
 
   return out
 }
+
+// ---- catalog linker ---------------------------------------------------------
+//
+// Since v1.0 a desktop locale is a root module (es.ts, en.ts) that composes
+// many sibling modules (`boot: esBoot.boot`, `...esNotices`,
+// `approval: esApproval`, `simplifiedAgents: simplifiedAgentsCopy['es']`).
+// linkCatalog follows those references statically and returns the catalog as
+// the app sees it: every key path and every literal, each with the file that
+// holds it. References to non-relative imports (`@/app/...`) stay opaque.
+
+const posixDirname = file => file.split('/').slice(0, -1).join('/')
+
+function resolveImport(fromFile, specifier, exists) {
+  const base = [...posixDirname(fromFile).split('/'), ...specifier.split('/')].reduce((parts, part) => {
+    if (part === '..') parts.pop()
+    else if (part !== '.' && part !== '') parts.push(part)
+
+    return parts
+  }, [])
+  const stem = base.join('/')
+
+  return [`${stem}.ts`, `${stem}.tsx`, `${stem}/index.ts`].find(exists) ?? null
+}
+
+function importsOf(tokens, source) {
+  // import { a, b as c } from './x'  →  local name → { specifier, imported }
+  const map = new Map()
+
+  for (let k = 0; k < tokens.length; k++) {
+    if (tokens[k].type !== 'ident' || tokens[k].value !== 'import' || tokens[k + 1]?.value !== '{') continue
+    const names = []
+    let j = k + 2
+
+    while (j < tokens.length && tokens[j].value !== '}') {
+      if (tokens[j].type === 'ident' && tokens[j].value !== 'type' && tokens[j].value !== 'as') {
+        if (tokens[j - 1]?.value === 'as') names[names.length - 1].local = tokens[j].value
+        else names.push({ imported: tokens[j].value, local: tokens[j].value })
+      }
+      j++
+    }
+
+    const from = tokens[j + 1]
+    const spec = tokens[j + 2]
+
+    if (from?.value === 'from' && spec?.type === 'string') {
+      const specifier = source.slice(spec.inner[0], spec.inner[1])
+
+      for (const n of names) map.set(n.local, { specifier, imported: n.imported })
+    }
+  }
+
+  return map
+}
+
+function matchingClose(tokens, open) {
+  let depth = 0
+
+  for (let k = open; k < tokens.length; k++) {
+    const v = tokens[k].type === 'punct' ? tokens[k].value : null
+
+    if (v === '{' || v === '[' || v === '(') depth++
+    else if (v === '}' || v === ']' || v === ')') {
+      depth--
+      if (depth === 0) return k
+    }
+  }
+
+  throw new Error('unbalanced brackets')
+}
+
+/** Index of the `{` that opens `const NAME … = {` in `tokens`, or -1. */
+function constObjectStart(tokens, name) {
+  for (let k = 0; k < tokens.length - 1; k++) {
+    if (tokens[k].value !== 'const' || tokens[k + 1].value !== name) continue
+    let j = k + 2
+    let depth = 0
+
+    for (; j < tokens.length; j++) {
+      const v = tokens[j].value
+
+      if (v === '(' || v === '[' || v === '{' || v === '<') depth++
+      else if (v === ')' || v === ']' || v === '}' || v === '>') depth--
+      else if (v === '=' && depth === 0) break
+    }
+
+    return tokens[j + 1]?.value === '{' ? j + 1 : -1
+  }
+
+  return -1
+}
+
+/**
+ * Link the object literal `exportName` of `rootFile`. `readSource(file)`
+ * returns the text of a file relative to the app dir, or null.
+ * Returns { keys: [{ path, file }], values: [{ path, file, kind, start, end, segments, text }] }.
+ * Value paths are unique (`path~2` for the second literal of one leaf), in
+ * composition order, so they are stable for a given tree.
+ */
+export function linkCatalog(readSource, rootFile, exportName) {
+  const cache = new Map()
+  const keys = []
+  const values = []
+  const seen = new Map()
+
+  const load = file => {
+    if (!cache.has(file)) {
+      const source = readSource(file)
+      const tokens = source === null ? null : tokenize(source)
+
+      cache.set(file, source === null ? null : { source, tokens, imports: importsOf(tokens, source) })
+    }
+
+    return cache.get(file)
+  }
+
+  const exists = file => load(file) !== null
+
+  const unique = p => {
+    const n = seen.get(p) ?? 0
+    seen.set(p, n + 1)
+
+    return n === 0 ? p : `${p}~${n + 1}`
+  }
+
+  const join = parts => parts.filter(Boolean).join('.')
+
+  // Link const `name` of `file`, then keep the sub-tree under `accessors`,
+  // re-rooted at `base`.
+  function linkRef(file, name, accessors, base, stack, scratch) {
+    const unit = load(file)
+    let target = { file, name }
+
+    if (constObjectStart(unit.tokens, name) < 0) {
+      const imported = unit.imports.get(name)
+
+      if (!imported || !imported.specifier.startsWith('.')) return
+      const resolved = resolveImport(file, imported.specifier, exists)
+
+      if (!resolved) return
+      target = { file: resolved, name: imported.imported }
+    }
+
+    const id = `${target.file}#${target.name}`
+
+    if (stack.includes(id)) throw new Error(`circular catalog reference ${[...stack, id].join(' → ')}`)
+    const sub = load(target.file)
+    const open = constObjectStart(sub.tokens, target.name)
+
+    if (open < 0) return
+    const prefix = accessors.length ? `${accessors.join('.')}.` : ''
+
+    if (!prefix) {
+      walkObject(target.file, open, base, [...stack, id], scratch)
+
+      return
+    }
+
+    // Select the sub-tree: link into scratch lists, then re-root.
+    const outer = { keys: keys.length, values: values.length }
+
+    walkObject(target.file, open, [], [...stack, id], true)
+
+    const newKeys = keys.splice(outer.keys)
+    const newValues = values.splice(outer.values)
+
+    for (const key of newKeys) {
+      if (key.path.startsWith(prefix)) keys.push({ ...key, path: join([...base, key.path.slice(prefix.length)]) })
+    }
+
+    for (const value of newValues) {
+      if (value.rawPath.startsWith(prefix)) {
+        const rawPath = join([...base, value.rawPath.slice(prefix.length)])
+
+        values.push({ ...value, rawPath, path: scratch ? rawPath : unique(rawPath) })
+      }
+    }
+  }
+
+  function readChain(file, tokens, k) {
+    // ident (. ident | [ 'str' ])*  followed by , } or )
+    if (tokens[k]?.type !== 'ident') return null
+    const chain = [tokens[k].value]
+    let j = k + 1
+
+    for (;;) {
+      if (tokens[j]?.value === '.' && tokens[j + 1]?.type === 'ident') {
+        chain.push(tokens[j + 1].value)
+        j += 2
+      } else if (tokens[j]?.value === '[' && tokens[j + 1]?.type === 'string' && tokens[j + 2]?.value === ']') {
+        const t = tokens[j + 1]
+
+        chain.push(load(file).source.slice(t.inner[0], t.inner[1]))
+        j += 3
+      } else break
+    }
+
+    const end = tokens[j]?.value
+
+    return end === ',' || end === '}' ? { chain, next: j } : null
+  }
+
+  function pushValue(file, token, base, scratch) {
+    const unit = load(file)
+    const segments = token.type === 'string' ? [token.inner] : token.chunks
+    const rawPath = join(base)
+
+    values.push({
+      rawPath,
+      path: scratch ? rawPath : unique(rawPath),
+      file,
+      kind: token.type,
+      start: token.start,
+      end: token.end,
+      segments,
+      text: segments.map(([s, e]) => unit.source.slice(s, e)).join('${…}')
+    })
+
+    if (token.type === 'template') {
+      for (const expr of token.exprs) walkExpression(file, expr, 0, expr.length, base, scratch)
+    }
+  }
+
+  // Any expression that is not an object literal or a reference: collect its
+  // literals at `base`; object literals passed as call arguments add keys.
+  function walkExpression(file, tokens, from, to, base, scratch) {
+    for (let k = from; k < to; k++) {
+      const token = tokens[k]
+
+      if (token.type === 'string' || token.type === 'template') pushValue(file, token, base, scratch)
+      else if (token.value === '{' && ['(', ',', '['].includes(tokens[k - 1]?.value)) {
+        const close = matchingClose(tokens, k)
+
+        walkObjectTokens(file, tokens, k, close, base, [], scratch)
+        k = close
+      }
+    }
+  }
+
+  function walkObject(file, open, base, stack, scratch = false) {
+    const { tokens } = load(file)
+
+    walkObjectTokens(file, tokens, open, matchingClose(tokens, open), base, stack, scratch)
+  }
+
+  function walkObjectTokens(file, tokens, open, close, base, stack, scratch) {
+    const unit = load(file)
+    let k = open + 1
+
+    while (k < close) {
+      const token = tokens[k]
+
+      if (token.value === ',') {
+        k++
+        continue
+      }
+
+      if (token.value === '...') {
+        const ref = readChain(file, tokens, k + 1)
+
+        if (ref) {
+          linkRef(file, ref.chain[0], ref.chain.slice(1), base, stack, scratch)
+          k = ref.next
+        } else k = skipExpression(tokens, k + 1, close)
+        continue
+      }
+
+      const key = token.type === 'string' ? unit.source.slice(token.inner[0], token.inner[1]) : token.value
+
+      if (token.type === 'ident' && (tokens[k + 1]?.value === ',' || k + 1 === close)) {
+        // Shorthand `{ en }`: a reference to the binding of that name.
+        const path = [...base, key]
+
+        keys.push({ path: join(path), file, start: token.start, end: token.end })
+        linkRef(file, key, [], path, stack, scratch)
+        k++
+        continue
+      }
+
+      if (tokens[k + 1]?.value !== ':') {
+        // Something this linker does not model (computed key, method).
+        k = skipExpression(tokens, k, close)
+        continue
+      }
+
+      const path = [...base, key]
+      keys.push({ path: join(path), file, start: token.start, end: token.end })
+
+      const v = k + 2
+
+      if (tokens[v]?.value === '{') {
+        const end = matchingClose(tokens, v)
+
+        walkObjectTokens(file, tokens, v, end, path, stack, scratch)
+        k = end + 1
+        continue
+      }
+
+      const ref = readChain(file, tokens, v)
+
+      if (ref) {
+        linkRef(file, ref.chain[0], ref.chain.slice(1), path, stack, scratch)
+        k = ref.next
+        continue
+      }
+
+      const end = skipExpression(tokens, v, close)
+
+      walkExpression(file, tokens, v, end, path, scratch)
+      k = end
+    }
+  }
+
+  // Index of the `,` or closing token that ends the expression at `k`.
+  function skipExpression(tokens, k, close) {
+    for (; k < close; k++) {
+      const v = tokens[k].value
+
+      if (v === ',') return k
+      if (tokens[k].type === 'punct' && (v === '{' || v === '[' || v === '(')) k = matchingClose(tokens, k)
+    }
+
+    return close
+  }
+
+  const root = load(rootFile)
+
+  if (!root) throw new Error(`${rootFile} not found`)
+  const open = constObjectStart(root.tokens, exportName)
+
+  if (open < 0) throw new Error(`${rootFile}: no \`const ${exportName} = {\``)
+  walkObject(rootFile, open, [], [`${rootFile}#${exportName}`])
+
+  return { keys, values: values.map(({ rawPath, ...rest }) => rest) }
+}
+
+/** Source offsets [start, end) of the object literal of `const name = {…}`, or null. */
+export function constRange(source, name) {
+  const tokens = tokenize(source)
+  const open = constObjectStart(tokens, name)
+
+  return open < 0 ? null : [tokens[open].start, tokens[matchingClose(tokens, open)].end]
+}
+
+const ES_SEGMENT = /(?:^|\.)es(?:$|[.~[])/
+
+/**
+ * The value literals of `source` that `scope` selects: { key: 'es' } — under
+ * an object key `es` at any depth; { const: 'es' } — inside `const es = {…}`;
+ * no scope — all of them.
+ */
+export function scopedValues(source, scope) {
+  const { values } = classifyLiterals(source)
+
+  if (!scope) return values
+
+  if (scope.key) {
+    const segment = scope.key === 'es' ? ES_SEGMENT : new RegExp(`(?:^|\\.)${scope.key}(?:$|[.~[])`)
+
+    return values.filter(v => segment.test(v.path))
+  }
+
+  const range = constRange(source, scope.const)
+
+  if (!range) throw new Error(`no \`const ${scope.const} = {\` in this file`)
+
+  return values.filter(v => v.start >= range[0] && v.end <= range[1])
+}

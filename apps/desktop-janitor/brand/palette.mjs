@@ -8,7 +8,8 @@
 //     keys too ('Skills' picks the skill icon), so the patch translates only
 //     the rendered header, never the value;
 //   - descriptions: es.ts `composer.commandDescs` when it has the command,
-//     else the engine's English text. desktopSlashDescription keeps the
+//     else the engine's English text (ENGINE_DESCRIPTIONS adds the rows the
+//     English catalog lacks, pinned to the engine text). desktopSlashDescription keeps the
 //     engine's " (usage: /cmd <hint>)" suffix verbatim, so the hint is
 //     translated here, pinned to the engine's English hint;
 //   - skill rows: the SKILL.md `description`. Janitor's own skills carry it in
@@ -55,62 +56,53 @@ export const APP_GROUPS = ['Skills', 'Commands', 'Options', 'Themes', 'Sessions'
 export const USAGE_HINTS = {
   '/new': ['[name]', '[nombre]'],
   '/save': ['<json|md|html> [filename] [redact]', '<json|md|html> [archivo] [redact]'],
-  '/prompt': ['[initial text]', '[texto inicial]'],
   '/undo': ['[N]', '[N]'],
   '/title': ['[name]', '[nombre]'],
   '/handoff': ['<platform>', '<plataforma>'],
   '/branch': ['[--here] [name]', '[--here] [nombre]'],
-  '/worktree': ['[new [name]|list|prune [--dry-run]]', '[new [nombre]|list|prune [--dry-run]]'],
   '/compress': ['[here [N] | focus topic | --preview|--dry-run]', '[here [N] | focus <tema> | --preview|--dry-run]'],
   '/rollback': ['[number] [--all]', '[número] [--all]'],
-  '/export': ['[profile] [-o output.tar.gz]', '[perfil] [-o salida.tar.gz]'],
-  '/import': ['<archive.tar.gz> [--name <name>]', '<archivo.tar.gz> [--name <nombre>]'],
   '/bg': ['<prompt>', '<prompt>'],
   '/btw': ['<question>', '<pregunta>'],
   '/journey': ['[list|delete <id>|edit <id>]', '[list|delete <id>|edit <id>]'],
   '/queue': ['[<prompt>|list|edit N <prompt>|rm N|move A B|clear]', '[<prompt>|list|edit N <prompt>|rm N|move A B|clear]'],
   '/steer': ['<prompt>', '<prompt>'],
   '/goal': [
-    '[text | draft <text> | show | gate add <cmd> | pause | resume | clear | status | wait <pid> | unwait]',
-    '[texto | draft <texto> | show | gate add <comando> | pause | resume | clear | status | wait <pid> | unwait]'
-  ],
-  '/heartbeat': [
-    '[every <interval> <prompt> | status | pause | resume | clear]',
-    '[every <intervalo> <prompt> | status | pause | resume | clear]'
+    '[text | -- <text> | draft <text> | show | add <criterion> | remove <N|all> | subgoals | gate add <cmd> | pause | resume | clear | status | wait <pid> | unwait]',
+    '[texto | -- <texto> | draft <texto> | show | add <criterio> | remove <N|all> | subgoals | gate add <comando> | pause | resume | clear | status | wait <pid> | unwait]'
   ],
   '/refine': ['[focus instructions]', '[en qué fijarse]'],
   '/review': ['[review instructions]', '[instrucciones de revisión]'],
   '/loop': [
-    '[interval] <prompt> [--times N] [--until <condition>] | status | pause | resume | stop',
-    '[intervalo] <prompt> [--times N] [--until <condición>] | status | pause | resume | stop'
+    '[interval] <prompt> [--times N] [--forever] [--later] [--until <condition>] | status | pause | resume | stop',
+    '[intervalo] <prompt> [--times N] [--forever] [--later] [--until <condición>] | status | pause | resume | stop'
   ],
   '/plan': ['[task]', '[tarea]'],
   '/moa': ['<prompt>', '<prompt>'],
-  '/subgoal': ['[text | remove N | clear]', '[texto | remove N | clear]'],
-  '/egress': ['[status]', '[status]'],
   '/context': ['[all]', '[all]'],
-  '/resume': ['[name]', '[nombre]'],
-  '/codex-runtime': ['[auto|codex_app_server]', '[auto|codex_app_server]'],
+  '/resume': ['[name|id|number | all | full | search <query>]', '[nombre|id|número | all | full | search <búsqueda>]'],
   '/personality': ['[name]', '[nombre]'],
-  '/battery': ['[on|off|status]', '[on|off|status]'],
   '/timestamps': ['[on|off|status]', '[on|off|status]'],
   '/diff': ['[staged|all|session] [--stat] [path...]', '[staged|all|session] [--stat] [ruta...]'],
-  '/focus': ['[on|off|status]', '[on|off|status]'],
   '/approvals': ['[manual|smart|off]', '[manual|smart|off]'],
   '/reasoning': ['[level|show|hide|full|clamp] [--global]', '[nivel|show|hide|full|clamp] [--global]'],
   '/skin': ['[name]', '[nombre]'],
   '/wake': ['[on|off|status]', '[on|off|status]'],
-  '/tools': ['[list|disable|enable] [name...]', '[list|disable|enable] [nombre...]'],
   '/memory': ['[pending|approve|reject|approval] [id|on|off]', '[pending|approve|reject|approval] [id|on|off]'],
-  '/pet': ['[toggle|list|scale <n>|<slug>]', '[toggle|list|scale <n>|<slug>]'],
-  '/hatch': ['[description]', '[descripción]'],
+  '/pet': ['[toggle|list|scale <n>|hatch <description>|<slug>]', '[toggle|list|scale <n>|hatch <descripción>|<slug>]'],
   '/learn': ['<what to learn from>', '<de qué aprender>'],
   '/init': ['[notes]', '[notas]'],
   '/suggestions': ['[accept|dismiss N | catalog]', '[accept|dismiss N | catalog]'],
   '/blueprint': ['[name] [slot=value ...]', '[nombre] [campo=valor ...]'],
-  '/browser': ['[connect|disconnect|status|use]', '[connect|disconnect|status|use]'],
-  '/help': ['[skills|<filter>]', '[skills|<filtro>]'],
-  '/usage': ['[reset [--force]]', '[reset [--force]]']
+  '/browser': ['[connect|disconnect|status]', '[connect|disconnect|status]'],
+  '/help': ['[<page>|skills|<filter>]', '[<página>|skills|<filtro>]'],
+  '/usage': ['[reset [--force]]', '[reset [--force]]'],
+  '/backup': [
+    '[snapshot [list|create [label]|restore <id>|prune [N]] | export [profile] [-o out.tar.gz] | import <archive.tar.gz> [--name <name>]]',
+    '[snapshot [list|create [etiqueta]|restore <id>|prune [N]] | export [perfil] [-o salida.tar.gz] | import <archivo.tar.gz> [--name <nombre>]]'
+  ],
+  '/pause': ['[reason | off]', '[motivo | off]'],
+  '/autoprune': ['[on|off|later|status]', '[on|off|later|status]']
 }
 
 // Engine commands the palette never shows with the engine's own text, and why.
@@ -118,14 +110,26 @@ export const NOT_OFFERED_BY_ENGINE_TEXT = {
   '/sessions': 'Alias of /resume in the desktop table (session picker); the engine row is never listed.'
 }
 
+// Engine commands the palette offers that have no `composer.commandDescs` key
+// in the English catalog (the palette would show the engine's English text):
+// [engine description, Spanish]. Pinned to hermes_cli/commands.py.
+export const ENGINE_DESCRIPTIONS = {
+  '/history': ['Show conversation history', 'Muestra el historial de la conversación'],
+  '/backup': [
+    'State snapshots and shareable profile archives (snapshot, export, import)',
+    'Instantáneas del estado y archivos de perfil para compartir (snapshot, export, import)'
+  ],
+  '/config': ['Show current configuration', 'Muestra la configuración actual'],
+  '/autoprune': ['Turn automatic pruning of old sessions on or off', 'Activa o desactiva la limpieza automática de sesiones antiguas'],
+  '/skills': ['Search, install, inspect, or manage skills', 'Busca, instala, inspecciona o gestiona skills']
+}
+
 // Spanish palette text for the UPSTREAM skills of janitor/catalog.yaml, by
 // catalog id. Same wording as the «Skills» screen of the Janitor desktop
 // plugin (janitor/desktop_plugin/.../plugin.js, SKILLS).
 export const SKILL_DESCRIPTIONS = {
   pdf: 'Crea, lee, une, rellena y edita PDF, con reconocimiento de texto.',
-  docx: 'Crea, lee, edita y revisa archivos .docx.',
-  xlsx: 'Crea, lee y edita libros .xlsx y archivos CSV.',
-  powerpoint: 'Crea, lee y edita presentaciones .pptx.',
+  'microsoft-office': 'Crea, lee y edita archivos de Word, PowerPoint y Excel.',
   'document-to-action-items': 'Saca obligaciones, plazos y tareas de un documento, citando dónde está cada una.',
   'weekly-review-planning': 'Repasa compromisos y trabajo parado y arma el plan de la semana.',
   'grounded-citations': 'Respalda respuestas y documentos con fuentes citadas y comprobables.',
@@ -140,7 +144,6 @@ export const SKILL_DESCRIPTIONS = {
   'test-driven-development': 'Primero la prueba que falla, luego el código, luego la limpieza.',
   'google-workspace': 'Gmail, Calendar, Drive, Docs y Sheets.',
   'email-inbox-triage': 'Prioriza la bandeja de entrada y prepara borradores sin enviar nada solo.',
-  notion: 'Páginas y bases de datos de Notion.',
   obsidian: 'Lee, busca, crea y edita notas de tu bóveda de Obsidian.',
   'computer-use': 'Controla aplicaciones del escritorio cuando no hay otra forma.',
   'apple-notes': 'Crea, busca y edita Notas de Apple.',
@@ -170,9 +173,12 @@ export function usageHintsSource() {
 }
 
 export function skillDescriptionLines(indent = '      ') {
-  return Object.entries(SKILL_DESCRIPTIONS)
-    .map(([id, text]) => `${indent}${quote(`/${id}`)}: ${quote(text)},\n`)
-    .join('')
+  const rows = [
+    ...Object.entries(ENGINE_DESCRIPTIONS).map(([command, [, es]]) => [command, es]),
+    ...Object.entries(SKILL_DESCRIPTIONS).map(([id, text]) => [`/${id}`, text])
+  ]
+
+  return rows.map(([command, text]) => `${indent}${quote(command)}: ${quote(text)},\n`).join('')
 }
 
 export function palettePatches() {
@@ -228,7 +234,7 @@ export function palettePatches() {
     },
     {
       id: 'P14-palette-skill-descs',
-      purpose: 'Spanish palette rows for the upstream skills of the Janitor catalog',
+      purpose: 'Spanish palette rows for engine commands without a catalog key and for the upstream skills of the Janitor catalog',
       file: 'src/i18n/es.ts',
       find: '    commandDescs: {\n',
       replace: `    commandDescs: {\n${skillDescriptionLines()}`,

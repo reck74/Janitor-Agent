@@ -1,136 +1,275 @@
-// P10: set Spanish catalog values by key path (brand/catalog-overrides.mjs),
-// plus the enforced "Spanish everywhere" check over the final es.ts. Pure
+// P10: Spanish for catalog leaves upstream left in English (or got wrong),
+// plus the enforced "Spanish everywhere" check over the final catalog. Pure
 // functions over source text; the patch engine decides when to write.
+//
+// Since v1.0 the Spanish catalog is a partial overlay: es.ts composes ~35
+// es_*.ts modules and defineLocale() merges the result over English, so a key
+// es lacks renders in English without any error. P10 therefore does not edit
+// the module that owns a key: it appends one object with every override to
+// es.ts and merges it over `esOverrides` (`export const es = …`). Each
+// override is checked against the composed catalogs (ts-literals.mjs
+// linkCatalog), wherever upstream keeps the key.
 
 import fs from 'node:fs'
 import path from 'node:path'
 
-import { ES_OVERRIDES, IDENTICAL_PATHS } from '../brand/catalog-overrides.mjs'
+import { ENGLISH_FALLBACK, ES_OVERRIDES, IDENTICAL_PATHS } from '../brand/catalog-overrides.mjs'
 
-import { identicalToEnglish } from './catalog-brand.mjs'
-import { classifyLiterals, literalText } from './ts-literals.mjs'
+import { linkCatalog } from './ts-literals.mjs'
 
 const IDENT = /^[A-Za-z_$][\w$]*$/
+
+export const ES_FILE = 'src/i18n/es.ts'
+export const EN_FILE = 'src/i18n/en.ts'
+export const OVERRIDES_CONST = 'janitorEsOverrides'
+
+// The line P10 replaces; the merge keeps upstream's defineLocale() call.
+export const ES_EXPORT = 'export const es = defineLocale(esOverrides)'
 
 export function quoteTs(value) {
   return `'${value.replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/\n/g, '\\n')}'`
 }
 
-function englishValues(englishSource) {
-  return new Map(classifyLiterals(englishSource).values.map(v => [v.path, literalText(englishSource, v)]))
+/** readSource for apps/desktop on disk, with some files replaced by `texts`. */
+export function sourceReader(appDir, texts = {}) {
+  return file => {
+    if (file in texts) return texts[file]
+    const full = path.join(appDir, file)
+
+    return fs.existsSync(full) ? fs.readFileSync(full, 'utf8') : null
+  }
+}
+
+const basePath = p => p.replace(/~\d+$/, '')
+
+/** Text of one leaf: its literals in order, joined with ' | ' (functions with a ternary have several). */
+function leafTexts(values) {
+  const map = new Map()
+
+  for (const value of values) {
+    const key = basePath(value.path)
+
+    map.set(key, map.has(key) ? `${map.get(key)} | ${value.text}` : value.text)
+  }
+
+  return map
+}
+
+export function linkEnglish(readSource) {
+  return linkCatalog(readSource, EN_FILE, 'en')
+}
+
+export function linkSpanish(readSource) {
+  return linkCatalog(readSource, ES_FILE, 'esOverrides')
+}
+
+/** The text an override's `es` renders to, as the catalog shows it (functions: their literals). */
+export function overrideText(override) {
+  if (typeof override.es === 'string') return override.es
+
+  const source = `const x = { v: ${override.es.toString()} }`
+
+  return linkCatalog(() => source, 'x.ts', 'x')
+    .values.map(v => v.text)
+    .join(' | ')
+}
+
+// Split an override path into its real keys: a key may hold a dot
+// ('composer.dictate'), so the split follows the key paths English has.
+function splitPath(full, keySet) {
+  const parts = full.split('.')
+
+  const search = (from, prefix) => {
+    if (from === parts.length) return []
+
+    for (let to = from + 1; to <= parts.length; to++) {
+      const key = parts.slice(from, to).join('.')
+      const here = prefix ? `${prefix}.${key}` : key
+
+      if (!keySet.has(here)) continue
+      const rest = search(to, here)
+
+      if (rest) return [key, ...rest]
+    }
+
+    return null
+  }
+
+  return search(0, '')
+}
+
+function renderValue(value) {
+  return typeof value === 'string' ? quoteTs(value) : value.toString()
+}
+
+function renderTree(tree, indent) {
+  const pad = '  '.repeat(indent)
+  const lines = Object.entries(tree).map(([key, value]) => {
+    const name = IDENT.test(key) ? key : quoteTs(key)
+
+    return value && typeof value === 'object' && !value.__leaf
+      ? `${pad}${name}: ${renderTree(value, indent + 1)}`
+      : `${pad}${name}: ${renderValue(value.__leaf ? value.value : value)}`
+  })
+
+  return `{\n${lines.join(',\n')}\n${'  '.repeat(indent - 1)}}`
 }
 
 /**
- * Apply `overrides` to `source` (es.ts). `englishSource` is en.ts. Throws one
- * error listing every override whose anchor no longer holds.
+ * Apply `overrides` to `source` (es.ts as the build has it so far). Throws
+ * one error listing every override whose anchor no longer holds:
+ *   - English (composed en.ts) must still read `en` at `path`;
+ *   - Spanish (composed es.ts) must lack the key, or read `from` (defaults to
+ *     `en`: an untranslated copy). Anything else means upstream translated or
+ *     changed it: drop or revise the override.
  */
-export function applyCatalogOverrides(source, englishSource, overrides = ES_OVERRIDES) {
-  const english = englishValues(englishSource)
+export function applyCatalogOverrides(source, readSource, overrides = ES_OVERRIDES) {
+  const read = file => (file === ES_FILE ? source : readSource(file))
+  const english = linkEnglish(read)
+  const spanish = linkSpanish(read)
+  const englishText = leafTexts(english.values)
+  const spanishText = leafTexts(spanish.values)
+  const spanishKeys = new Set(spanish.keys.map(k => k.path))
+  const englishKeys = new Set(english.keys.map(k => k.path))
   const problems = []
+  const tree = {}
   const edits = []
-  const { keys, values, tokens } = classifyLiterals(source)
 
   for (const override of overrides) {
-    const currentEnglish = english.get(override.path)
+    const currentEnglish = englishText.get(override.path)
+
+    if (!englishKeys.has(override.path)) {
+      problems.push(`${override.path}: en.ts no longer has this key`)
+      continue
+    }
 
     if (currentEnglish !== override.en) {
       problems.push(
-        currentEnglish === undefined
-          ? `${override.path}: en.ts no longer has this key`
-          : `${override.path}: en.ts now reads ${JSON.stringify(currentEnglish)} (override pinned ${JSON.stringify(override.en)}) — review the Spanish`
+        `${override.path}: en.ts now reads ${JSON.stringify(currentEnglish)} (override pinned ${JSON.stringify(override.en)}) — review the Spanish`
       )
       continue
     }
 
-    const value = values.find(v => v.path === override.path)
-
-    if (value) {
+    if (spanishKeys.has(override.path)) {
       const expected = override.from ?? override.en
-      const current = literalText(source, value)
+      const current = spanishText.get(override.path)
 
-      if (value.kind !== 'string' || current !== expected) {
+      if (current !== expected) {
         problems.push(
           `${override.path}: es.ts now reads ${JSON.stringify(current)} (override expected ${JSON.stringify(expected)}) — upstream changed or translated it; drop or revise the override`
         )
         continue
       }
+    }
 
-      edits.push([value.start, value.end, quoteTs(override.es)])
+    // An untranslated value es.ts itself holds is rewritten in place, so the
+    // P6 guard never sees dead English (or "Hermes") under the merged copy.
+    const own = spanish.values.filter(v => basePath(v.path) === override.path)
+
+    if (own.length === 1 && own[0].file === ES_FILE && own[0].kind === 'string' && typeof override.es === 'string') {
+      edits.push([own[0].start, own[0].end, quoteTs(override.es)])
       continue
     }
 
-    if (keys.some(k => k.path === override.path)) {
-      problems.push(`${override.path}: es.ts holds a non-string value here; overrides only set strings`)
+    const keys = splitPath(override.path, englishKeys)
+
+    if (!keys) {
+      problems.push(`${override.path}: cannot split it into en.ts keys`)
       continue
     }
 
-    // Missing leaf: insert it right after its parent's opening brace.
-    const parent = findParent(keys, override.path)
-    const at = parent ? tokens.findIndex(t => t.start === parent.key.start) : -1
+    let node = tree
 
-    if (at < 0 || tokens[at + 1]?.value !== ':' || tokens[at + 2]?.value !== '{') {
-      problems.push(`${override.path}: no parent object for it in es.ts`)
-      continue
-    }
+    for (const key of keys.slice(0, -1)) node = node[key] ??= {}
+    node[keys.at(-1)] = { __leaf: true, value: override.es }
+  }
 
-    const brace = tokens[at + 2]
-    const indent = (source.slice(brace.end).match(/^\n([ \t]*)/) ?? [null, '  '])[1]
-    const key = IDENT.test(parent.leaf) ? parent.leaf : quoteTs(parent.leaf)
-
-    edits.push([brace.end, brace.end, `\n${indent}${key}: ${quoteTs(override.es)},`])
+  if (source.split(ES_EXPORT).length !== 2) {
+    problems.push(`${ES_FILE}: expected exactly one \`${ES_EXPORT}\``)
   }
 
   if (problems.length > 0) {
     throw new Error(`catalog override(s) no longer apply (apps/desktop-janitor/brand/catalog-overrides.mjs):\n${problems.map(p => `  ${p}`).join('\n')}`)
   }
 
-  edits.sort((a, b) => b[0] - a[0])
+  const block = [
+    '// Janitor build (P10, apps/desktop-janitor/brand/catalog-overrides.mjs): Spanish for',
+    '// the leaves upstream left in English, merged over the Spanish overlay.',
+    `const ${OVERRIDES_CONST} = ${renderTree(tree, 1)} satisfies TranslationOverrides`,
+    '',
+    'const janitorMerge = (base: Record<string, unknown>, over: Record<string, unknown>): Record<string, unknown> => {',
+    '  const out: Record<string, unknown> = { ...base }',
+    '',
+    '  for (const [key, value] of Object.entries(over)) {',
+    '    const prev = out[key]',
+    '    const nested = (v: unknown) => typeof v === \'object\' && v !== null && !Array.isArray(v)',
+    '',
+    '    out[key] = nested(prev) && nested(value) ? janitorMerge(prev as Record<string, unknown>, value as Record<string, unknown>) : value',
+    '  }',
+    '',
+    '  return out',
+    '}',
+    '',
+    `export const es = defineLocale(janitorMerge(esOverrides, ${OVERRIDES_CONST}) as TranslationOverrides)`
+  ].join('\n')
+
   let out = source
 
-  for (const [s, e, text] of edits) out = out.slice(0, s) + text + out.slice(e)
+  for (const [start, end, text] of edits.sort((a, b) => b[0] - a[0])) out = out.slice(0, start) + text + out.slice(end)
 
-  return out
+  return Object.keys(tree).length ? out.replace(ES_EXPORT, block) : out
 }
 
-// A quoted key with dots ('composer.dictate') makes the path ambiguous: try
-// every split, longest parent first.
-function findParent(keys, full) {
-  for (let cut = full.lastIndexOf('.'); cut > 0; cut = full.lastIndexOf('.', cut - 1)) {
-    const key = keys.find(k => k.path === full.slice(0, cut))
-
-    if (key) return { key, leaf: full.slice(cut + 1) }
-  }
-
-  return null
-}
-
-/** Patch-engine transform for es.ts; reads en.ts from the same app dir. */
+/** Patch-engine transform for es.ts; reads the rest of the catalog from the same app dir. */
 export function catalogOverridesTransform(appDir) {
-  return source => applyCatalogOverrides(source, fs.readFileSync(path.join(appDir, 'src', 'i18n', 'en.ts'), 'utf8'))
+  return source => applyCatalogOverrides(source, sourceReader(appDir))
 }
 
-const leafKeys = source =>
-  new Set(
-    classifyLiterals(source)
-      .keys.map(k => k.path)
-      .filter(p => !p.startsWith('intro.') && p !== 'intro')
-  )
+const ENGLISH_FALLBACK_PATHS = new Set(ENGLISH_FALLBACK.flatMap(group => group.paths))
 
 /**
- * The enforced check over the FINAL es.ts (overrides + brand rules applied):
- *   missing   — key paths en.ts has and es.ts lacks (they render in English)
- *   identical — values identical to en.ts and not in IDENTICAL_TO_ENGLISH
- *   stale     — IDENTICAL_TO_ENGLISH entries that are no longer identical
+ * The enforced check over the FINAL Spanish catalog (overrides + brand rules
+ * applied). `finalSpanish` is the final es.ts text, or a readSource that
+ * returns the final text of every catalog file; `englishSource` optionally
+ * replaces en.ts. Returns:
+ *   missing   — leaf keys English has and Spanish lacks (they render in
+ *               English), not declared in ENGLISH_FALLBACK
+ *   identical — values identical to English and not in IDENTICAL_TO_ENGLISH
+ *   stale     — IDENTICAL_TO_ENGLISH / ENGLISH_FALLBACK entries that no longer apply
  */
-export function spanishCoverage(finalSpanish, englishSource, allowed = IDENTICAL_PATHS) {
-  const esKeys = leafKeys(finalSpanish)
-  const missing = [...leafKeys(englishSource)].filter(p => !esKeys.has(p))
-  const same = identicalToEnglish(finalSpanish, englishSource)
+export function spanishCoverage(finalSpanish, englishSource, { appDir, allowed = IDENTICAL_PATHS, fallback = ENGLISH_FALLBACK_PATHS } = {}) {
+  let read = finalSpanish
+
+  if (typeof finalSpanish === 'string') {
+    read = sourceReader(appDir ?? path.resolve(path.dirname(new URL(import.meta.url).pathname), '..', '..', 'desktop'), { [ES_FILE]: finalSpanish })
+  }
+
+  if (typeof englishSource === 'string') {
+    const inner = read
+
+    read = file => (file === EN_FILE ? englishSource : inner(file))
+  }
+
+  const english = linkEnglish(read)
+  const spanish = linkSpanish(read)
+  const extra = read(ES_FILE).includes(`const ${OVERRIDES_CONST} = `) ? linkCatalog(read, ES_FILE, OVERRIDES_CONST) : { keys: [], values: [] }
+  const overridden = new Set(extra.values.map(v => basePath(v.path)))
+
+  const esKeys = new Set([...spanish.keys, ...extra.keys].map(k => k.path))
+  const enKeys = english.keys.map(k => k.path).filter(p => p !== 'intro' && !p.startsWith('intro.'))
+  const isLeaf = p => !enKeys.some(other => other.startsWith(`${p}.`))
+  const absent = enKeys.filter(p => !esKeys.has(p) && isLeaf(p))
+  const missing = absent.filter(p => !fallback.has(p))
+
+  const englishValues = new Map(english.values.map(v => [v.path, v.text]))
+  const effective = [...spanish.values.filter(v => !overridden.has(basePath(v.path))), ...extra.values]
+  const same = effective.filter(v => englishValues.get(v.path) === v.text && /[A-Za-z]{3,}/.test(v.text)).map(v => ({ path: v.path, value: v.text }))
   const samePaths = new Set(same.map(s => s.path))
+  const absentSet = new Set(absent)
 
   return {
     missing,
     identical: same.filter(s => !allowed.has(s.path)),
-    stale: [...allowed].filter(p => !samePaths.has(p))
+    stale: [...[...allowed].filter(p => !samePaths.has(p)), ...[...fallback].filter(p => !absentSet.has(p))]
   }
 }

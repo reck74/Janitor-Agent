@@ -15,16 +15,26 @@ import { JANITOR_THEME_LABEL, THEME_PATCHES, parseSkinYaml, readJanitorSkin } fr
 
 import { allPatches } from './brand-patches.mjs'
 import { APP_DIR } from './build.mjs'
-import { computePatchedFiles } from './patch-engine.mjs'
+import { planPatches } from './patch-engine.mjs'
 
 const SHARED_SRC = path.resolve(APP_DIR, '..', 'shared', 'src')
 const skin = readJanitorSkin()
-const patched = computePatchedFiles(APP_DIR, allPatches())
+// Every patch planned in order; a failure elsewhere (another task's anchor)
+// does not hide what P12 does to its own files.
+const { files: planned, results } = planPatches(APP_DIR, allPatches())
 const text = file => {
-  assert.ok(patched.has(file), `${file} is not patched`)
+  const entry = planned.get(file)
 
-  return patched.get(file).toString('utf8')
+  assert.ok(entry && entry.patched !== entry.original, `${file} is not patched`)
+
+  return entry.patched
 }
+
+test('every P12 patch resolves against the current apps/desktop', () => {
+  const failed = results.filter(r => r.id.startsWith('P12-') && !r.ok)
+
+  assert.deepEqual(failed.map(f => f.error), [])
+})
 
 // Load the desktop's theme modules as Node type-stripped TS: map the Vite/tsconfig
 // aliases the theme modules use and the extensionless (or `.js`) relative imports.
@@ -61,8 +71,8 @@ async function loadPatchedThemes() {
   const themes = path.join(dir, 'src', 'themes')
   fs.mkdirSync(themes, { recursive: true })
 
-  for (const name of ['presets.ts', 'skin.ts', 'color.ts', 'types.ts']) {
-    fs.copyFileSync(path.join(APP_DIR, 'src', 'themes', name), path.join(themes, name))
+  for (const name of fs.readdirSync(path.join(APP_DIR, 'src', 'themes'))) {
+    if (name.endsWith('.ts') && !name.includes('.test.')) fs.copyFileSync(path.join(APP_DIR, 'src', 'themes', name), path.join(themes, name))
   }
 
   fs.writeFileSync(path.join(themes, 'presets.ts'), text('src/themes/presets.ts'))
@@ -155,6 +165,13 @@ test('Janitor is first in the picker and every upstream theme is still offered',
   for (const name of upstreamNames) assert.ok(presets.BUILTIN_THEMES[name], `upstream theme ${name} dropped`)
 })
 
+test('the redesigned shell paints the Janitor skin too when nothing is chosen', async () => {
+  const { presets } = await loadPatchedThemes()
+
+  assert.equal(presets.defaultSkinName(false), skin.name)
+  assert.equal(presets.defaultSkinName(true), skin.name)
+})
+
 test('the Janitor palette is dark and keeps the converter\'s AA accent on the sidebar', async () => {
   const { presets, color } = await loadPatchedThemes()
   const c = presets.BUILTIN_THEMES[skin.name].colors
@@ -196,20 +213,21 @@ test('mode: dark when the user has not chosen; a stored pick wins, per profile',
 
   modePref.assign('work', 'system')
   assert.equal(modePref.resolve('work'), 'system')
-  assert.equal(modePref.resolve('default'), 'light')
+  // Since v1.0 a named profile's pick also becomes the global one (upstream #101216).
+  assert.equal(modePref.resolve('default'), 'system')
 
   storage.global = 'dusk'
   assert.equal(modePref.resolve('default'), 'dark', 'junk falls back to the Janitor default')
 })
 
 test('native appearance: dark on a fresh install, the persisted renderer pick otherwise', () => {
-  const source = text('electron/main.ts')
-  const fn = between(source, 'function readPersistedThemeSource() {', "\n  return 'dark' // Janitor build: the renderer defaults to dark too\n}\n")
+  const source = text('electron/native-theme-source.ts')
+  const fn = between(source, 'export function readPersistedThemeSource(', "\n  return 'dark' // Janitor build: the renderer defaults to dark too\n}\n")
+  const js = module.stripTypeScriptTypes(fn).replace(/^export /, '')
   const run = file =>
-    vm.runInNewContext(`${fn}\n;readPersistedThemeSource()`, {
+    vm.runInNewContext(`${js}\n;readPersistedThemeSource('/x/native-theme.json')`, {
       JSON,
-      NATIVE_THEME_CONFIG_PATH: '/x/native-theme.json',
-      THEME_SOURCES: new Set(['dark', 'light', 'system']),
+      isThemeSource: mode => ['dark', 'light', 'system'].includes(mode),
       fs: {
         readFileSync: () => {
           if (file === null) throw new Error('ENOENT')
