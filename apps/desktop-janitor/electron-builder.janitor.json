@@ -4,14 +4,18 @@
   "executableName": "Janitor",
   "artifactName": "Janitor-${os}-${arch}.${ext}",
   "icon": "assets/janitor-icon.png",
+  "protocols": [{ "name": "Protocolo de Janitor", "schemes": ["hermes"] }],
+  "publish": null,
   "extraMetadata": {
+    "name": "Janitor",
     "productName": "Janitor",
     "description": "App de escritorio de Janitor."
   },
   "mac": {
     "icon": "assets/janitor-icon.icns",
     "identity": "-",
-    "target": ["dmg"],
+    "target": [{ "target": "dmg", "arch": ["arm64"] }],
+    "publish": null,
     "extendInfo": {
       "CFBundleDisplayName": "Janitor",
       "CFBundleExecutable": "Janitor",
@@ -25,21 +29,30 @@
       "NSRemindersFullAccessUsageDescription": "Janitor necesita acceso completo a Recordatorios para leerlos y gestionarlos cuando se lo pidas.",
       "NSScreenCaptureUsageDescription": "Janitor captura la pantalla cuando le pides una captura o una grabación.",
       "NSLocalNetworkUsageDescription": "Janitor se conecta a equipos de tu red local cuando un plugin o una función que activaste lo pide.",
-      "NSAppleMusicUsageDescription": "Janitor accede a tu biblioteca de música cuando un plugin o una función que activaste lo pide."
+      "NSAppleMusicUsageDescription": "Janitor accede a tu biblioteca de música cuando un plugin o una función que activaste lo pide.",
+      "NSContactsUsageDescription": "Janitor accede a Contactos cuando le pides leer o actualizar tu agenda de contactos.",
+      "NSAppleEventsUsageDescription": "Janitor usa Apple Events para automatizar las apps que le pides controlar."
     }
   },
   "dmg": {
-    "title": "Instalar Janitor"
+    "title": "Instalar Janitor",
+    "icon": "assets/janitor-icon.icns",
+    "background": null,
+    "backgroundColor": "#f5f5f7"
   },
   "win": {
+    "executableName": "Janitor",
     "icon": "assets/icon.ico",
     "legalTrademarks": "Janitor",
+    "signAndEditExecutable": false,
     "target": [{ "target": "nsis", "arch": ["x64"] }]
   },
   "linux": {
     "icon": "assets/janitor-icon.png",
     "maintainer": "Janitor Agent",
-    "synopsis": "App de escritorio de Janitor."
+    "synopsis": "App de escritorio de Janitor.",
+    "target": ["AppImage"],
+    "publish": null
   },
   "nsis": {
     "oneClick": false,

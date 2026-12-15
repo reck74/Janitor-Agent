@@ -1,34 +1,51 @@
 // Build Janitor Desktop from the untouched upstream apps/desktop.
 //
-//   node apps/desktop-janitor/scripts/build.mjs [--skip-build] [electron-builder args...]
+//   node apps/desktop-janitor/scripts/build.mjs [--install] [--skip-build] [electron-builder args...]
 //   node apps/desktop-janitor/scripts/build.mjs --check            # verify every patch, write nothing
+//   node apps/desktop-janitor/scripts/build.mjs --print-config     # the merged electron-builder config, as JSON
 //   node apps/desktop-janitor/scripts/build.mjs --restore [--force] # undo an interrupted build
-//   e.g. node apps/desktop-janitor/scripts/build.mjs --linux AppImage
+//   e.g. node apps/desktop-janitor/scripts/build.mjs --install --linux AppImage
 //
 // apps/desktop stays byte-identical to upstream. For the duration of the build
-// this script copies the Janitor assets over it and applies the brand patches
-// (brand/: P1-P8, directive #17) inside one journaled transaction
-// (scripts/patch-engine.mjs), runs upstream's own build and electron-builder
-// with upstream's `build` config deep-merged with electron-builder.janitor.json,
-// then restores every file it touched — in `finally`, or on the next run /
+// this script copies the Janitor assets over it, applies the brand patches
+// (brand/: P1-P22, directive #17) and swaps upstream's electron-builder.config.cjs
+// for a wrapper that deep-merges electron-builder.janitor.json into it, inside
+// one journaled transaction (scripts/patch-engine.mjs); then it runs upstream's
+// own build (`pnpm run build`) and packaging (scripts/run-electron-builder.mjs),
+// and restores every file it touched — in `finally`, or on the next run /
 // `--restore` if the process was killed.
+//
+// Since Hermes v1.0 the whole builder config is the .cjs module (no `build`
+// field in package.json any more) and run-electron-builder.mjs always packages
+// with that file, so the merge has to happen in place: the wrapper requires
+// the original, copied for the build to electron-builder.upstream.cjs.
+//
+// Dependencies: the repo is one pnpm workspace (pnpm-workspace.yaml). `--install`
+// runs `pnpm install --frozen-lockfile` at the repo root first; without it the
+// build expects that install (upstream's assert-root-install.mjs says so if not).
+//
+// Platforms (plan Fase 10, D4/D4b): Linux AppImage (and the Arch package, from
+// it: arch-package.mjs), macOS dmg for Apple Silicon only, Windows NSIS x64.
+// Upstream's prepared packaging does not admit NSIS (prepare-packaging-tools.mjs
+// offers dir/msix/zip on win32), so Windows calls electron-builder directly.
 //
 // extraMetadata.productName is "Janitor" (plan 4.3/4.4): Electron derives the
 // userData directory from it, so the app keeps its state in ~/.config/Janitor
 // and never shares single-instance lock, window state or connection settings
-// with a real Hermes Desktop install. Pre-1.0 Janitor desktop builds used
-// ~/.config/Hermes; their window/connection settings are not carried over.
+// with a real Hermes Desktop install.
 //
 // extraMetadata.version is Janitor's version in its display form
 // (pyproject.toml → janitor/version.py, brand/app-version.mjs), read without
 // Python: app.getVersion(), the Windows installer/.exe and the macOS bundle
-// carry it instead of upstream's apps/desktop/package.json version.
+// carry it instead of upstream's apps/desktop/package.json version. The same
+// value reaches the build stamp (build/install-stamp.json → displayVersion,
+// baseVersion) through HERMES_PAYLOAD_VERSION, which write-build-stamp.mjs reads.
 
 import fs from 'node:fs'
-import os from 'node:os'
 import path from 'node:path'
 import { spawnSync } from 'node:child_process'
-import { fileURLToPath } from 'node:url'
+import { createRequire } from 'node:module'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import { janitorAppVersion } from '../brand/app-version.mjs'
 import { COMPAT_FILE, readDesktopContract } from '../brand/compat.mjs'
@@ -39,6 +56,12 @@ import { checkTranspiles } from './transpile-check.mjs'
 
 export const OVERLAY_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 export const APP_DIR = path.resolve(OVERLAY_DIR, '..', 'desktop')
+export const REPO_ROOT = path.resolve(APP_DIR, '..', '..')
+
+// upstream's run-electron-builder.mjs always packages with this file; during a
+// build it is the Janitor wrapper and the original lives next to it.
+export const BUILDER_CONFIG = 'electron-builder.config.cjs'
+export const UPSTREAM_BUILDER_CONFIG = 'electron-builder.upstream.cjs'
 
 // [overlay source, apps/desktop target]. The banner is the J4NITOR-AGENT lettering of the
 // empty chat (F1-18, brand/theme.mjs P12-look-banner).
@@ -52,8 +75,13 @@ export const OVERLAY_FILES = [
   ['assets/janitor-mark.png', 'assets/janitor-icon.png'],
   ['assets/janitor-icon.ico', 'assets/icon.ico'],
   ['assets/janitor-icon.icns', 'assets/janitor-icon.icns'],
+  // after-pack.mjs (restoreLegacyMacIcon) copies assets/icon.icns into every
+  // macOS bundle whatever mac.icon says: it has to be Janitor's too.
+  ['assets/janitor-icon.icns', 'assets/icon.icns'],
   ['assets/janitor-mark.png', 'public/apple-touch-icon.png'],
-  ['assets/janitor-mark.png', 'public/nous-girl.jpg'],
+  // The brand badge of the app (src/components/brand-mark.tsx), light and dark.
+  ['assets/janitor-mark.png', 'public/nous-girl.png'],
+  ['assets/janitor-mark.png', 'public/nous-girl-dark.png'],
   ['assets/filler-bg0.jpg', 'public/ds-assets/filler-bg0.jpg'],
   ['assets/janitor-logo-banner.png', 'public/janitor-logo-banner.png'],
   // P22 (Fase 9): the signed-update logic, byte for byte what the tests import.
@@ -84,24 +112,71 @@ export function readJson(file) {
   return JSON.parse(fs.readFileSync(file, 'utf8'))
 }
 
-export function janitorBuilderConfig(appDir = APP_DIR, overlayDir = OVERLAY_DIR, version = janitorAppVersion()) {
-  const upstream = readJson(path.join(appDir, 'package.json')).build
+/** upstream's builder config, evaluated now (it reads process.env at require time). */
+export function upstreamBuilderConfig(appDir = APP_DIR, file = BUILDER_CONFIG) {
+  const require = createRequire(path.join(appDir, 'package.json'))
+  const resolved = require.resolve(path.join(appDir, file))
+
+  delete require.cache[resolved]
+
+  return require(resolved)
+}
+
+/**
+ * What Janitor merges over upstream's config: electron-builder.janitor.json plus
+ * the values computed at build time (version; desktopName from productName).
+ * Plain JSON: the wrapper embeds it.
+ */
+export function janitorBuilderOverrides(overlayDir = OVERLAY_DIR, version = janitorAppVersion()) {
   const overrides = readJson(path.join(overlayDir, 'electron-builder.janitor.json'))
 
-  return mergeBuilderConfig(upstream, mergeBuilderConfig(overrides, { extraMetadata: { version } }))
+  // Linux: the .desktop file Electron announces (Wayland app_id, launcher
+  // grouping) is the one the Arch package installs, Janitor.desktop with
+  // StartupWMClass=Janitor (packaging/arch). Upstream sets its own appId here.
+  return mergeBuilderConfig(overrides, { extraMetadata: { version, desktopName: `${overrides.productName}.desktop` } })
+}
+
+export function janitorBuilderConfig(appDir = APP_DIR, overlayDir = OVERLAY_DIR, version = janitorAppVersion()) {
+  return mergeBuilderConfig(upstreamBuilderConfig(appDir), janitorBuilderOverrides(overlayDir, version))
+}
+
+/** The electron-builder.config.cjs written for the build: upstream's config with Janitor's merged in. */
+export function builderConfigWrapper(overrides) {
+  return [
+    '// Written by apps/desktop-janitor/scripts/build.mjs for one Janitor build and',
+    `// restored afterwards; upstream's config is ${UPSTREAM_BUILDER_CONFIG} meanwhile.`,
+    "'use strict'",
+    '',
+    `const isPlainObject = ${isPlainObject.toString()}`,
+    '',
+    mergeBuilderConfig.toString(),
+    '',
+    `module.exports = mergeBuilderConfig(require('./${UPSTREAM_BUILDER_CONFIG}'), ${JSON.stringify(overrides, null, 2)})`,
+    ''
+  ].join('\n')
 }
 
 /**
  * Copy the overlay assets and apply `patches` to appDir in one journaled
- * transaction. Every anchor is verified before anything is written. Returns
- * restore(), which puts every touched file back.
+ * transaction. Every anchor is verified before anything is written. With
+ * `builderOverrides`, electron-builder.config.cjs becomes the Janitor wrapper.
+ * Returns restore(), which puts every touched file back.
  */
-export function applyOverlay(appDir = APP_DIR, overlayDir = OVERLAY_DIR, { patches = [], journalDir, log } = {}) {
+export function applyOverlay(appDir = APP_DIR, overlayDir = OVERLAY_DIR, { patches = [], builderOverrides, journalDir, log } = {}) {
   recoverInterrupted(appDir, { journalDir, log })
   const writes = computePatchedFiles(appDir, patches)
 
   for (const [source, target] of OVERLAY_FILES) {
     writes.set(target, fs.readFileSync(path.join(overlayDir, source)))
+  }
+
+  if (builderOverrides) {
+    const config = path.join(appDir, BUILDER_CONFIG)
+
+    if (!fs.existsSync(config)) throw new Error(`${config} not found: upstream moved its electron-builder config`)
+
+    writes.set(UPSTREAM_BUILDER_CONFIG, fs.readFileSync(config))
+    writes.set(BUILDER_CONFIG, Buffer.from(builderConfigWrapper(builderOverrides), 'utf8'))
   }
 
   return beginTransaction(appDir, writes, { journalDir, log })
@@ -135,22 +210,152 @@ export function runCheck(appDir = APP_DIR, patches = allPatches(appDir), out = c
   out(`app↔engine contract baked into this build: ${readDesktopContract()} (${COMPAT_FILE}, P13)`)
   out(`app version (extraMetadata.version, from pyproject.toml): ${janitorAppVersion()}`)
 
-  return ok && transpileOk
+  let configOk = true
+
+  try {
+    const config = janitorBuilderConfig(appDir)
+    out(`builder config: ${config.productName} (${config.appId}); ${describeTargets(config)}`)
+  } catch (error) {
+    configOk = false
+    out(`FAIL builder config (${BUILDER_CONFIG} + electron-builder.janitor.json): ${error.message}`)
+  }
+
+  return ok && transpileOk && configOk
 }
 
-function run(command, args, cwd) {
-  const result = spawnSync(command, args, { cwd, stdio: 'inherit', shell: process.platform === 'win32' })
+const targetNames = targets =>
+  (Array.isArray(targets) ? targets : [targets])
+    .map(t => (typeof t === 'string' ? t : `${t.target}${t.arch ? ` ${[t.arch].flat().join('+')}` : ''}`))
+    .join(', ')
 
-  if (result.status !== 0) {
-    throw new Error(`${command} ${args.join(' ')} exited with ${result.status}`)
+/** "linux AppImage; mac dmg arm64; win nsis x64" */
+export function describeTargets(config) {
+  return ['linux', 'mac', 'win'].map(platform => `${platform} ${targetNames(config[platform]?.target ?? [])}`).join('; ')
+}
+
+/** The merged config as JSON; the functions upstream keeps (mac.sign, …) are named, not dropped. */
+export function printableConfig(config) {
+  return JSON.stringify(config, (key, value) => (typeof value === 'function' ? `[function ${value.name || key}]` : value), 2)
+}
+
+// ---- packaging ------------------------------------------------------------------
+
+const PLATFORM_FLAGS = new Map([
+  ['--linux', 'linux'], ['-l', 'linux'],
+  ['--mac', 'darwin'], ['--macos', 'darwin'], ['-m', 'darwin'], ['-o', 'darwin'],
+  ['--win', 'win32'], ['--windows', 'win32'], ['-w', 'win32']
+])
+const ARCH_FLAGS = ['--x64', '--arm64', '--ia32', '--armv7l', '--universal']
+const FORMATS = ['AppImage', 'deb', 'rpm', 'dmg', 'zip', 'msix', 'nsis', 'appx', 'pkg', 'mas', 'snap', 'tar.gz', '7z']
+
+// D4/D4b: what a Janitor release packages on each system, and for which CPUs.
+export const RELEASE_TARGETS = {
+  linux: { formats: ['AppImage'], arch: ['x64'] },
+  darwin: { formats: ['dmg'], arch: ['arm64'] },
+  win32: { formats: ['nsis'], arch: ['x64'] }
+}
+
+// Upstream build switches Janitor does not ship: each one changes identity,
+// payload or release manifests behind the merged config's back.
+export const REFUSED_ENV = ['HERMES_DESKTOP_VARIANT', 'HERMES_PAYLOAD_TAG', 'HERMES_BUILD_COMMIT', 'HERMES_CHANNEL_BUILD']
+
+/**
+ * Turn build.mjs arguments into one packaging run. Pure.
+ * Returns { platform, install, skipBuild, builderArgs, route }: route
+ * 'prepared' is upstream's run-electron-builder.mjs, 'nsis' the direct
+ * electron-builder call (Windows).
+ */
+export function packagingPlan(argv, hostPlatform = process.platform) {
+  const own = new Set(['--install', '--skip-build'])
+  const builderArgs = argv.filter(arg => !own.has(arg))
+  const platforms = [...new Set(builderArgs.filter(arg => PLATFORM_FLAGS.has(arg)).map(arg => PLATFORM_FLAGS.get(arg)))]
+
+  if (platforms.length > 1) throw new Error('one platform per build (--linux, --mac or --win)')
+
+  const platform = platforms[0] ?? hostPlatform
+  const release = RELEASE_TARGETS[platform]
+
+  if (!release) throw new Error(`Janitor Desktop is not built for ${platform}`)
+
+  const formats = builderArgs.filter(arg => FORMATS.includes(arg))
+  const arches = builderArgs.filter(arg => ARCH_FLAGS.includes(arg))
+  const wrong = formats.filter(format => !release.formats.includes(format))
+
+  if (wrong.length) throw new Error(`${platform}: Janitor packages ${release.formats.join(', ')}, not ${wrong.join(', ')} (D4)`)
+
+  const wrongArch = arches.filter(arch => !release.arch.includes(arch.slice(2)))
+
+  if (wrongArch.length) throw new Error(`${platform}: Janitor packages ${release.arch.join(', ')} only, not ${wrongArch.join(', ')} (D4)`)
+
+  if (!platforms.length) builderArgs.unshift([...PLATFORM_FLAGS].find(([, p]) => p === platform)[0])
+  // --dir: an unpacked app, no package (upstream's runner admits it as is).
+  if (!formats.length && !builderArgs.includes('--dir')) builderArgs.push(...release.formats)
+  if (!arches.length) builderArgs.push(`--${release.arch[0]}`)
+
+  return {
+    platform,
+    install: argv.includes('--install'),
+    skipBuild: argv.includes('--skip-build'),
+    builderArgs,
+    route: platform === 'win32' ? 'nsis' : 'prepared'
   }
 }
 
-function main(argv) {
+/** The environment of every build step: Janitor's version for the stamp; refused upstream switches. */
+export function buildEnv(env = process.env, version = janitorAppVersion()) {
+  const set = REFUSED_ENV.filter(name => env[name])
+
+  if (set.length) throw new Error(`unset ${set.join(', ')}: Janitor builds only upstream's default desktop variant`)
+
+  return { ...env, HERMES_PAYLOAD_VERSION: version }
+}
+
+function run(command, args, { cwd = APP_DIR, env } = {}) {
+  const result = spawnSync(command, args, { cwd, env, stdio: 'inherit' })
+
+  if (result.error) throw result.error
+  if (result.status !== 0) {
+    throw new Error(`${command} ${args.join(' ')} exited with ${result.status ?? result.signal}`)
+  }
+}
+
+const node = (script, args, options) => run(process.execPath, [script, ...args], options)
+
+/**
+ * Windows NSIS (D4b). Upstream's prepared packaging refuses the format, so this
+ * stages the native modules the way run-electron-builder.mjs does and calls
+ * electron-builder itself, which fetches its Electron and NSIS toolsets.
+ */
+async function packageNsis(builderArgs, env) {
+  const desktop = path.join(APP_DIR, 'scripts')
+  const { builderNodeOptions } = await import(pathToFileURL(path.join(desktop, 'run-electron-builder.mjs')).href)
+  const native = path.join(APP_DIR, 'build', 'native-deps-win32-x64')
+  const require = createRequire(path.join(APP_DIR, 'package.json'))
+  const builderPkg = require.resolve('electron-builder/package.json')
+  const cli = path.join(path.dirname(builderPkg), JSON.parse(fs.readFileSync(builderPkg, 'utf8')).bin['electron-builder'])
+
+  // `--publish never` once: electron-builder reads a repeated flag as a list.
+  const args = builderArgs.filter((arg, i) => !['--publish', '-p'].includes(arg) && !['--publish', '-p'].includes(builderArgs[i - 1]))
+
+  node(path.join(desktop, 'stage-native-deps.mjs'), ['--source', REPO_ROOT, '--out', native, '--platform', 'win32', '--arch', 'x64'], { env })
+  run(
+    process.execPath,
+    ['--import', pathToFileURL(path.join(desktop, 'patch-electron-builder-copy.mjs')).href, cli, ...args, '--config', BUILDER_CONFIG, '--publish', 'never'],
+    { env: { ...env, NODE_OPTIONS: builderNodeOptions(env.NODE_OPTIONS ?? ''), HERMES_PREPARED_NATIVE_DEPS: native } }
+  )
+}
+
+async function main(argv) {
   const log = message => console.log(`[janitor-desktop] ${message}`)
 
   if (argv.includes('--check')) {
     return runCheck() ? 0 : 1
+  }
+
+  if (argv.includes('--print-config')) {
+    console.log(printableConfig(janitorBuilderConfig()))
+
+    return 0
   }
 
   if (argv.includes('--restore')) {
@@ -160,24 +365,22 @@ function main(argv) {
     return 0
   }
 
-  const skipBuild = argv.includes('--skip-build')
-  const builderArgs = argv.filter(arg => arg !== '--skip-build')
-  const configPath = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'janitor-desktop-')), 'electron-builder.json')
-
-  fs.writeFileSync(configPath, JSON.stringify(janitorBuilderConfig(), null, 2))
+  const plan = packagingPlan(argv)
+  const env = buildEnv()
 
   log(`app↔engine contract baked into this build: ${readDesktopContract()} (${COMPAT_FILE})`)
-  log(`app version: ${janitorAppVersion()} (pyproject.toml)`)
+  log(`app version: ${env.HERMES_PAYLOAD_VERSION} (pyproject.toml)`)
+  log(`packaging: ${plan.builderArgs.join(' ')} (${plan.route})`)
 
-  const restore = applyOverlay(APP_DIR, OVERLAY_DIR, { patches: allPatches(), log })
+  if (plan.install) run('pnpm', ['install', '--frozen-lockfile'], { cwd: REPO_ROOT, env })
+
+  const restore = applyOverlay(APP_DIR, OVERLAY_DIR, { patches: allPatches(), builderOverrides: janitorBuilderOverrides(), log })
 
   try {
-    if (!skipBuild) {
-      run('npm', ['run', 'build'], APP_DIR)
-    }
+    if (!plan.skipBuild) run('pnpm', ['run', 'build'], { env })
 
-    run('npm', ['run', 'prebuilder'], APP_DIR)
-    run(process.execPath, ['scripts/run-electron-builder.mjs', '--config', configPath, ...builderArgs], APP_DIR)
+    if (plan.route === 'nsis') await packageNsis(plan.builderArgs, env)
+    else node(path.join(APP_DIR, 'scripts', 'run-electron-builder.mjs'), plan.builderArgs, { env })
   } finally {
     restore()
   }
@@ -187,7 +390,7 @@ function main(argv) {
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
-    process.exitCode = main(process.argv.slice(2))
+    process.exitCode = await main(process.argv.slice(2))
   } catch (error) {
     console.error(`[janitor-desktop] ${error.message}`)
     process.exit(1)

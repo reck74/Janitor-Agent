@@ -25,10 +25,25 @@ const HERE = path.dirname(fileURLToPath(import.meta.url))
 
 const sha = file => crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex')
 
+// The engine tests run the real brand patches over a copy of the real sources,
+// but only those that resolve today: whether EVERY patch resolves is the brand
+// layer's contract (brand.test.mjs, `build.mjs --check`), and a sync that breaks
+// some anchors must not hide whether the transaction itself still works.
+let resolving
+
+function enginePatches() {
+  if (!resolving) {
+    const { results } = checkPatches(APP_DIR, allPatches())
+    resolving = new Set(results.filter(r => r.ok).map(r => r.id))
+  }
+
+  return allPatches().filter(p => resolving.has(p.id))
+}
+
 /** Temp copy of every apps/desktop file the build touches. */
 function tempAppCopy() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'janitor-patch-app-'))
-  const targets = new Set(allPatches().map(p => p.file))
+  const targets = new Set(enginePatches().map(p => p.file))
 
   for (const [, target] of OVERLAY_FILES) {
     if (fs.existsSync(path.join(APP_DIR, target))) targets.add(target)
@@ -82,7 +97,7 @@ test('regex anchors must be global and are counted', () => {
 test('a failing anchor aborts the build before any file is written', () => {
   const appDir = tempAppCopy()
   const before = snapshot(appDir)
-  const broken = [...allPatches(), { id: 'PX-drift', file: 'electron/main.ts', find: 'upstream removed this', replace: '', count: 1 }]
+  const broken = [...enginePatches(), { id: 'PX-drift', file: 'electron/main.ts', find: 'upstream removed this', replace: '', count: 1 }]
 
   assert.throws(() => applyOverlay(appDir, undefined, { patches: broken }), /1 build patch\(es\) failed:\n {2}\[patch PX-drift\] electron\/main\.ts/)
   assert.deepEqual(snapshot(appDir), before)
@@ -92,21 +107,26 @@ test('a failing anchor aborts the build before any file is written', () => {
 test('checkPatches reports every failure and writes nothing', () => {
   const appDir = tempAppCopy()
   const before = snapshot(appDir)
-  fs.writeFileSync(path.join(appDir, 'src/i18n/languages.ts'), 'export const DEFAULT_LOCALE = "fr"\n')
+  const patches = enginePatches()
+  // A file only anchor patches touch, rewritten the way upstream drift would.
+  const byFile = Map.groupBy(patches, p => p.file)
+  const [file, onFile] = [...byFile].find(([, ps]) => ps.every(p => !p.transform))
+  const drifted = 'export const SOMETHING_ELSE = "upstream rewrote this file"\n'
+  fs.writeFileSync(path.join(appDir, file), drifted)
 
-  const { ok, results } = checkPatches(appDir, allPatches())
+  const { ok, results } = checkPatches(appDir, patches)
   const failed = results.filter(r => !r.ok)
 
   assert.equal(ok, false)
   assert.deepEqual(
     failed.map(r => r.id),
-    ['P4-locale']
+    onFile.map(p => p.id)
   )
-  assert.match(failed[0].error, /src\/i18n\/languages\.ts/)
-  assert.equal(fs.readFileSync(path.join(appDir, 'src/i18n/languages.ts'), 'utf8'), 'export const DEFAULT_LOCALE = "fr"\n')
-  delete before['src/i18n/languages.ts']
+  for (const failure of failed) assert.ok(failure.error.includes(file), failure.error)
+  assert.equal(fs.readFileSync(path.join(appDir, file), 'utf8'), drifted)
+  delete before[file]
   const after = snapshot(appDir)
-  delete after['src/i18n/languages.ts']
+  delete after[file]
   assert.deepEqual(after, before)
   fs.rmSync(appDir, { recursive: true, force: true })
 })
@@ -114,17 +134,20 @@ test('checkPatches reports every failure and writes nothing', () => {
 test('apply → restore round-trips byte-identical on a copy of the real sources', () => {
   const appDir = tempAppCopy()
   const before = snapshot(appDir)
-  const restore = applyOverlay(appDir, undefined, { patches: allPatches() })
+  const patches = enginePatches()
+  const expected = computePatchedFiles(APP_DIR, patches)
+  const restore = applyOverlay(appDir, undefined, { patches })
 
-  const main = fs.readFileSync(path.join(appDir, 'electron/main.ts'), 'utf8')
-  assert.match(main, /path\.join\(app\.getPath\('home'\), '\.janitor'\)/)
-  assert.match(main, /'-m', 'janitor\.cli'/)
+  assert.ok(expected.size > 0, 'no resolving patch changes anything')
+  for (const [file, content] of expected) {
+    assert.deepEqual(fs.readFileSync(path.join(appDir, file)), content, `${file} is not what the patches compute`)
+  }
   assert.ok(readJournal(path.join(appDir, '.janitor-build-journal')), 'journal exists while the build runs')
   assert.notDeepEqual(snapshot(appDir), before)
 
   const restored = restore()
 
-  assert.equal(restored.length, computePatchedFiles(APP_DIR, allPatches()).size + OVERLAY_FILES.length)
+  assert.equal(restored.length, expected.size + OVERLAY_FILES.length)
   assert.deepEqual(snapshot(appDir), before)
   assert.equal(fs.existsSync(path.join(appDir, '.janitor-build-journal')), false)
   fs.rmSync(appDir, { recursive: true, force: true })
@@ -144,7 +167,8 @@ test('a build killed with SIGKILL is restored by --restore and by the next build
         '-e',
         `const { applyOverlay } = await import(${JSON.stringify(engine)});
          const { allPatches } = await import(${JSON.stringify(patches)});
-         applyOverlay(${JSON.stringify(appDir)}, undefined, { patches: allPatches() });
+         const ids = new Set(${JSON.stringify(enginePatches().map(p => p.id))});
+         applyOverlay(${JSON.stringify(appDir)}, undefined, { patches: allPatches().filter(p => ids.has(p.id)) });
          process.kill(process.pid, 'SIGKILL')`
       ],
       { encoding: 'utf8' }
@@ -165,7 +189,7 @@ test('a build killed with SIGKILL is restored by --restore and by the next build
   // Next build: recovers the leftover journal first, then patches cleanly.
   crash()
   const logs = []
-  const restore = applyOverlay(appDir, undefined, { patches: allPatches(), log: m => logs.push(m) })
+  const restore = applyOverlay(appDir, undefined, { patches: enginePatches(), log: m => logs.push(m) })
   assert.match(logs.join('\n'), /recovered an interrupted build/)
   restore()
   assert.deepEqual(snapshot(appDir), before)
@@ -212,7 +236,7 @@ test('a crash before the manifest was written leaves nothing to restore', () => 
 })
 
 test('computePatchedFiles only lists files that actually change', () => {
-  const writes = computePatchedFiles(APP_DIR, allPatches())
+  const writes = computePatchedFiles(APP_DIR, enginePatches())
 
   for (const [file, content] of writes) {
     assert.notEqual(content.toString('utf8'), fs.readFileSync(path.join(APP_DIR, file), 'utf8'), file)

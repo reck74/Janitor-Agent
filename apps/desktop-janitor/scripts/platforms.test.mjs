@@ -14,10 +14,47 @@ import vm from 'node:vm'
 import { EXE_IDENTITY, MENU_ROLE_LABELS, janitorAppId, platformPatches } from '../brand/platforms.mjs'
 
 import { allPatches } from './brand-patches.mjs'
-import { APP_DIR, FORK_ONLY_TARGETS, OVERLAY_DIR, OVERLAY_FILES, applyOverlay, janitorBuilderConfig, readJson } from './build.mjs'
+import { APP_DIR, FORK_ONLY_TARGETS, OVERLAY_DIR, OVERLAY_FILES, applyOverlay, janitorBuilderConfig, readJson, upstreamBuilderConfig } from './build.mjs'
 import { checkPatches, computePatchedFiles } from './patch-engine.mjs'
 
-const upstream = () => readJson(path.join(APP_DIR, 'package.json')).build
+const upstream = () => upstreamBuilderConfig()
+
+/**
+ * A module of the electron-builder apps/desktop pins (package.json
+ * devDependencies), or null: a stale or hoisted install of another version
+ * would validate against the wrong schema.
+ */
+function pinnedBuilderModule(name, subpath) {
+  const require = module.createRequire(path.join(APP_DIR, 'package.json'))
+  const pinned = readJson(path.join(APP_DIR, 'package.json')).devDependencies['electron-builder']
+  let builderPkg
+
+  try {
+    builderPkg = require.resolve('electron-builder/package.json')
+  } catch {
+    return { skip: `electron-builder ${pinned} not installed (pnpm install --frozen-lockfile)` }
+  }
+
+  const installed = readJson(builderPkg).version
+
+  if (installed !== pinned) return { skip: `electron-builder ${installed} installed, apps/desktop pins ${pinned}` }
+
+  // electron-builder 26 ships out/, 27 dist/ (prepare-packaging-tools.mjs loads dist/).
+  const lib = module.createRequire(builderPkg)
+  const tried = []
+
+  for (const dir of ['dist', 'out']) {
+    const id = subpath ? `${name}/${dir}/${subpath}` : name
+
+    try {
+      return { module: lib(id) }
+    } catch (error) {
+      tried.push(`${id}: ${error.code ?? error.message}`)
+    }
+  }
+
+  throw new Error(`electron-builder ${pinned} is installed but ${tried.join('; ')}`)
+}
 const overlaySourceFor = target => OVERLAY_FILES.find(([, t]) => t === target)?.[0]
 
 let patchedCache
@@ -107,10 +144,13 @@ test('F6-02: during a build assets/icon.ico is Janitor\'s and restore puts upstr
 
     assert.deepEqual(fs.readFileSync(path.join(appDir, 'assets/icon.ico')), fs.readFileSync(path.join(OVERLAY_DIR, 'assets/janitor-icon.ico')))
     assert.deepEqual(fs.readFileSync(path.join(appDir, 'assets/janitor-icon.icns')), fs.readFileSync(path.join(OVERLAY_DIR, 'assets/janitor-icon.icns')))
+    // after-pack.mjs copies assets/icon.icns into every macOS bundle (restoreLegacyMacIcon).
+    assert.deepEqual(fs.readFileSync(path.join(appDir, 'assets/icon.icns')), fs.readFileSync(path.join(OVERLAY_DIR, 'assets/janitor-icon.icns')))
 
     restore()
 
     assert.deepEqual(fs.readFileSync(path.join(appDir, 'assets/icon.ico')), fs.readFileSync(path.join(APP_DIR, 'assets/icon.ico')))
+    assert.deepEqual(fs.readFileSync(path.join(appDir, 'assets/icon.icns')), fs.readFileSync(path.join(APP_DIR, 'assets/icon.icns')))
     assert.equal(fs.existsSync(path.join(appDir, 'assets/janitor-icon.icns')), false)
   } finally {
     fs.rmSync(appDir, { recursive: true, force: true })
@@ -134,23 +174,28 @@ test('F6-03: every platform icon is a file the overlay writes, in the format tha
   assert.ok(merged.extraResources.some(r => r.from === 'assets/icon.ico'))
 })
 
-test('F6-03: macOS is an ad-hoc signed dmg whose hardened runtime keeps library validation off', () => {
+test('F6-03: macOS is an ad-hoc signed Apple Silicon dmg whose hardened runtime keeps library validation off', () => {
   const merged = janitorBuilderConfig()
   const base = upstream()
 
   // "-" signs ad hoc; null would skip signing and arm64 would refuse the app as damaged.
   assert.equal(merged.mac.identity, '-')
-  assert.deepEqual(merged.mac.target, ['dmg'])
-  assert.equal(merged.mac.hardenedRuntime, base.mac.hardenedRuntime)
-  assert.equal(merged.mac.entitlements, base.mac.entitlements)
+  // D4: Apple Silicon only; Janitor updates itself, so no zip for electron-updater.
+  assert.deepEqual(merged.mac.target, [{ target: 'dmg', arch: ['arm64'] }])
+  // upstream's signer carries the hardened runtime and electron/entitlements.mac.plist.
+  assert.equal(merged.mac.sign.toString(), base.mac.sign.toString())
   assert.equal(merged.afterSign, base.afterSign, 'notarize.mjs stays; it skips itself without Apple credentials')
+  assert.match(fs.readFileSync(path.join(APP_DIR, 'electron-builder.config.cjs'), 'utf8'), /entitlements: path\.join\(__dirname, 'electron\/entitlements\.mac\.plist'\)/)
 
   // An ad-hoc signature has no Team ID: under the hardened runtime Electron's
   // frameworks only load with library validation disabled.
-  const entitlements = fs.readFileSync(path.join(APP_DIR, merged.mac.entitlements), 'utf8')
+  const entitlements = fs.readFileSync(path.join(APP_DIR, 'electron/entitlements.mac.plist'), 'utf8')
 
   assert.match(entitlements, /<key>com\.apple\.security\.cs\.disable-library-validation<\/key>\s*<true\/>/)
   assert.doesNotMatch(merged.dmg.title, /Hermes/)
+  // The volume icon and the background art are upstream's brand: Janitor's icon, no background.
+  assert.equal(merged.dmg.icon, 'assets/janitor-icon.icns')
+  assert.equal(merged.dmg.background, null)
 })
 
 test('F6-03: every permission prompt macOS shows is Janitor\'s, in Spanish', () => {
@@ -173,37 +218,34 @@ test('F6-03: Windows is a per-user, assisted NSIS installer for x64 only, in Spa
   const merged = janitorBuilderConfig()
 
   assert.deepEqual(merged.win.target, [{ target: 'nsis', arch: ['x64'] }])
-  assert.equal(merged.win.signAndEditExecutable, false, 'upstream stamps the exe with rcedit instead (set-exe-identity.mjs)')
+  assert.equal(merged.win.executableName, 'Janitor')
+  // The exe is stamped by rcedit in afterExtract (set-exe-identity.mjs); with
+  // this on, electron-builder would also fetch winCodeSign to sign it.
+  assert.equal(merged.win.signAndEditExecutable, false)
+  assert.equal(merged.afterExtract, upstream().afterExtract)
   assert.equal(merged.nsis.oneClick, false)
   assert.equal(merged.nsis.perMachine, false)
   assert.deepEqual(merged.nsis.installerLanguages, ['es_ES'])
   assert.equal(merged.nsis.shortcutName, 'Janitor')
   assert.equal(merged.nsis.uninstallDisplayName, 'Janitor')
-  assert.equal(merged.publish, undefined, 'run-electron-builder.mjs already passes --publish never')
+  assert.equal(merged.publish, null, 'no electron-updater feed: the app updates itself (P22)')
 
-  let langs
+  const { module: langs, skip } = pinnedBuilderModule('app-builder-lib', 'util/langs')
 
-  try {
-    langs = module.createRequire(path.join(APP_DIR, 'package.json'))('app-builder-lib/out/util/langs')
-  } catch {
-    return t.skip('app-builder-lib not installed')
-  }
+  if (skip) return t.skip(skip)
 
   // The version-info language must be the LCID of the one installer language.
   assert.equal(Number(merged.nsis.language), langs.lcid[merged.nsis.installerLanguages[0]])
 })
 
 test('F6-03: the merged config passes electron-builder\'s own schema validation', async t => {
-  let validateConfiguration, DebugLogger
+  const config = pinnedBuilderModule('app-builder-lib', 'util/config/config')
+  const util = pinnedBuilderModule('builder-util')
 
-  try {
-    const require = module.createRequire(path.join(APP_DIR, 'package.json'))
+  if (config.skip || util.skip) return t.skip(config.skip ?? util.skip)
 
-    ;({ validateConfiguration } = require('app-builder-lib/out/util/config/config'))
-    ;({ DebugLogger } = require('builder-util'))
-  } catch {
-    return t.skip('electron-builder not installed')
-  }
+  const { validateConfiguration } = config.module
+  const { DebugLogger } = util.module
 
   await validateConfiguration(janitorBuilderConfig(), new DebugLogger(false))
   await assert.rejects(validateConfiguration({ ...janitorBuilderConfig(), nsis: { notAnOption: true } }, new DebugLogger(false)))

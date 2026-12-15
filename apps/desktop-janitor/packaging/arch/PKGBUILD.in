@@ -56,7 +56,9 @@ build() {
   local size
   for size in "${_icon_sizes[@]}"; do
     mkdir -p "icons/${size}x${size}"
-    magick squashfs-root/Janitor.png -resize "${size}x${size}" "icons/${size}x${size}/${_appname}.png"
+    # .DirIcon is the AppImage's own icon whatever electron-builder named the
+    # file it points at (the name changed across electron-builder versions).
+    magick squashfs-root/.DirIcon -resize "${size}x${size}" "icons/${size}x${size}/${_appname}.png"
   done
 }
 
@@ -66,7 +68,9 @@ package() {
 
   install -d "$appdir"
   cp -a squashfs-root/. "$appdir/"
-  rm -rf "$appdir/AppRun" "$appdir/Janitor.desktop" "$appdir/Janitor.png" "$appdir/.DirIcon" "$appdir/usr"
+  # The AppImage's own launcher, desktop entry and icons: the package installs its own.
+  rm -rf "$appdir/AppRun" "$appdir/.DirIcon" "$appdir/usr"
+  find "$appdir" -maxdepth 1 -type f \( -name '*.desktop' -o -name '*.png' \) -delete
   # The AppImage's squashfs carries 0700 directories: make the tree readable by everyone.
   chmod -R u=rwX,go=rX "$appdir"
   chmod 4755 "$appdir/chrome-sandbox"
