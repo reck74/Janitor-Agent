@@ -327,6 +327,28 @@ $script:NormalizedPathRewrites = @{}
 # caller's process env, so the normalization prologue runs only on real
 # entry. Called from the entry dispatch below, before -ProtocolVersion and
 # every other switch, so the resolved paths are always the install's own.)
+# The physical path of $Path, whether or not it exists: GetFullPath applies `..`, then every
+# junction or symbolic link on the way is replaced by its target.
+function Resolve-JanitorPhysicalPath([string]$Path, [int]$Depth = 0) {
+    $full = [IO.Path]::GetFullPath($Path)
+    if ($Depth -ge 40) { return $full.TrimEnd('\', '/') }
+    $root = [IO.Path]::GetPathRoot($full)
+    $out = $root
+    foreach ($part in $full.Substring($root.Length).Split([char[]]@('\', '/'), [StringSplitOptions]::RemoveEmptyEntries)) {
+        $next = Join-Path $out $part
+        $item = Get-Item -LiteralPath $next -Force -ErrorAction SilentlyContinue
+        if ($item -and $item.LinkType) {
+            $target = @($item.Target)[0]
+            if ($target) {
+                if (-not [IO.Path]::IsPathRooted($target)) { $target = Join-Path $out $target }
+                $next = Resolve-JanitorPhysicalPath $target ($Depth + 1)
+            }
+        }
+        $out = $next
+    }
+    return $out.TrimEnd('\', '/')
+}
+
 function Initialize-ResolvedPaths {
     $script:NormalizedProfilePaths = Set-LongProfileEnvVars
 
@@ -362,12 +384,19 @@ function Initialize-ResolvedPaths {
     if ($storeInside) {
         Fail "HermesHome ($resolvedHome) cannot be the install directory or live inside it ($resolvedDir): the tool store would land inside the checkout. Use a separate -HermesHome, or point HERMES_RUNTIME_DIR outside -InstallDir."
     }
-    # Janitor: a Hermes install lives in ~\.hermes; Janitor never installs into it nor keeps its home there.
-    $hermesRoot = "$(ConvertTo-LongPath "$env:USERPROFILE\.hermes")".TrimEnd('\', '/')
+    # Janitor: Hermes lives in ~\.hermes and, on Windows, %LOCALAPPDATA%\hermes; Janitor never
+    # installs into either nor keeps its home there. Compared as physical paths (junctions and
+    # symbolic links resolved, `..` applied), so neither can hide them.
+    $hermesRoots = @("$env:USERPROFILE\.hermes")
+    if ($env:LOCALAPPDATA) { $hermesRoots += "$env:LOCALAPPDATA\hermes" }
     foreach ($janitorPath in @($resolvedDir, $resolvedHome)) {
-        $candidate = "$janitorPath".TrimEnd('\', '/')
-        if ($candidate -eq $hermesRoot -or $candidate.StartsWith($hermesRoot + '\', [StringComparison]::OrdinalIgnoreCase)) {
-            Fail (Get-JanitorText "Janitor no se instala dentro de ~\\.hermes (es de otra instalaci\u00f3n): {0}. Elige otra carpeta con -InstallDir o -HermesHome." @($candidate)) other
+        $candidate = Resolve-JanitorPhysicalPath $janitorPath
+        foreach ($hermesRoot in $hermesRoots) {
+            foreach ($protected in @(([IO.Path]::GetFullPath($hermesRoot)).TrimEnd('\', '/'), (Resolve-JanitorPhysicalPath $hermesRoot))) {
+                if ($candidate -eq $protected -or $candidate.StartsWith($protected + '\', [StringComparison]::OrdinalIgnoreCase)) {
+                    Fail (Get-JanitorText "Janitor no se instala dentro de {1} (es de otra instalaci\u00f3n): {0}. Elige otra carpeta con -InstallDir o -HermesHome." @($janitorPath, $hermesRoot)) other
+                }
+            }
         }
     }
     # The param() variables live in the CALLER's scope, which is the script

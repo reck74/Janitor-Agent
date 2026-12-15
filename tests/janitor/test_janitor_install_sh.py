@@ -694,3 +694,26 @@ def test_a_rerun_without_a_commit_never_takes_an_engine_ahead_of_stable_back(tmp
     _ok(result, "repository")
     assert _checkout_state(install) == (ahead, f"refs/heads/{RELEASE_BRANCH}")
     assert "no se baja de versión" in result.stdout
+
+
+@pytest.mark.parametrize("route", ["dotdot", "dangling-link", "link"])
+def test_dot_hermes_cannot_be_reached_through_dotdot_or_links(tmp_path, route):
+    """#5 (round 2): `..` over folders that do not exist and links (dangling ones included)
+    are resolved before the check, so the clone never lands in ~/.hermes."""
+    hermes = tmp_path / ".hermes"
+    if route == "dotdot":
+        target = f"{tmp_path}/nada/../.hermes/x"
+    else:
+        (tmp_path / "enlace").symlink_to(hermes)  # dangling: ~/.hermes does not exist yet
+        if route == "link":
+            hermes.mkdir()
+        target = str(tmp_path / "enlace" / "x")
+
+    result = run_sh(tmp_path, "--stage", "repository", "--non-interactive", "--json",
+                    "--dir", target, "--hermes-home", str(tmp_path / ".janitor"))
+
+    frame = stage_frame(result.stdout)
+    assert frame["ok"] is False and "dentro de ~/.hermes" in frame["reason"], frame
+    assert not (hermes / "x").exists()
+    if route != "link":
+        assert not hermes.exists()

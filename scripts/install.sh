@@ -1490,28 +1490,56 @@ janitor_legacy_home_message() {
 }
 
 # Refusals that must come before anything is written, in every stage and the whole run.
-# Whether $1 is ~/.hermes or inside it: lexically, and through the real path of the part that exists.
-janitor_inside_hermes_home() {
-    local path="$1" probe real
+# The physical path of $1, whether or not it exists: `.` and `..` applied in order and every
+# link on the way resolved, a dangling one through its target. Portable (no `realpath -m`,
+# which macOS lacks).
+janitor_physical_path() {
+    local path="$1" depth="${2:-0}" out=/ part next target
+    local -a parts
+    [ "$depth" -lt 40 ] || { printf '%s' "$path"; return 0; }
     case "$path" in /*) ;; *) path="$PWD/$path" ;; esac
-    case "$path/" in "$HOME/.hermes/"*) return 0 ;; esac
-    probe="$path"
-    while [ ! -d "$probe" ] && [ "$probe" != / ] && [ -n "$probe" ]; do probe="$(dirname "$probe")"; done
-    real="$(CDPATH="" cd "$probe" 2>/dev/null && pwd -P)" || return 1
-    local hermes
-    hermes="$(CDPATH="" cd "$HOME/.hermes" 2>/dev/null && pwd -P)" || hermes="$HOME/.hermes"
-    case "$real/" in "$hermes/"*) return 0 ;; esac
+    IFS=/ read -r -a parts <<< "$path"
+    for part in "${parts[@]}"; do
+        case "$part" in
+            ""|.) continue ;;
+            ..) out="$(dirname "$out")"; continue ;;
+        esac
+        next="${out%/}/$part"
+        if [ -L "$next" ]; then
+            target="$(readlink "$next")"
+            case "$target" in /*) ;; *) target="${out%/}/$target" ;; esac
+            out="$(janitor_physical_path "$target" $((depth + 1)))"
+        elif [ -d "$next" ]; then
+            out="$(CDPATH="" cd "$next" 2>/dev/null && pwd -P)" || out="$next"
+        else
+            out="$next"
+        fi
+    done
+    printf '%s' "$out"
+}
+
+# Whether $1 is ~/.hermes or inside it, compared as physical paths (so `..` over folders that
+# do not exist yet and links, dangling ones included, cannot hide it).
+janitor_inside_hermes_home() {
+    local real hermes
+    real="$(janitor_physical_path "$1")/"
+    hermes="$(janitor_physical_path "$HOME/.hermes")/"
+    case "$real" in "$hermes"*|"$HOME/.hermes/"*) return 0 ;; esac
     return 1
 }
 
-janitor_preflight() {
-    # A Hermes install lives in ~/.hermes: Janitor never installs into it nor keeps its home there.
+janitor_refuse_hermes_paths() {
     if janitor_inside_hermes_home "$INSTALL_DIR"; then
         fail "Janitor no se instala dentro de ~/.hermes (es de otra instalación): $INSTALL_DIR. Elige otra carpeta con --dir <ruta>." other
     fi
     if janitor_inside_hermes_home "$HERMES_HOME"; then
         fail "El home de Janitor no puede estar dentro de ~/.hermes (es de otra instalación): $HERMES_HOME. Usa --hermes-home <ruta>." other
     fi
+}
+
+janitor_preflight() {
+    # A Hermes install lives in ~/.hermes: Janitor never installs into it nor keeps its home there.
+    janitor_refuse_hermes_paths
     if [ -d "$HERMES_HOME/janitor-core" ]; then
         INSTALL_RUN_ID=""  # not even upstream's install receipt goes into the old home
         fail "$(janitor_legacy_home_message)" legacy_home
@@ -1531,6 +1559,9 @@ stage_repository() {
     # resets it; HERMES_REPO_URL, when set, names the source on purpose (upstream re-points origin).
     local origin
     drop_git_location_env
+    # Checked again once the parent folder exists: a link made meanwhile cannot redirect the clone.
+    mkdir -p "$(dirname "$INSTALL_DIR")" 2>/dev/null || :
+    janitor_refuse_hermes_paths
     if [ -d "$INSTALL_DIR/.git" ] && [ -z "${HERMES_REPO_URL:-}" ]; then
         origin="$(git -C "$INSTALL_DIR" config --get remote.origin.url 2>/dev/null)" || origin=""
         janitor_is_fork_url "$origin" \

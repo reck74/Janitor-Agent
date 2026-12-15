@@ -190,11 +190,12 @@ import hermes_cli.main
 # The layout migration goes first: it edits ``config.yaml`` in place, keeping the
 # user's comments, and the catalog rewrite below would otherwise reach a pre-v3
 # selection (retired skill ids) before the migration could map it.
-from janitor.catalog import apply_quietly
-from janitor.migrations import auto_migrate
+# Both under the home's migration lock: a start that lost it to another process (the app's
+# backend, an update) and could not see the layout current in time skips the catalog this
+# time instead of rewriting config.yaml under the migration.
+from janitor.migrations import migrate_and_apply_catalog
 
-auto_migrate()
-apply_quietly(Path(os.environ["HERMES_HOME"]))
+migrate_and_apply_catalog([Path(os.environ["HERMES_HOME"])])
 
 import cli
 

@@ -46,21 +46,18 @@ LOCK_NAME = ".layout-migration.lock"
 class MigrationLock:
     """Exclusive lock on ``<home>/.layout-migration.lock`` while a migration plans, writes
     and stamps: the launcher, the app's backend and ``janitor update`` may all start one at
-    once. A kernel lock (``flock`` / ``msvcrt.locking``), released if the holder dies;
-    never waits. ``acquired`` says whether this process holds it."""
+    once, and the catalog rewrite (:func:`migrate_and_apply_catalog`) holds it too. A kernel
+    lock (``flock`` / ``msvcrt.locking``), released if the holder dies; it is retried for at
+    most ``wait`` seconds. ``acquired`` says whether this process holds it."""
 
-    def __init__(self, home: Path) -> None:
+    def __init__(self, home: Path, *, wait: float = 0.0) -> None:
         self.path = Path(home) / LOCK_NAME
+        self.wait = wait
         self.acquired = False
         self._fd: Optional[int] = None
 
-    def __enter__(self) -> MigrationLock:
-        import os
-
-        try:
-            self._fd = os.open(self.path, os.O_RDWR | os.O_CREAT, 0o600)
-        except OSError:
-            return self
+    def _try(self) -> bool:
+        assert self._fd is not None
         try:
             if sys.platform == "win32":
                 import msvcrt
@@ -71,9 +68,24 @@ class MigrationLock:
 
                 fcntl.flock(self._fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
-            os.close(self._fd)
-            self._fd = None
+            return False
+        return True
+
+    def __enter__(self) -> MigrationLock:
+        import os
+        import time
+
+        try:
+            self._fd = os.open(self.path, os.O_RDWR | os.O_CREAT, 0o600)
+        except OSError:
             return self
+        deadline = time.monotonic() + self.wait
+        while not self._try():
+            if time.monotonic() >= deadline:
+                os.close(self._fd)
+                self._fd = None
+                return self
+            time.sleep(0.05)
         self.acquired = True
         return self
 
@@ -149,11 +161,21 @@ def _run(home: Path, *, dry_run: bool, out: Out) -> Optional[Path]:
     return saved
 
 
-def auto_migrate(home: Optional[Path] = None) -> None:
-    """Launcher hook: migrate once; never block startup on failure."""
+#: How long a process that lost the lock waits for the winner (seconds): a migration of a
+#: home is a few small files, so this is a short cap, not a queue.
+WAIT_SECONDS = 10.0
+
+
+def auto_migrate(home: Optional[Path] = None, *, wait: Optional[float] = None) -> bool:
+    """Launcher hook: migrate once; never block startup on failure.
+
+    Returns whether ``home`` is at the current layout afterwards. A process that lost the
+    lock waits up to ``wait`` seconds (:data:`WAIT_SECONDS`) for the winner's marker."""
+    import time
+
     home = home or janitor_home()
     if not home.exists() or not pending(home):
-        return
+        return True
 
     def _err(line: str) -> None:
         print(line, file=sys.stderr)
@@ -163,6 +185,32 @@ def auto_migrate(home: Optional[Path] = None) -> None:
     except Exception as exc:  # health: allow BLE001 -- a failed migration must not stop the launcher; it is reported
         _err(f"⚠ No pude poner al día {home}: {exc}")
         _err("  No he borrado nada. Reinténtalo con: bash scripts/migrate-janitor-layout-v3.sh")
+        return False
+    deadline = time.monotonic() + (WAIT_SECONDS if wait is None else wait)
+    while pending(home) and time.monotonic() < deadline:
+        time.sleep(0.1)
+    return not pending(home)
+
+
+def migrate_and_apply_catalog(homes: list[Path], root: Optional[Path] = None, *,
+                              wait: Optional[float] = None) -> bool:
+    """The layout migration, then the Janitor skill catalog of each of ``homes``.
+
+    Every ``config.yaml`` rewrite of the catalog happens under the migration's lock, and only
+    once the layout is current (the migration maps retired skill ids first). Returns False,
+    applying nothing, when the layout could not be brought current in time or the lock stays
+    taken: the next start (or update) applies it."""
+    from janitor.catalog import apply_quietly
+
+    root = root or janitor_home()
+    if not auto_migrate(root, wait=wait):
+        return False
+    with MigrationLock(root, wait=WAIT_SECONDS if wait is None else wait) as lock:
+        if not lock.acquired:
+            return False
+        for home in homes:
+            apply_quietly(home)
+    return True
 
 
 def main(argv: Optional[list] = None) -> int:

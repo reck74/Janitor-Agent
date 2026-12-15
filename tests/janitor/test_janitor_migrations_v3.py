@@ -445,7 +445,7 @@ def test_a_process_that_cannot_take_the_migration_lock_neither_writes_nor_stamps
     try:
         assert holder.stdout.readline().strip() == "held"
         out = _run(home)
-        migrations.auto_migrate(home)
+        assert migrations.auto_migrate(home, wait=0.2) is False
     finally:
         holder.communicate("", timeout=30)
 
@@ -455,3 +455,40 @@ def test_a_process_that_cannot_take_the_migration_lock_neither_writes_nor_stamps
 
     _run(home)  # free again: this time it migrates
     assert read_layout_version(home) == LAYOUT_VERSION
+
+
+def test_a_start_that_loses_the_lock_never_rewrites_the_catalog_under_it(home, monkeypatch):
+    """#3: another process holds the home's lock (migrating, or rewriting the catalog): this
+    start neither migrates nor applies the catalog; once it is free, both happen."""
+    import subprocess
+    import sys
+    import textwrap
+
+    from janitor import catalog as janitor_catalog
+
+    applied: list = []
+    monkeypatch.setattr(janitor_catalog, "apply_quietly", lambda h: applied.append(h))
+    (home / "config.yaml").write_text("model:\n  default: x\n", encoding="utf-8")
+    before = (home / "config.yaml").read_bytes()
+    holder = subprocess.Popen(
+        [sys.executable, "-c", textwrap.dedent(f"""
+            import sys
+            from pathlib import Path
+            from janitor import migrations
+            with migrations.MigrationLock(Path({str(home)!r})) as lock:
+                print("held" if lock.acquired else "free", flush=True)
+                sys.stdin.read()
+        """)],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, cwd=str(ASSETS_ROOT.parent.parent),
+    )
+    try:
+        assert holder.stdout.readline().strip() == "held"
+        assert migrations.migrate_and_apply_catalog([home], home, wait=0.3) is False
+        (home / LAYOUT_MARKER).write_text(f"{LAYOUT_VERSION}\n", encoding="utf-8")  # the holder "finished" the layout
+        assert migrations.migrate_and_apply_catalog([home], home, wait=0.3) is False  # still rewriting the catalog
+    finally:
+        holder.communicate("", timeout=30)
+
+    assert applied == [] and (home / "config.yaml").read_bytes() == before
+    assert migrations.migrate_and_apply_catalog([home], home, wait=0.3) is True
+    assert applied == [home]

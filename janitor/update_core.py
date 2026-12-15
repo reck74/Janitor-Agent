@@ -44,12 +44,14 @@ unsupported mode), 130 cancelled.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
 import subprocess
 import sys
 import tempfile
+import time
 from datetime import datetime, UTC
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -168,6 +170,29 @@ def _now() -> str:
     return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+_STDOUT_BROKEN = False
+
+
+def _say(*parts: object) -> None:
+    """Every line the user reads. Never raises: once the terminal is gone (EIO after a
+    hangup, a closed descriptor) the rest goes only to the update log."""
+    global _STDOUT_BROKEN
+    text = " ".join(str(part) for part in parts)
+    if not _STDOUT_BROKEN:
+        try:
+            print(text, flush=True)
+            return
+        except (OSError, ValueError):
+            _STDOUT_BROKEN = True
+    try:
+        log = _update_log()
+        log.parent.mkdir(parents=True, exist_ok=True)
+        with open(log, "a", encoding="utf-8") as handle:
+            handle.write(text + "\n")
+    except Exception:  # health: allow BLE001 -- the user's output must never stop the update
+        pass
+
+
 def _atomic_write_text(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
@@ -178,10 +203,23 @@ def _atomic_write_text(path: Path, text: str) -> None:
     os.replace(tmp, path)
 
 
+#: What the flow reads from the tree never depends on the user's git configuration: every
+#: untracked file is seen (``status.showUntrackedFiles``), only the repository's own ignore
+#: rules count (``core.excludesFile``), and no hook or fsmonitor runs.
+_GIT_NEUTRAL = (
+    "-c", "status.showUntrackedFiles=all",
+    "-c", f"core.excludesFile={os.devnull}",
+    "-c", f"core.hooksPath={os.devnull}",
+    "-c", "core.fsmonitor=false",
+    "-c", "core.quotePath=false",
+)
+
+
 def _git_cmd() -> list[str]:
+    base = ["git", *_GIT_NEUTRAL]
     if sys.platform == "win32":
-        return ["git", "-c", "windows.appendAtomically=false"]
-    return ["git"]
+        return [*base, "-c", "windows.appendAtomically=false"]
+    return base
 
 
 def _git(root: Path, *args: str, check: bool = False) -> subprocess.CompletedProcess:
@@ -189,11 +227,14 @@ def _git(root: Path, *args: str, check: bool = False) -> subprocess.CompletedPro
     mutators, no detached gc, no hooks); plain ``subprocess`` when it cannot be imported."""
     kwargs: dict[str, Any] = dict(cwd=root, capture_output=True, text=True, encoding="utf-8",
                                   errors="replace")
-    try:
-        from hermes_cli.update_custody import run_git
-    except Exception:  # health: allow BLE001 -- an engine without update_custody (older tree) still runs git directly
-        return subprocess.run(_git_cmd() + list(args), check=check, **kwargs)
-    return run_git(_git_cmd(), list(args), check=check, **kwargs)
+    # A git that writes the checkout is never killed half-way by a cancellation (it would
+    # leave index.lock behind): the cancellation waits for it. A fetch can be cut.
+    with _Uncancellable() if args[:1] != ("fetch",) else contextlib.nullcontext():
+        try:
+            from hermes_cli.update_custody import run_git
+        except Exception:  # health: allow BLE001 -- an engine without update_custody (older tree) still runs git directly
+            return subprocess.run(_git_cmd() + list(args), check=check, **kwargs)
+        return run_git(_git_cmd(), list(args), check=check, **kwargs)
 
 
 def _git_ok(root: Path, *args: str) -> bool:
@@ -242,20 +283,20 @@ def _git_dir(root: Path) -> Path:
 def _report_fetch_failure(stderr: str) -> None:
     """Explain a failed download in the user's terms; git's own text only when unclassified."""
     if "Could not resolve host" in stderr or "unable to access" in stderr:
-        print("✗ Sin conexión: no se llega al servidor de actualizaciones.")
-        print("  Revisa la red y vuelve a ejecutar `janitor update`.")
+        _say("✗ Sin conexión: no se llega al servidor de actualizaciones.")
+        _say("  Revisa la red y vuelve a ejecutar `janitor update`.")
     elif "Authentication failed" in stderr or "could not read Username" in stderr:
-        print("✗ El servidor de actualizaciones rechazó la descarga (pide credenciales).")
-        print("  El motor apunta a un repositorio privado o equivocado: reinstala Janitor desde la app.")
+        _say("✗ El servidor de actualizaciones rechazó la descarga (pide credenciales).")
+        _say("  El motor apunta a un repositorio privado o equivocado: reinstala Janitor desde la app.")
     else:
-        print("✗ No se pudo descargar la versión nueva.")
+        _say("✗ No se pudo descargar la versión nueva.")
         if stderr:
-            print(f"  {_DETAIL_PREFIX}{_first_line(stderr)}")
-        print("  Vuelve a ejecutar `janitor update`; si se repite, revisa la conexión.")
+            _say(f"  {_DETAIL_PREFIX}{_first_line(stderr)}")
+        _say("  Vuelve a ejecutar `janitor update`; si se repite, revisa la conexión.")
 
 
 def _fetch(root: Path) -> bool:
-    print("→ Descargando la versión nueva...")
+    _say("→ Descargando la versión nueva...")
     result = _git(root, "fetch", "origin")
     if result.returncode == 0:
         return True
@@ -290,22 +331,22 @@ def _commit_published(root: Path, branch: str, commit: str) -> bool:
 def _check_only(root: Path, branch: str) -> int:
     """Read-only: fetch and report how far behind the channel HEAD is. No lock."""
     if not (root / ".git").exists():
-        print(_BROKEN_INSTALL_MESSAGE)
+        _say(_BROKEN_INSTALL_MESSAGE)
         return 1
-    print("→ Buscando la versión nueva...")
+    _say("→ Buscando la versión nueva...")
     result = _git(root, "fetch", "origin")
     if result.returncode != 0:
         _report_fetch_failure(result.stderr.strip())
         return 1
     if not _channel_published(root, branch):
-        print(_NO_RELEASE_MESSAGE)
+        _say(_NO_RELEASE_MESSAGE)
         return 0
     behind = int(_git(root, "rev-list", f"HEAD..origin/{branch}", "--count", check=True).stdout.strip())
     if behind == 0:
-        print(_UP_TO_DATE_MESSAGE)
+        _say(_UP_TO_DATE_MESSAGE)
     else:
-        print(f"⚕ Hay una versión nueva ({behind} cambios).")
-        print("  Instálala con `janitor update`.")
+        _say(f"⚕ Hay una versión nueva ({behind} cambios).")
+        _say("  Instálala con `janitor update`.")
     return 0
 
 
@@ -372,7 +413,7 @@ def _acquire_update_lock(root: Path):
     try:
         from hermes_cli.update_lock import UpdateLock
     except Exception:
-        print("  ⚠ No se pudo tomar el bloqueo de actualización: se sigue sin él.")
+        _say("  ⚠ No se pudo tomar el bloqueo de actualización: se sigue sin él.")
         return None, None
     lock = UpdateLock(install_root=root)
     if not lock.acquire():
@@ -418,7 +459,7 @@ def _spawn(argv: list[str], **kwargs) -> int:
 
 
 def _run_child(step: str, root: Path, payload: dict, *, python: Optional[str] = None,
-               env: Optional[dict] = None) -> dict:
+               env: Optional[dict] = None, timeout: Optional[float] = None) -> dict:
     """Run ``janitor/update_child.py <step>`` from ``root`` and return its result.
 
     ``python``/``env`` are the dependency launch facts a ``state``/``sync`` child reported;
@@ -445,8 +486,12 @@ def _run_child(step: str, root: Path, payload: dict, *, python: Optional[str] = 
         with open(log, "ab") as out:
             out.write(f"\n=== {_now()} {step} ===\n".encode())
             out.flush()
-            code = _spawn(argv, cwd=root, env=child_env, stdin=subprocess.DEVNULL,
-                          stdout=out, stderr=subprocess.STDOUT)
+            try:
+                code = _spawn(argv, cwd=root, env=child_env, stdin=subprocess.DEVNULL,
+                              stdout=out, stderr=subprocess.STDOUT, timeout=timeout)
+            except subprocess.TimeoutExpired:
+                return {"ok": False, "failed_step": step,
+                        "error": f"el paso «{step}» tardó más de {int(timeout or 0)} s y se cortó"}
         try:
             result = json.loads(result_path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
@@ -506,7 +551,7 @@ def _write_incomplete_marker(failed_step: str, stash_ref: Optional[str]) -> None
     try:
         _atomic_write_text(_marker_path(), json.dumps(payload))
     except OSError as exc:
-        print(f"  ⚠ No se pudo guardar la marca de actualización incompleta: {exc}")
+        _say(f"  ⚠ No se pudo guardar la marca de actualización incompleta: {exc}")
 
 
 def _read_legacy_marker_stash() -> Optional[str]:
@@ -524,7 +569,7 @@ def _clear_incomplete_marker() -> bool:
     except FileNotFoundError:
         return True
     except OSError as exc:
-        print(f"  ⚠ No se pudo quitar la marca de actualización incompleta: {exc}")
+        _say(f"  ⚠ No se pudo quitar la marca de actualización incompleta: {exc}")
         return False
     return True
 
@@ -548,7 +593,12 @@ def _write_exit_code(code: int, gateway_mode: bool) -> None:
             return
         _atomic_write_text(home / ".update_exit_code", str(code))
     except (OSError, RuntimeError) as exc:
-        print(f"  ⚠ No se pudo dejar el resultado de la actualización: {exc}")
+        _say(f"  ⚠ No se pudo dejar el resultado de la actualización: {exc}")
+
+
+def _ignored(_signum, _frame) -> None:
+    """A Python-level "ignore": unlike ``SIG_IGN`` it is not inherited by the processes
+    started meanwhile (a relaunched gateway, a dependency sync), which keep the defaults."""
 
 
 def _ignore_hangup(gateway_mode: bool) -> Callable[[], None]:
@@ -557,15 +607,8 @@ def _ignore_hangup(gateway_mode: bool) -> Callable[[], None]:
 
     if not gateway_mode or not hasattr(signal, "SIGHUP"):
         return lambda: None
-    try:
-        previous = signal.signal(signal.SIGHUP, signal.SIG_IGN)
-    except ValueError:  # not the main thread
-        return lambda: None
-
-    def restore() -> None:
-        signal.signal(signal.SIGHUP, previous)
-
-    return restore
+    previous = _set_handlers({signal.SIGHUP: _ignored})
+    return lambda: _set_handlers(previous)
 
 
 class _Cancelled(KeyboardInterrupt):
@@ -585,37 +628,66 @@ def _set_handlers(handlers: dict) -> dict:
     return previous
 
 
+#: Cancellation deferred while a git that writes the checkout runs (:class:`_Uncancellable`).
+_DEFER: dict = {"depth": 0, "pending": None}
+
+
+class _Uncancellable:
+    """A section a cancellation does not interrupt: one that arrives meanwhile is raised
+    when the section ends (only while :class:`_CancellationSignals` is installed)."""
+
+    def __enter__(self):
+        _DEFER["depth"] += 1
+        return self
+
+    def __exit__(self, exc_type, *_exc) -> None:
+        _DEFER["depth"] -= 1
+        if _DEFER["depth"] == 0 and _DEFER["pending"] is not None:
+            _DEFER["pending"] = None
+            if exc_type is None:
+                raise _Cancelled
+
+
 class _CancellationSignals:
-    """While the update runs, SIGTERM (and SIGHUP outside ``--gateway``, where it is ignored)
-    cancel it the way Ctrl-C does, so the rollback and the gateway resume still run."""
+    """While the update runs, Ctrl-C, SIGTERM and (outside ``--gateway``, where it is
+    ignored) SIGHUP cancel it, so the rollback and the gateway resume still run; one that
+    arrives while git writes the checkout waits for that git to finish."""
 
     def __init__(self, gateway_mode: bool) -> None:
         import signal
 
         def cancel(signum, _frame):
+            if _DEFER["depth"]:
+                _DEFER["pending"] = signum
+                return
+            if signum == getattr(signal, "SIGINT", None):
+                raise KeyboardInterrupt
             raise _Cancelled
 
-        names = ["SIGTERM"] + ([] if gateway_mode else ["SIGHUP"])
+        names = ["SIGINT", "SIGTERM"] + ([] if gateway_mode else ["SIGHUP"])
         self._handlers = {getattr(signal, n): cancel for n in names if hasattr(signal, n)}
         self._previous: dict = {}
 
     def __enter__(self):
+        _DEFER.update(depth=0, pending=None)
         self._previous = _set_handlers(self._handlers)
         return self
 
     def __exit__(self, *_exc) -> None:
         _set_handlers(self._previous)
+        _DEFER.update(depth=0, pending=None)
 
 
 class _Shielded:
     """Cleanup (rollback, gateway resume) runs to the end: a second Ctrl-C or a SIGTERM
-    during it is ignored. Children started meanwhile inherit the ignored disposition."""
+    during it is ignored by this process only. Children keep the default dispositions (a
+    hung step can still be interrupted, and each cleanup step has a time limit)."""
 
     def __enter__(self):
         import signal
 
         names = ("SIGINT", "SIGTERM", "SIGHUP")
-        self._previous = _set_handlers({getattr(signal, n): signal.SIG_IGN for n in names if hasattr(signal, n)})
+        self._previous = _set_handlers({getattr(signal, n): _ignored for n in names if hasattr(signal, n)})
         return self
 
     def __exit__(self, *_exc) -> None:
@@ -634,13 +706,13 @@ def _stash_ref_name(run_id: str, index: int) -> str:
 def _local_stash(root: Path, ref_name: str) -> Optional[str]:
     """Autostash local changes; returns the stash commit, also kept under ``ref_name`` so a
     dropped stash list never loses it."""
-    status = _git(root, "status", "--porcelain", check=True)
+    status = _git(root, "status", "--porcelain", "--untracked-files=all", check=True)
     if not status.stdout.strip():
         return None
     if _git_out(root, "ls-files", "--unmerged"):
-        print(" → Limpiando restos de un conflicto anterior...")
+        _say(" → Limpiando restos de un conflicto anterior...")
         _git(root, "reset")
-    print(" → El motor tiene cambios locales: se apartan antes de actualizar...")
+    _say(" → El motor tiene cambios locales: se apartan antes de actualizar...")
     name = datetime.now(UTC).strftime("janitor-update-autostash-%Y%m%d-%H%M%S")
     _git(root, "stash", "push", "--include-untracked", "-m", name, check=True)
     sha = _git(root, "rev-parse", "--verify", "refs/stash", check=True).stdout.strip()
@@ -666,7 +738,7 @@ def _drop_stash_refs(root: Path, sha: str) -> None:
 
 
 def _tree_is_clean(root: Path) -> bool:
-    status = _git(root, "status", "--porcelain")
+    status = _git(root, "status", "--porcelain", "--untracked-files=all")
     return status.returncode == 0 and not status.stdout.strip()
 
 
@@ -684,7 +756,27 @@ def _report_saved_stashes(root: Path, shas: list[str]) -> None:
     for sha in shas:
         ref = _stash_ref_of(root, sha)
         where = f" (guardado en {ref})" if ref else ""
-        print(f"   git stash apply {sha}{where}")
+        _say(f"   git stash apply {sha}{where}")
+
+
+def _stash_untracked(root: Path, sha: str) -> list[str]:
+    """The untracked files ``stash push --include-untracked`` saved in ``sha`` (its third parent)."""
+    if not _git_ok(root, "rev-parse", "--verify", "--quiet", f"{sha}^3"):
+        return []
+    listing = _git(root, "ls-tree", "-r", "-z", "--name-only", f"{sha}^3").stdout or ""
+    return [rel for rel in listing.split("\0") if rel]
+
+
+def _remove_created(root: Path, created: set[str]) -> None:
+    """Delete the untracked files a failed re-apply wrote (``created``), never a tracked one."""
+    for rel in sorted(created):
+        path = root / rel
+        if not (path.exists() or path.is_symlink()) or _git_ok(root, "ls-files", "--error-unmatch", "--", rel):
+            continue
+        try:
+            path.unlink()
+        except OSError:
+            _say(f"   ⚠ No se pudo quitar {path}: quedó de una reaplicación que no terminó.")
 
 
 def _apply_stashes(root: Path, shas: list[str]) -> bool:
@@ -700,20 +792,24 @@ def _apply_stashes(root: Path, shas: list[str]) -> bool:
     present = [sha for sha in shas if _git_ok(root, "cat-file", "-e", f"{sha}^{{commit}}")]
     for sha in shas:
         if sha not in present:
-            print(f" ⚠ No aparece la copia apartada de tus cambios locales ({sha[:10]}). Búscala con `git stash list`.")
+            _say(f" ⚠ No aparece la copia apartada de tus cambios locales ({sha[:10]}). Búscala con `git stash list`.")
     if not _tree_is_clean(root):
-        print(" ⚠ El motor tiene cambios sin guardar: no se reaplican tus cambios apartados encima.\n"
+        _say(" ⚠ El motor tiene cambios sin guardar: no se reaplican tus cambios apartados encima.\n"
               "   Siguen guardados; recupéralos cuando quieras con:")
         _report_saved_stashes(root, present)
         return False
-    print(" → Reaplicando tus cambios locales...")
+    _say(" → Reaplicando tus cambios locales...")
+    # The untracked files these stashes bring back and that are not on disk now: the only
+    # untracked paths an undo may delete (never a `git clean`).
+    created = {rel for sha in present for rel in _stash_untracked(root, sha)
+               if not (root / rel).exists() and not (root / rel).is_symlink()}
     for sha in present:
         if not _git_ok(root, "stash", "apply", sha):
-            # The tree was clean before the first apply: resetting it drops only what the
-            # applies wrote, and every stash is still saved.
+            # The tree was clean before the first apply and every stash is still saved:
+            # the undo drops only what the applies wrote.
             _git(root, "reset", "--hard", "HEAD")
-            _git(root, "clean", "-fd")
-            print(" ⚠ Tus cambios locales chocan con esta versión y siguen guardados. Recupéralos con:")
+            _remove_created(root, created)
+            _say(" ⚠ Tus cambios locales chocan con esta versión y siguen guardados. Recupéralos con:")
             _report_saved_stashes(root, present)
             return False
     for sha in present:
@@ -725,10 +821,10 @@ def _apply_stashes(root: Path, shas: list[str]) -> bool:
 
 
 def _park_stash(sha: str) -> None:
-    print()
-    print(" ℹ Tus cambios locales quedaron apartados y no se reaplicaron (--keep-stash).")
-    print(f"  Referencia: {sha}")
-    print(f"  Para recuperarlos: git stash apply {sha}")
+    _say()
+    _say(" ℹ Tus cambios locales quedaron apartados y no se reaplicaron (--keep-stash).")
+    _say(f"  Referencia: {sha}")
+    _say(f"  Para recuperarlos: git stash apply {sha}")
 
 
 # ---------------------------------------------------------------------------
@@ -806,6 +902,48 @@ def _gateway_restart_command(profile: Any) -> str:
     return f"janitor -p {profile} gateway restart"
 
 
+#: Time limits of the cleanup's steps (seconds): a hung step must not keep a rollback, or
+#: the gateways it would resume, waiting for ever.
+_CLEANUP_TIMEOUTS = {"state": 120, "sync": 1800, "probe": 300, "resume": 600}
+
+
+def _start_commands(paused: list[dict]) -> list[str]:
+    """``janitor [-p <perfil>] gateway start`` for each paused gateway's home."""
+    commands: list[str] = []
+    for entry in paused or [{}]:
+        home = Path(str(entry.get("home") or ""))
+        profile = home.name if home.parent.name == "profiles" else None
+        command = f"janitor -p {profile} gateway start" if profile else "janitor gateway start"
+        if command not in commands:
+            commands.append(command)
+    return commands
+
+
+def _git_running_on(root: Path) -> Optional[bool]:
+    """Whether a git process works on ``root`` (its working directory is in the checkout).
+    ``None`` when it cannot be known (no ``/proc``, a git process that cannot be inspected)."""
+    proc = Path("/proc")
+    if not proc.is_dir():
+        return None
+    target = root.resolve()
+    for entry in proc.iterdir():
+        if not entry.name.isdigit() or int(entry.name) == os.getpid():
+            continue
+        try:
+            name = (entry / "comm").read_text(encoding="utf-8", errors="replace").strip()
+        except OSError:
+            continue
+        if not name.startswith("git"):
+            continue
+        try:
+            cwd = Path(os.readlink(entry / "cwd")).resolve()
+        except OSError:
+            return None
+        if cwd == target or target in cwd.parents:
+            return True
+    return False
+
+
 # ---------------------------------------------------------------------------
 # The update
 # ---------------------------------------------------------------------------
@@ -830,6 +968,7 @@ class _Updater:
         self.moved = False
         self.contract_before: Optional[int] = None
         self.rollback_result: Optional[str] = None  # verified | code_only | failed
+        self.started = time.time()
         self._stash_count = 0
 
     # -- persistence ---------------------------------------------------------
@@ -839,13 +978,39 @@ class _Updater:
         self.tx.update(changes)
         _write_transaction(self.root, self.tx)
 
-    def _child(self, step: str, payload: dict, *, dependencies: bool) -> dict:
+    def _child(self, step: str, payload: dict, *, dependencies: bool, timeout: Optional[float] = None) -> dict:
+        """One step in its own process; ``timeout`` caps the cleanup's steps (rollback, resume)."""
+        limit = {"timeout": timeout} if timeout else {}
         if dependencies:
             if not self.launch or not self.launch.get("env"):
                 return {"ok": False, "failed_step": step,
                         "error": "no se pudo leer el entorno de dependencias de esta instalación"}
-            return _run_child(step, self.root, payload, python=self.launch.get("python"), env=self.launch["env"])
-        return _run_child(step, self.root, payload)
+            return _run_child(step, self.root, payload, python=self.launch.get("python"), env=self.launch["env"],
+                              **limit)
+        return _run_child(step, self.root, payload, **limit)
+
+    def _clear_stale_index_lock(self) -> bool:
+        """``<git dir>/index.lock`` left by a git that died (a killed run): removed when it is
+        older than this run and no git process works on this checkout; otherwise named,
+        with what to do. True when there is no lock left."""
+        lock = _git_dir(self.root) / "index.lock"
+        try:
+            age = lock.stat().st_mtime
+        except FileNotFoundError:
+            return True
+        except OSError:
+            age = None
+        if age is not None and age < self.started and _git_running_on(self.root) is False:
+            try:
+                lock.unlink()
+            except OSError:
+                pass
+            else:
+                _say(f"  ℹ Quité {lock}: lo dejó un git que ya no está en marcha.")
+                return True
+        _say(f"  ⚠ El repositorio del motor está bloqueado por {lock}.")
+        _say("  Si no hay ningún git en marcha sobre el motor, borra ese archivo y vuelve a ejecutar `janitor update`.")
+        return False
 
     def _guard_tree(self, phase: Optional[str] = None) -> Optional[str]:
         """Save whatever is in the tree (tracked or not) in a stash with a stable ref,
@@ -865,8 +1030,8 @@ class _Updater:
     # -- the run -------------------------------------------------------------
 
     def run(self) -> int:
-        print("⚕ Actualizando Janitor...")
-        print()
+        _say("⚕ Actualizando Janitor...")
+        _say()
         _engine_signal_path().unlink(missing_ok=True)
         with _CancellationSignals(self.gateway_mode):
             try:
@@ -875,14 +1040,14 @@ class _Updater:
                     return resolved
                 return self._update()
             except KeyboardInterrupt:
-                print("\n✗ Actualización cancelada.")
+                _say("\n✗ Actualización cancelada.")
                 return self._cleanup(130)
             except subprocess.CalledProcessError as exc:
                 cmd = " ".join(str(p) for p in exc.cmd) if isinstance(exc.cmd, (list, tuple)) else exc.cmd
-                print(f"\n✗ La actualización falló en un paso interno ({cmd}).")
+                _say(f"\n✗ La actualización falló en un paso interno ({cmd}).")
                 return self._cleanup(1)
             except Exception as exc:  # health: allow BLE001 -- any failure still rolls back and resumes the gateways
-                print(f"\n✗ La actualización falló: {exc}")
+                _say(f"\n✗ La actualización falló: {exc}")
                 return self._cleanup(1)
             finally:
                 self._ensure_resumed()
@@ -894,8 +1059,8 @@ class _Updater:
             try:
                 return self._after_failure(code)
             except BaseException as exc:  # health: allow BLE001 -- the next `janitor update` resolves what is recorded
-                print(f"  ⚠ No se pudo terminar de deshacer la actualización ({type(exc).__name__}: {exc}).")
-                print("  Queda registrada: el próximo `janitor update` la resuelve antes de nada.")
+                _say(f"  ⚠ No se pudo terminar de deshacer la actualización ({type(exc).__name__}: {exc}).")
+                _say("  Queda registrada: el próximo `janitor update` la resuelve antes de nada.")
                 return code
 
     def _ensure_resumed(self) -> None:
@@ -906,7 +1071,7 @@ class _Updater:
             try:
                 self._resume_paused()
             except BaseException as exc:  # health: allow BLE001 -- reported; the next run resumes the recorded pause
-                print(f"  ⚠ No se pudieron reanudar los gateways pausados ({exc}): arráncalos con `janitor gateway start`.")
+                _say(f"  ⚠ No se pudieron reanudar los gateways pausados ({exc}): arráncalos con `janitor gateway start`.")
 
     def _after_failure(self, code: int) -> int:
         """An interrupted or crashed run: roll back before the commit point, leave the rest
@@ -917,7 +1082,7 @@ class _Updater:
             self._save(pending=self.tx.get("pending") or "finish")
             _write_incomplete_marker(self.tx["pending"], next(iter(self.tx.get("stashes") or []), None))
             self._resume_paused()
-            print("  El motor ya está en la versión nueva; el próximo `janitor update` termina lo que falta.")
+            _say("  El motor ya está en la versión nueva; el próximo `janitor update` termina lo que falta.")
             return code
         return self._roll_back(code)
 
@@ -938,20 +1103,20 @@ class _Updater:
         if not _fetch(root):
             return self._resume_carried(1)
         if not _channel_published(root, self.branch):
-            print(_NO_RELEASE_MESSAGE)
+            _say(_NO_RELEASE_MESSAGE)
             return self._resume_carried(0)
         target = self._target()
         if target is None:
             return self._resume_carried(1)
         head = _head(root)
-        if head == target and not self.carried:
-            print(_UP_TO_DATE_MESSAGE)
+        if head == target and not any(self.carried.values()):
+            _say(_UP_TO_DATE_MESSAGE)
         state = self._child("state", {}, dependencies=False)
         if not state.get("ok"):
-            print(f"✗ {state.get('error') or 'No se pudo leer el estado de la instalación.'}")
+            _say(f"✗ {state.get('error') or 'No se pudo leer el estado de la instalación.'}")
             return self._resume_carried(1)
         if state.get("selection_error"):
-            print("  ⚠ No se pudo leer qué entorno de dependencias está seleccionado: "
+            _say("  ⚠ No se pudo leer qué entorno de dependencias está seleccionado: "
                   "si algo falla, no se podrá comprobar la vuelta atrás.")
         self.launch = {"python": state.get("python"), "env": state.get("env")}
         if head != target:
@@ -971,8 +1136,12 @@ class _Updater:
         """Everything before the commit point; any failure rolls back. ``None`` once committed."""
         assert self.tx is not None  # recorded by _begin (or _resolve_pending) before any step
         root = self.root
+        self._clear_stale_index_lock()
         if moving:
-            if not self._prepare(pause=not self.no_restart):
+            if self.tx.get("gateway"):
+                self._resume_paused()  # a carried pause first: the new one records its own token
+            # A carried token that could not be resumed is kept (never overwritten by a new pause).
+            if not self._prepare(pause=not self.no_restart and not self.tx.get("gateway")):
                 return self._roll_back(1)
             self._guard_tree(phase="stashed")
         if _symbolic_head(root) != f"refs/heads/{self.branch}":
@@ -983,14 +1152,14 @@ class _Updater:
             if not self._move(target) or not self._syntax_ok():
                 return self._roll_back(1)
         self._save(phase="syncing")
-        print("→ Instalando las dependencias de la versión nueva..." if moving
+        _say("→ Instalando las dependencias de la versión nueva..." if moving
               else "→ Comprobando las dependencias...")
         synced = self._child("sync", {}, dependencies=False)
         if not synced.get("ok"):
             self._report_failure(synced)
             return self._roll_back(1)
         self.launch = {"python": synced.get("python"), "env": synced.get("env")}
-        print("→ Comprobando que la versión arranca...")
+        _say("→ Comprobando que la versión arranca...")
         probe = self._child("probe", {"selection": synced.get("selection")}, dependencies=True)
         if not probe.get("ok"):
             self._report_failure(probe)
@@ -1001,34 +1170,34 @@ class _Updater:
         try:
             _atomic_write_text(_engine_signal_path(), json.dumps({"commit": target}))
         except OSError as exc:
-            print(f"  ⚠ No se pudo dejar la señal de que el motor nuevo ya está instalado: {exc}")
+            _say(f"  ⚠ No se pudo dejar la señal de que el motor nuevo ya está instalado: {exc}")
         return None
 
     def _syntax_ok(self) -> bool:
         ok, failing_path, error = _validate_janitor_files_syntax(self.root)
         if not ok:
-            print("✗ La versión nueva trae un error de sintaxis en un archivo crítico:")
-            print(f"  {failing_path}")
+            _say("✗ La versión nueva trae un error de sintaxis en un archivo crítico:")
+            _say(f"  {failing_path}")
             for line in str(error).splitlines()[:6]:
-                print(f"    {line}")
+                _say(f"    {line}")
         return ok
 
     def _complete(self, target: str, moving: bool) -> int:
         """After the commit point: finish, local changes, gateways, checks. Never rolls back."""
         assert self.tx is not None  # recorded by _begin (or _resolve_pending) before any step
         root = self.root
-        print("→ Terminando la instalación (interfaces, configuración)...")
+        _say("→ Terminando la instalación (interfaces, configuración)...")
         finished = self._child("finish", {}, dependencies=True)
         for warning in finished.get("warnings") or []:
-            print(f"  ⚠ {warning}")
+            _say(f"  ⚠ {warning}")
         if not finished.get("ok"):
             step = finished.get("failed_step") or "finish"
             self._report_failure(finished)
             self._save(pending=step)
             _write_incomplete_marker(step, next(iter(self.tx["stashes"]), None))
             self._resume_paused()
-            print(f"  El motor ya está en la versión nueva ({target[:10]}).")
-            print("  Vuelve a ejecutar `janitor update`: termina lo que falta.")
+            _say(f"  El motor ya está en la versión nueva ({target[:10]}).")
+            _say("  Vuelve a ejecutar `janitor update`: termina lo que falta.")
             return 1
         stash_failed = self._settle_stashes()
         restarted = self._restart()
@@ -1041,12 +1210,12 @@ class _Updater:
         if stash_failed or not _clear_incomplete_marker():
             return 1
         version = _installed_version(root)
-        print()
-        print(f"{_SUCCESS_LINE}{f' a la versión {version}' if version else ''}.")
-        print("  Reinicia Janitor para usar la versión nueva.")
+        _say()
+        _say(f"{_SUCCESS_LINE}{f' a la versión {version}' if version else ''}.")
+        _say("  Reinicia Janitor para usar la versión nueva.")
         notice = _app_update_notice(self.contract_before, root) if moving else None
         if notice:
-            print(notice)
+            _say(notice)
         return 0
 
     # -- steps ---------------------------------------------------------------
@@ -1055,12 +1224,12 @@ class _Updater:
         root = self.root
         if self.commit:
             if not _commit_published(root, self.branch, self.commit):
-                print(_COMMIT_NOT_PUBLISHED_MESSAGE.format(short=self.commit[:10], branch=self.branch))
+                _say(_COMMIT_NOT_PUBLISHED_MESSAGE.format(short=self.commit[:10], branch=self.branch))
                 return None
             head = _head(root)
             if head != self.commit and _git_ok(root, "merge-base", "--is-ancestor", self.commit, "HEAD"):
                 # HEAD already contains it: never go back. The checkout is still attached.
-                print(_COMMIT_OLDER_MESSAGE.format(short=self.commit[:10]))
+                _say(_COMMIT_OLDER_MESSAGE.format(short=self.commit[:10]))
                 return head
             return self.commit
         return _git_out(root, "rev-parse", f"refs/remotes/origin/{self.branch}")
@@ -1075,14 +1244,14 @@ class _Updater:
         if token:
             self._save(phase="paused", gateway=token, paused=result.get("paused") or [])
             if result.get("paused"):
-                print(f"⏸ Gateways en pausa mientras se actualiza: {len(result['paused'])}.")
+                _say(f"⏸ Gateways en pausa mientras se actualiza: {len(result['paused'])}.")
         if result.get("ok"):
             return True
         if result.get("failed_step") == "gateway_pause":
-            print(f"✗ {result.get('error')}")
-            print("  No se cambió nada.")
+            _say(f"✗ {result.get('error')}")
+            _say("  No se cambió nada.")
             return False
-        print("  ⚠ No se pudo hacer la copia previa ni pausar los gateways: "
+        _say("  ⚠ No se pudo hacer la copia previa ni pausar los gateways: "
               f"{result.get('error') or 'motivo desconocido'}. Se sigue sin pausa.")
         return True
 
@@ -1093,7 +1262,7 @@ class _Updater:
         root, branch = self.root, self.branch
         current = _symbolic_head(root)
         label = "una versión suelta, sin rama" if current is None else f"la rama '{current.removeprefix('refs/heads/')}'"
-        print(f"  ⚠ El motor estaba en {label}: se pasa a '{branch}'...")
+        _say(f"  ⚠ El motor estaba en {label}: se pasa a '{branch}'...")
         upstream_ref = f"refs/remotes/origin/{branch}"
         rescue = list(self.tx.get("rescue_refs") or [])
         local = _git_out(root, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}")
@@ -1103,7 +1272,7 @@ class _Updater:
                 ref = f"refs/janitor/rescue/{self.run_id}-{name}"
                 _git(root, "update-ref", ref, sha, check=True)
                 rescue.append(ref)
-                print(f"  ℹ Commits locales guardados en {ref}.")
+                _say(f"  ℹ Commits locales guardados en {ref}.")
         self._save(phase="attaching", rescue_refs=rescue)
         _git(root, "switch", "-C", branch, "HEAD", check=True)
         _git(root, "branch", f"--set-upstream-to=origin/{branch}", branch)
@@ -1111,10 +1280,10 @@ class _Updater:
     def _move(self, target: str) -> bool:
         assert self.tx is not None  # recorded by _begin (or _resolve_pending) before any step
         root = self.root
-        print("→ Instalando la versión nueva...")
+        _say("→ Instalando la versión nueva...")
         if _git_ok(root, "merge", "--ff-only", target):
             return True
-        print("  ⚠ La copia local del motor se desvió de la oficial: se reemplaza por la versión oficial...")
+        _say("  ⚠ La copia local del motor se desvió de la oficial: se reemplaza por la versión oficial...")
         head = _head(root)
         if head and not _git_ok(root, "merge-base", "--is-ancestor", head, target):
             ref = f"refs/janitor/rescue/{self.run_id}-diverged"
@@ -1124,18 +1293,18 @@ class _Updater:
         result = _git(root, "reset", "--hard", target)
         if result.returncode == 0:
             return True
-        print("✗ No se pudo reemplazar el código del motor por la versión nueva.")
+        _say("✗ No se pudo reemplazar el código del motor por la versión nueva.")
         if result.stderr.strip():
-            print(f"  {_DETAIL_PREFIX}{_first_line(result.stderr)}")
-        print(f"  Revisa el espacio en disco y los permisos de {root}.")
+            _say(f"  {_DETAIL_PREFIX}{_first_line(result.stderr)}")
+        _say(f"  Revisa el espacio en disco y los permisos de {root}.")
         return False
 
     def _report_failure(self, result: dict) -> None:
         step = result.get("failed_step") or ""
-        print(_FAILED_STEP_MESSAGES.get(step, "✗ Falló un paso de la actualización."))
+        _say(_FAILED_STEP_MESSAGES.get(step, "✗ Falló un paso de la actualización."))
         if result.get("error"):
-            print(f"  {_DETAIL_PREFIX}{result['error']}")
-        print(f"  Registro completo: {_update_log()}")
+            _say(f"  {_DETAIL_PREFIX}{result['error']}")
+        _say(f"  Registro completo: {_update_log()}")
 
     # -- rollback ------------------------------------------------------------
 
@@ -1153,7 +1322,7 @@ class _Updater:
         ref = f"refs/janitor/rescue/{self.run_id}-{name}"
         _git(self.root, "update-ref", ref, sha, check=True)
         self._save(rescue_refs=[*(self.tx.get("rescue_refs") or []), ref])
-        print(f"  ℹ Commits locales guardados en {ref}.")
+        _say(f"  ℹ Commits locales guardados en {ref}.")
 
     def _back_to_pre(self, pre: str) -> bool:
         """The channel branch at ``pre``, checked out, whatever HEAD was (detached, another
@@ -1170,7 +1339,7 @@ class _Updater:
             result = _git(root, "switch", "-C", branch, pre)
             _git(root, "branch", f"--set-upstream-to=origin/{branch}", branch)
         if result is not None and result.returncode != 0:
-            print(f"  {_DETAIL_PREFIX}{_first_line(result.stderr)}")
+            _say(f"  {_DETAIL_PREFIX}{_first_line(result.stderr)}")
             return False
         return _head(root) == pre and _symbolic_head(root) == f"refs/heads/{branch}"
 
@@ -1180,7 +1349,8 @@ class _Updater:
         assert self.tx is not None
         tx = self.tx
         moved_or_synced = tx.get("phase") in ("moving", "syncing", "rollback_pending")
-        restored = self._child("sync" if moved_or_synced else "state", {}, dependencies=False)
+        step = "sync" if moved_or_synced else "state"
+        restored = self._child(step, {}, dependencies=False, timeout=_CLEANUP_TIMEOUTS[step])
         if not restored.get("ok"):
             return [f"no se pudo volver a seleccionar el entorno anterior ({restored.get('error')})"], False
         self.launch = {"python": restored.get("python"), "env": restored.get("env")}
@@ -1189,7 +1359,8 @@ class _Updater:
             return ["el entorno de dependencias no es el de antes"], True
         # Unknown before the update: the generation selected now is the one the previous
         # version gets, and starting on it is the check.
-        probe = self._child("probe", {"selection": restored.get("selection")}, dependencies=True)
+        probe = self._child("probe", {"selection": restored.get("selection")}, dependencies=True,
+                            timeout=_CLEANUP_TIMEOUTS["probe"])
         if not probe.get("ok"):
             return [f"la versión anterior no arranca ({probe.get('error')})"], expected is not None
         return [], expected is not None
@@ -1204,15 +1375,16 @@ class _Updater:
         tx = self.tx
         assert tx is not None
         root, pre = self.root, tx.get("pre")
-        print("→ Volviendo a la versión anterior...")
+        _say("→ Volviendo a la versión anterior...")
         problems: list[str] = []
         known_selection = True
         try:
+            self._clear_stale_index_lock()
             self._guard_tree()
             git_ok = bool(pre) and self._back_to_pre(pre)
         except subprocess.CalledProcessError as exc:
-            print(f"  {_DETAIL_PREFIX}{_first_line(exc.stderr or '') or exc}")
-            print("  No se pudieron apartar tus cambios locales: no se tocó el código.")
+            _say(f"  {_DETAIL_PREFIX}{_first_line(exc.stderr or '') or exc}")
+            _say("  No se pudieron apartar tus cambios locales: no se tocó el código.")
             git_ok = False
         if git_ok:
             problems, known_selection = self._verify_previous()
@@ -1223,31 +1395,42 @@ class _Updater:
                 problems.append("tus cambios locales no se pudieron reaplicar (siguen guardados, ver arriba)")
         self._resume_paused()
         if git_ok and not problems:
-            self.rollback_result = "verified"
-            _clear_transaction(root)
-            _clear_incomplete_marker()
-            if known_selection:
-                print(_ROLLED_BACK_VERIFIED)
-            else:
-                print("✗ No se instaló la versión nueva. Se volvió a la versión anterior y arranca; "
-                      "no se pudo comprobar que su entorno de dependencias sea el de antes de actualizar.")
-            if code == 1:
-                print("  Vuelve a ejecutar `janitor update` más tarde.")
-            return code
+            return self._rolled_back(code, known_selection)
         self.rollback_result = "code_only" if git_ok else "failed"
         self._save(phase="rollback_pending")
         _write_incomplete_marker("rollback", next(iter(tx.get("stashes") or []), None))
         if git_ok:
             assert pre is not None  # git_ok implies a recorded previous commit
-            print(f"✗ No se instaló la versión nueva. El código volvió a la versión anterior "
+            _say(f"✗ No se instaló la versión nueva. El código volvió a la versión anterior "
                   f"({pre[:10]}, rama '{tx.get('branch') or self.branch}'), pero {'; '.join(problems)}.")
-            print("  El próximo `janitor update` lo vuelve a comprobar y sigue con la actualización.")
+            _say("  El próximo `janitor update` lo vuelve a comprobar y sigue con la actualización.")
         else:
-            print("✗ No se pudo volver a la versión anterior.")
+            _say("✗ No se pudo volver a la versión anterior.")
+            if (_git_dir(root) / "index.lock").exists():
+                self._clear_stale_index_lock()
             if tx.get("stashes"):
-                print("  Tus cambios locales están guardados en:")
+                _say("  Tus cambios locales están guardados en:")
                 _report_saved_stashes(root, list(reversed(tx["stashes"])))
-            print("  Vuelve a ejecutar `janitor update` cuando lo hayas revisado.")
+            _say("  Vuelve a ejecutar `janitor update` cuando lo hayas revisado.")
+        return code
+
+    def _rolled_back(self, code: int, known_selection: bool) -> int:
+        """A verified rollback: the record goes, unless paused gateways did not come back
+        (their token stays, ``resume_pending``, and the next run resumes them)."""
+        assert self.tx is not None
+        self.rollback_result = "verified"
+        if self.tx.get("gateway"):
+            self._save(phase="resume_pending")
+        else:
+            _clear_transaction(self.root)
+        _clear_incomplete_marker()
+        if known_selection:
+            _say(_ROLLED_BACK_VERIFIED)
+        else:
+            _say("✗ No se instaló la versión nueva. Se volvió a la versión anterior y arranca; "
+                 "no se pudo comprobar que su entorno de dependencias sea el de antes de actualizar.")
+        if code == 1:
+            _say("  Vuelve a ejecutar `janitor update` más tarde.")
         return code
 
     def _resolve_pending(self) -> Optional[int]:
@@ -1263,12 +1446,14 @@ class _Updater:
                 self.carried = {"stashes": [legacy]}
             return None
         if tx.get("phase") == "unreadable" or not tx.get("pre"):
-            print("✗ El registro de la actualización anterior está dañado:")
-            print(f"    {_transaction_path(self.root)}")
-            print("  Revísalo o bórralo y vuelve a ejecutar `janitor update`.")
+            _say("✗ El registro de la actualización anterior está dañado:")
+            _say(f"    {_transaction_path(self.root)}")
+            _say("  Revísalo o bórralo y vuelve a ejecutar `janitor update`.")
             return 1
-        print("→ Una actualización anterior quedó a medias: se resuelve antes de seguir.")
-        if tx.get("phase") == _COMMITTED:
+        _say("→ Una actualización anterior quedó a medias: se resuelve antes de seguir.")
+        if tx.get("phase") in (_COMMITTED, "resume_pending"):
+            # Committed: finish what it left. resume_pending: its rollback is done, only the
+            # gateways it paused are still down; this run resumes them on its way out.
             self.carried = {"stashes": tx.get("stashes") or [], "gateway": tx.get("gateway"),
                             "paused": tx.get("paused") or []}
             return None
@@ -1277,13 +1462,15 @@ class _Updater:
         if self.rollback_result == "failed":
             return rolled
         if self.rollback_result == "code_only":
-            print("→ Se sigue con la actualización.")
-            self.carried = {"stashes": self.tx.get("stashes") or [], "gateway": self.tx.get("gateway"),
-                            "paused": self.tx.get("paused") or []}
+            _say("→ Se sigue con la actualización.")
+        # What the rollback could not settle (saved changes, gateways it could not resume)
+        # goes on with this run, never dropped with the old record.
+        self.carried = {"stashes": self.tx.get("stashes") or [], "gateway": self.tx.get("gateway"),
+                        "paused": self.tx.get("paused") or []}
         self.tx = None
         self.launch = None
         self.rollback_result = None
-        print()
+        _say()
         return None
 
     # -- after the commit point ---------------------------------------------
@@ -1310,38 +1497,43 @@ class _Updater:
             return
         result = self._child("resume", {"token": self.tx["gateway"], "paused": self.tx.get("paused") or [],
                                         "restart_fleet": False, "check_stale": False,
-                                        "gateway_mode": self.gateway_mode}, dependencies=True)
+                                        "gateway_mode": self.gateway_mode}, dependencies=True,
+                             timeout=_CLEANUP_TIMEOUTS["resume"])
         if result.get("ok"):
             self._save(gateway=None, paused=[])
-            print("  ▶ Gateways reanudados.")
-        else:
-            print("  ⚠ No se pudieron reanudar los gateways pausados: arráncalos con `janitor gateway start`.")
+            _say("  ▶ Gateways reanudados.")
+            return
+        # The token stays in the transaction: the next `janitor update` resumes them.
+        _say("  ⚠ No se pudieron reanudar los gateways pausados; el próximo `janitor update` lo reintenta.")
+        _say("  Para arrancarlos ya:")
+        for command in _start_commands(self.tx.get("paused") or []):
+            _say(f"    {command}")
 
     def _restart(self) -> bool:
         assert self.tx is not None  # recorded by _begin (or _resolve_pending) before any step
         if self.no_restart:
-            print("→ Los gateways no se reinician (--no-gateway-restart).")
+            _say("→ Los gateways no se reinician (--no-gateway-restart).")
             return True
-        print("→ Reanudando los gateways con el código nuevo...")
+        _say("→ Reanudando los gateways con el código nuevo...")
         result = self._child("resume", {"token": self.tx.get("gateway"), "paused": self.tx.get("paused") or [],
                                         "restart_fleet": self.moved, "check_stale": not self.moved,
                                         "gateway_mode": self.gateway_mode}, dependencies=True)
         self._save(gateway=None, paused=[])
         for notice in result.get("notices") or []:
-            print(f"  ↷ {notice}")
+            _say(f"  ↷ {notice}")
         if result.get("ok"):
             return True
-        print()
-        print(_FAILED_STEP_MESSAGES["gateway_restart"])
+        _say()
+        _say(_FAILED_STEP_MESSAGES["gateway_restart"])
         for row in result.get("stale") or []:
-            print(f"  PID {row.get('pid')} (perfil {row.get('profile') or 'default'}): "
+            _say(f"  PID {row.get('pid')} (perfil {row.get('profile') or 'default'}): "
                   f"{_gateway_restart_command(row.get('profile'))}")
         for entry in result.get("down") or []:
-            print(f"  {entry.get('unit') or 'gateway'} ({entry.get('home')}): no volvió a arrancar; "
+            _say(f"  {entry.get('unit') or 'gateway'} ({entry.get('home')}): no volvió a arrancar; "
                   "arráncalo con `janitor gateway start`")
         if not result.get("stale") and not result.get("down") and result.get("error"):
-            print(f"  {_DETAIL_PREFIX}{result['error']}")
-        print("  Ejecuta esa orden; hasta entonces ese gateway puede fallar.")
+            _say(f"  {_DETAIL_PREFIX}{result['error']}")
+        _say("  Ejecuta esa orden; hasta entonces ese gateway puede fallar.")
         return False
 
     def _resume_carried(self, code: int) -> int:
@@ -1354,8 +1546,8 @@ class _Updater:
     def _verify_branch(self) -> bool:
         if _symbolic_head(self.root) == f"refs/heads/{self.branch}":
             return True
-        print(f"✗ El motor no quedó en la rama '{self.branch}'. Arréglalo con:")
-        print(f"    cd {self.root} && git switch {self.branch}")
+        _say(f"✗ El motor no quedó en la rama '{self.branch}'. Arréglalo con:")
+        _say(f"    cd {self.root} && git switch {self.branch}")
         return False
 
 
@@ -1373,12 +1565,12 @@ def run_janitor_update(args) -> int:
     """
     unsupported = _unsupported(args)
     if unsupported:
-        print(f"✗ `janitor update` no admite {', '.join(unsupported)}. "
+        _say(f"✗ `janitor update` no admite {', '.join(unsupported)}. "
               "Para ver si hay una versión nueva: `janitor update --check`.")
         return 2
     commit = getattr(args, "commit", None) or None
     if commit is not None and not _COMMIT_RE.fullmatch(str(commit)):
-        print("✗ `--commit` debe ser un commit completo: 40 hexadecimales en minúscula.")
+        _say("✗ `--commit` debe ser un commit completo: 40 hexadecimales en minúscula.")
         return 2
     root = Path(PROJECT_ROOT)
     branch = getattr(args, "branch", None) or RELEASE_BRANCH
@@ -1386,7 +1578,7 @@ def run_janitor_update(args) -> int:
         return _check_only(root, branch)
     gateway_mode = bool(getattr(args, "gateway", False))
     if not (root / ".git").exists():
-        print(_BROKEN_INSTALL_MESSAGE)
+        _say(_BROKEN_INSTALL_MESSAGE)
         _write_exit_code(1, gateway_mode)
         return 1
 
@@ -1397,12 +1589,12 @@ def run_janitor_update(args) -> int:
         lock, refusal = _acquire_update_lock(root)
         if refusal is not None:
             # The exit-code file belongs to the update that holds the lock.
-            print(refusal)
+            _say(refusal)
             return _UPDATE_EXIT_CONCURRENT
         code = _Updater(root, args).run()
         return code
     except KeyboardInterrupt:
-        print("\n✗ Actualización cancelada.")
+        _say("\n✗ Actualización cancelada.")
         code = 130
         return code
     finally:

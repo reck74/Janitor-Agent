@@ -5,7 +5,8 @@
 #    `janitor update` (janitor/update_core.py, AGENTS.md directive 13), never
 #    upstream's `hermes update`. Select-JanitorEngine picks the command:
 #    %USERPROFILE%\.local\bin\janitor.exe when the checkout is the one that
-#    command serves (%USERPROFILE%\.janitor\hermes-agent), else the checkout's
+#    command serves (%USERPROFILE%\.janitor\hermes-agent) and `janitor.seed
+#    --check-command` says the exe is the one this install published, else the checkout's
 #    own launcher running janitor.cli (Get-HermesRuntimeCommand -Module
 #    janitor.cli, runtime.ps1: the same thing as
 #    `.hermes\bin\hermes.exe --run-module janitor.cli`). A janitor.exe of
@@ -44,6 +45,21 @@ function Get-JanitorFullPath([string]$Path) {
     return [System.IO.Path]::GetFullPath($Path).TrimEnd('\', '/')
 }
 
+# Whether the janitor.exe in $BinDir is the one this checkout publishes, asked to the
+# checkout's own launcher (`janitor.seed --check-command`, exit 0): the exe itself is never
+# run to find out.
+function Test-JanitorCommandIsOurs([string]$Root, [string]$BinDir) {
+    try {
+        $checker = @(Get-HermesRuntimeCommand -InstallRoot $Root -Module 'janitor.seed')
+    } catch {
+        return $false
+    }
+    $checkerArgs = @()
+    if ($checker.Count -gt 1) { $checkerArgs = $checker[1..($checker.Count - 1)] }
+    & $checker[0] @checkerArgs '--check-command' $BinDir *> $null
+    return ($LASTEXITCODE -eq 0)
+}
+
 # Sets $script:JanitorCommand (an argv prefix) for a Janitor checkout; leaves it
 # $null otherwise. Throws like Get-HermesRuntimeCommand when the launcher is broken.
 function Select-JanitorEngine([string]$Root) {
@@ -54,9 +70,12 @@ function Select-JanitorEngine([string]$Root) {
         $served = Join-Path $env:USERPROFILE '.janitor\hermes-agent'
         $same = [string]::Equals((Get-JanitorFullPath $Root), (Get-JanitorFullPath $served), [StringComparison]::OrdinalIgnoreCase)
         if ($same -and (Test-Path -LiteralPath $exe -PathType Leaf)) {
-            $script:JanitorCommand = @($exe)
-            Write-HandoffLog "JANITOR: the engine updates through $exe"
-            return
+            if (Test-JanitorCommandIsOurs $Root (Split-Path -Parent $exe)) {
+                $script:JanitorCommand = @($exe)
+                Write-HandoffLog "JANITOR: the engine updates through $exe"
+                return
+            }
+            Write-HandoffLog "JANITOR: $exe is not this install's janitor command; it is not run"
         }
     }
     $script:JanitorCommand = @(Get-HermesRuntimeCommand -InstallRoot $Root -Module 'janitor.cli')

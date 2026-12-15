@@ -10,6 +10,7 @@ change is back on disk. And a pending rollback never blocks the update for good.
 from __future__ import annotations
 
 import os
+import signal
 import subprocess
 import sys
 import textwrap
@@ -300,3 +301,245 @@ def test_a_termination_signal_is_an_orderly_cancellation(repo, env, signame):
 
     assert "RESULT 130 True" in result.stdout, (result.returncode, result.stdout, result.stderr)
     assert repo.head() == pre and repo.transaction() is None
+
+
+# -- round 2 (review F10-52) ------------------------------------------------------------
+
+
+def test_untracked_files_hidden_by_the_users_git_config_are_never_deleted(repo, children, env):
+    """U1: with `status.showUntrackedFiles=no` (and a global excludes file) an untracked file
+    is still saved before anything moves, and a re-apply that fails never deletes it."""
+    base, _home = env
+    excludes = base / "excludes"
+    excludes.write_text("oculto-global.txt\n", encoding="utf-8")
+    (base / "gitconfig").write_text(
+        f"[status]\n\tshowUntrackedFiles = no\n[core]\n\texcludesFile = {excludes}\n", encoding="utf-8")
+    (repo.root / "tracked.txt").write_text("local-1\n", encoding="utf-8")
+    repo.publish("tracked.txt", "v2\n", "two")
+    children.fail["finish"] = True
+    assert update() == 1
+    (repo.root / "mis-notas.txt").write_text("no lo pierdas\n", encoding="utf-8")
+    (repo.root / "oculto-global.txt").write_text("tampoco esto\n", encoding="utf-8")
+    children.fail.clear()
+
+    update()
+
+    assert _recoverable(repo, "no lo pierdas")
+    assert _recoverable(repo, "tampoco esto")
+    assert _recoverable(repo, "local-1")
+
+
+def test_an_ignored_local_file_survives_every_path(repo, children):
+    """An ignored `.env` inside the checkout is never saved, moved or deleted by the flow."""
+    repo.publish(".gitignore", ".env\n", "ignore")
+    git(repo.root, "pull", "-q", "--ff-only")
+    (repo.root / ".env").write_text("SECRETO=1\n", encoding="utf-8")
+    (repo.root / "tracked.txt").write_text("local-1\n", encoding="utf-8")
+    new = repo.publish("tracked.txt", "v2\n", "two")
+    children.fail["finish"] = True
+    assert update() == 1                          # committed, the stash conflicts later
+    (repo.root / "tracked.txt").write_text("otra\n", encoding="utf-8")
+    children.fail = {"sync": lambda head: head != new}
+    repo.publish("tracked.txt", "v3\n", "three")
+    update()                                      # moves, fails, rolls back, re-applies
+
+    assert (repo.root / ".env").read_text(encoding="utf-8") == "SECRETO=1\n"
+
+
+def test_a_stale_index_lock_is_removed_and_the_update_goes_on(repo, children, monkeypatch, capsys):
+    """L1: a run killed after the move left `.git/index.lock`; the next run removes it (no
+    git is running on the checkout and it predates the run) and completes."""
+    new = repo.publish("tracked.txt", "v2\n", "two")
+
+    class Killed(BaseException):
+        pass
+
+    def die(step):
+        if step == "sync":
+            lock = repo.root / ".git" / "index.lock"
+            lock.write_text("", encoding="utf-8")
+            os.utime(lock, (1, 1))
+            raise Killed
+
+    real = juc._run_child
+    _wrap(children, monkeypatch, die)
+    with pytest.raises(Killed):
+        update()
+    monkeypatch.setattr(juc, "_run_child", real)
+    capsys.readouterr()
+
+    assert update() == 0
+
+    assert repo.head() == new and not (repo.root / ".git" / "index.lock").exists()
+    assert "index.lock" in capsys.readouterr().out
+
+
+def test_a_cleanup_step_that_hangs_is_cut_after_its_time_limit(tmp_path, env):
+    root = tmp_path / "colgado"
+    (root / "janitor").mkdir(parents=True)
+    (root / "janitor" / "update_child.py").write_text("import threading\nthreading.Event().wait()\n",
+                                                       encoding="utf-8")
+
+    result = juc._run_child("sync", root, {}, timeout=1)
+
+    assert result["ok"] is False and "tardó más de 1 s" in result["error"]
+
+
+@pytest.mark.platforms("posix")
+def test_children_started_during_the_cleanup_keep_the_default_signals():
+    probe = ("import signal; print(signal.getsignal(signal.SIGTERM) == signal.SIG_DFL, "
+             "signal.getsignal(signal.SIGHUP) == signal.SIG_DFL, "
+             "signal.getsignal(signal.SIGINT) is signal.default_int_handler)")
+    with juc._Shielded():
+        shielded = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, check=True)
+    restore = juc._ignore_hangup(True)
+    try:
+        detached = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, check=True)
+    finally:
+        restore()
+
+    assert shielded.stdout.split() == ["True", "True", "True"]
+    assert detached.stdout.split() == ["True", "True", "True"]
+
+
+def test_gateways_a_verified_rollback_could_not_resume_stay_recorded(repo, children, capsys):
+    """#7: the code is back, but the paused gateways did not come back: their token is kept,
+    the exact command is shown, and the next run resumes them."""
+    pre = repo.head()
+    new = repo.publish("tracked.txt", "v2\n", "two")
+    children.fail["sync"] = lambda head: head == new
+    children.fail["resume"] = True
+
+    assert update() == 1
+
+    tx = repo.transaction()
+    assert repo.head() == pre
+    assert tx["phase"] == "resume_pending" and tx["gateway"]["platform"] == "posix"
+    assert "janitor gateway start" in capsys.readouterr().out
+
+    children.fail.clear()
+    children.gateway_running = False
+    assert update() == 0
+    assert children.gateway_running and repo.transaction() is None
+
+
+_SLOW_GIT_RUN = textwrap.dedent("""
+    import sys
+    from pathlib import Path
+    import janitor.update_core as juc
+    from tests.janitor.update_harness import FakeChildren, git, update
+
+    class Checkout:
+        root = Path(sys.argv[1])
+        def head(self):
+            return git(self.root, "rev-parse", "HEAD")
+
+    home = Path(sys.argv[2])
+    juc.PROJECT_ROOT = Checkout.root
+    juc.get_hermes_home = lambda: home
+    juc._run_child = FakeChildren(Checkout(), home)
+    code = update()
+    Path(sys.argv[3]).write_text(str(code), encoding="utf-8")
+""")
+
+
+@pytest.mark.platforms("linux")
+@pytest.mark.live_system_guard_bypass  # the child updates the test's throwaway clone, never this checkout
+def test_a_sigterm_while_git_writes_the_checkout_waits_for_git(repo, env, tmp_path):
+    """L1 cause: SIGTERM while a real `git merge` checks files out (a smudge filter that
+    takes seconds, holding index.lock). The cancellation waits for git; nothing is left locked."""
+    from tests.waiting import wait_until
+
+    _base, home = env
+    pre = repo.head()
+    started = tmp_path / "smudge-started"
+    git(repo.root, "config", "filter.lento.smudge", f"sh -c 'touch {started}; sleep 3; cat'")
+    git(repo.root, "config", "filter.lento.clean", "cat")
+    repo.publish(".gitattributes", "*.lento filter=lento\n", "attrs")
+    git(repo.root, "pull", "-q", "--ff-only")
+    pre = repo.head()
+    repo.publish("archivo.lento", "contenido\n", "slow")
+    result = tmp_path / "result"
+
+    proc = subprocess.Popen(
+        [sys.executable, "-c", _SLOW_GIT_RUN, str(repo.root), str(home), str(result)],
+        cwd=str(juc.REPO_ROOT), env={**os.environ, "HERMES_HOME": str(home)},
+        stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
+    )
+    try:
+        wait_until(started.exists, timeout=60, what="git to start writing the checkout")
+        os.kill(proc.pid, signal.SIGTERM)
+        _out, err = proc.communicate(timeout=120)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+
+    assert result.read_text(encoding="utf-8") == "130", err
+    assert not (repo.root / ".git" / "index.lock").exists()
+    assert repo.head() == pre and repo.transaction() is None
+
+
+_HANGUP_RUN = textwrap.dedent("""
+    import sys, threading
+    from pathlib import Path
+    import janitor.update_core as juc
+    from tests.janitor.update_harness import FakeChildren, git, update
+
+    class Checkout:
+        root = Path(sys.argv[1])
+        def head(self):
+            return git(self.root, "rev-parse", "HEAD")
+
+    home, marker, closed, result = (Path(a) for a in sys.argv[2:6])
+    juc.PROJECT_ROOT = Checkout.root
+    juc.get_hermes_home = lambda: home
+    fake = FakeChildren(Checkout(), home)
+
+    def child(step, root, payload, **kw):
+        if step == "sync" and not marker.exists():
+            marker.write_text("", encoding="utf-8")
+            pause = threading.Event()
+            while not closed.exists():
+                pause.wait(0.05)
+            pause.wait(5)  # the SIGHUP arrives here
+        return fake(step, root, payload, **kw)
+
+    juc._run_child = child
+    code = update()
+    result.write_text(f"{code} {fake.gateway_running}", encoding="utf-8")
+""")
+
+
+@pytest.mark.platforms("linux")
+@pytest.mark.live_system_guard_bypass  # the child updates the test's throwaway clone, never this checkout
+def test_a_hangup_with_the_terminal_gone_still_rolls_back(repo, env, tmp_path):
+    """#4: the terminal closes (writes fail with EIO) and SIGHUP arrives: the rollback runs
+    and the rest of the output goes to the update log."""
+    import pty
+
+    from tests.waiting import wait_until
+
+    _base, home = env
+    pre = repo.head()
+    repo.publish("tracked.txt", "v2\n", "two")
+    marker, closed, result = tmp_path / "sync", tmp_path / "closed", tmp_path / "result"
+    master, slave = pty.openpty()
+    proc = subprocess.Popen(
+        [sys.executable, "-c", _HANGUP_RUN, str(repo.root), str(home), str(marker), str(closed), str(result)],
+        cwd=str(juc.REPO_ROOT), env={**os.environ, "HERMES_HOME": str(home)},
+        stdin=subprocess.DEVNULL, stdout=slave, stderr=subprocess.DEVNULL,
+    )
+    os.close(slave)
+    try:
+        wait_until(marker.exists, timeout=60, what="the update to reach the sync step")
+        os.close(master)  # the terminal is gone: every write now fails with EIO
+        closed.write_text("", encoding="utf-8")
+        os.kill(proc.pid, signal.SIGHUP)
+        proc.wait(timeout=120)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+
+    assert result.read_text(encoding="utf-8") == "130 True"
+    assert repo.head() == pre and repo.transaction() is None
+    assert "Actualización cancelada" in (home / "logs" / "janitor-update.log").read_text(encoding="utf-8")

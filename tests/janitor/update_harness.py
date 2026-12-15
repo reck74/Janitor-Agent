@@ -84,7 +84,7 @@ class FakeChildren:
         rule = self.fail.get(step)
         return bool(rule(head) if callable(rule) else rule)
 
-    def __call__(self, step, root, payload, *, python=None, env=None):
+    def __call__(self, step, root, payload, *, python=None, env=None, timeout=None):
         head = self.repo.head()
         self.calls.append((step, head, dict(payload)))
         if step in ("prepare", "probe", "finish", "resume"):

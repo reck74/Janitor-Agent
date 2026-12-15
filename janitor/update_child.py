@@ -326,12 +326,14 @@ def _reapply_skill_catalog() -> list[str]:
     paths into the checkout). Never fails the update."""
     try:
         from hermes_constants import get_hermes_home
-        from janitor.catalog import apply_quietly, janitor_homes
-        from janitor.migrations import auto_migrate
+        from janitor.catalog import janitor_homes
+        from janitor.migrations import migrate_and_apply_catalog
 
-        auto_migrate()  # layout first: it maps retired skill ids before the catalog rewrites
-        for home in janitor_homes(Path(get_hermes_home())):
-            apply_quietly(home)
+        homes = janitor_homes(Path(get_hermes_home()))
+        # Layout first (it maps retired skill ids), then the catalog, both under the home's lock.
+        if not migrate_and_apply_catalog(homes, homes[0]):
+            return ["no se reaplicó el catálogo de skills: otro proceso estaba poniendo al día el home; "
+                    "se aplica en el próximo arranque"]
     except Exception as exc:  # health: allow BLE001 -- the catalog is re-applied on next start; the failure is reported as a warning
         return [f"no se reaplicó el catálogo de skills ({exc})"]
     return []
