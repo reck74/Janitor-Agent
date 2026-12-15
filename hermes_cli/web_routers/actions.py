@@ -77,6 +77,10 @@ _UPDATE_REFUSAL_ERROR_CODES = {
     "image-marker-invalid": "docker_update_unsupported", "apt": "apt_update_required",
     "nix": "nix_update_unsupported",
 }
+_JANITOR_UPDATE_REFUSAL = (  # Janitor: directive 13 (overlay touchpoint dashboard-update-janitor)
+    "Janitor no se actualiza desde aquí: usa «Actualizar ahora» en la app de Janitor "
+    "o ejecuta janitor update en un terminal de ese equipo."
+)
 
 
 def _finish_action(name: str, exit_code: Optional[int], pid: Optional[int]) -> None:
@@ -319,6 +323,10 @@ async def update_hermes(request: Request):
 
     if is_commit_build(_server_path("PROJECT_ROOT")):
         return _update_refused("commit-build", COMMIT_BUILD_UPDATE_MESSAGE, "")
+
+    # Janitor: a Janitor checkout updates only through `janitor update` (AGENTS.md directive 13).
+    if (Path(_server_path("PROJECT_ROOT")) / "janitor" / "update_core.py").is_file():
+        return _update_refused("update_not_in_place", _JANITOR_UPDATE_REFUSAL, "janitor update")  # Janitor
 
     if _dashboard_local_update_managed_externally():
         message = _MANAGED_EXTERNALLY_MESSAGE + " The built-in local updater is disabled here."

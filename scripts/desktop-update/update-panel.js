@@ -168,7 +168,7 @@ function run (argv) {
   const closeButton = win.standardWindowButton($.NSWindowCloseButton)
   closeButton.enabled = false
 
-  win.title = 'Hermes'
+  win.title = 'Janitor' // JANITOR: Spanish shim copy (touchpoint desktop-update-ui)
   win.center
   win.releasedWhenClosed = false
   win.backgroundColor = bg
@@ -179,9 +179,9 @@ function run (argv) {
   loaderView.imageScaling = $.NSImageScaleProportionallyUpOrDown
   content.addSubview(loaderView)
 
-  const title = wrappedLabel('Updating Hermes', $.NSFont.systemFontOfSize(18), fg,
+  const title = wrappedLabel('Actualizando Janitor', $.NSFont.systemFontOfSize(18), fg, // JANITOR
     $.NSMakeRect(0, 178, 280, 26))
-  const line = wrappedLabel('Hermes will open once done.', $.NSFont.systemFontOfSize(12), null,
+  const line = wrappedLabel('Janitor se abre solo al terminar.', $.NSFont.systemFontOfSize(12), null, // JANITOR
     $.NSMakeRect(24, 118, 232, 54))
   content.addSubview(title)
   content.addSubview(line)
@@ -236,13 +236,13 @@ function run (argv) {
   // Terminal states: swap the loader for the glyph; title/line verbatim
   // from ui.html's apply().
   loaderView.hidden = true
-  title.stringValue = settled === 'error' ? 'Failed to update' : 'Update complete'
+  title.stringValue = settled === 'error' ? 'No se pudo actualizar' : 'Actualización completa' // JANITOR
   if (settled === 'done') {
-    line.stringValue = 'Opening Hermes…\nYou can close this window.'
+    line.stringValue = 'Abriendo Janitor…\nPuedes cerrar esta ventana.' // JANITOR
   } else if (settled === 'manual') {
-    line.stringValue = message || 'Reopen Hermes to finish.'
+    line.stringValue = message || 'Vuelve a abrir Janitor para terminar.' // JANITOR
   } else {
-    line.stringValue = 'Run hermes debug share in a terminal to send a report.'
+    line.stringValue = message || 'Ejecuta janitor debug share en un terminal para enviar un informe.' // JANITOR
   }
   const glyph = wrappedLabel(settled === 'error' ? '✕' : '✓',
     $.NSFont.systemFontOfSize(44), fg, $.NSMakeRect(0, 226, 280, 80))

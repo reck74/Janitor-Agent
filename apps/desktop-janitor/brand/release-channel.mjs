@@ -8,16 +8,12 @@
 // truth for the engine and the app.
 //
 // Upstream's updater keeps the branch the checkout is on (a `stable` install
-// stays on `stable`, a developer's branch stays on that branch) and only
-// "heals" a branch origin no longer publishes. Upstream heals to `main`; the
-// Janitor build heals to the channel, and the defaults (no updates.json, no
-// stamp branch) are the channel as well.
-//
-// resolveHealedBranch is injected into main.ts as its own source text
-// (Function#toString), so the tested function is byte-for-byte what ships. It
-// may only use main.ts module-scope names: DEFAULT_UPDATE_BRANCH, getOriginUrl,
-// isOfficialSshRemote, OFFICIAL_REPO_HTTPS_URL, runGit, rememberLog,
-// readDesktopUpdateConfig, writeDesktopUpdateConfig.
+// stays on `stable`, a developer's branch stays on that branch). Since v1.0.4
+// the check runs in Python (hermes_cli/source_check.py), which heals a branch
+// origin no longer publishes to `main`: that healing is upstream engine code,
+// outside this build (see the F10-42 report). The Janitor build makes the
+// defaults (no updates.json, no stamp branch), the manual command and the
+// "commits behind" label follow the channel.
 
 import fs from 'node:fs'
 import path from 'node:path'
@@ -46,73 +42,6 @@ export function readReleaseBranch(repoRoot = REPO_ROOT) {
   return branch
 }
 
-// Self-heal the tracked update branch (Janitor build, P19): a branch origin
-// still publishes is kept (the checkout's own branch, `stable` or a developer's
-// branch); one origin definitively no longer has (ls-remote exit 2) falls back
-// to the release channel and is persisted. A network error never flips it.
-export async function resolveHealedBranch(updateRoot, branch) {
-  if (!branch || branch === DEFAULT_UPDATE_BRANCH) {
-    return branch || DEFAULT_UPDATE_BRANCH
-  }
-
-  const originUrl = await getOriginUrl(updateRoot)
-  const remote = isOfficialSshRemote(originUrl) ? OFFICIAL_REPO_HTTPS_URL : 'origin'
-  const probe = await runGit(['ls-remote', '--exit-code', '--heads', remote, branch], { cwd: updateRoot })
-
-  if (probe.code !== 2) {
-    return branch
-  }
-
-  rememberLog(`[updates] origin/${branch} is gone; falling back to the release channel ${DEFAULT_UPDATE_BRANCH}`)
-  const config = readDesktopUpdateConfig()
-
-  if (config.branch !== DEFAULT_UPDATE_BRANCH) {
-    writeDesktopUpdateConfig({ ...config, branch: DEFAULT_UPDATE_BRANCH })
-  }
-
-  return DEFAULT_UPDATE_BRANCH
-}
-
-// Upstream's function and its comment, verbatim: the anchor P19 replaces.
-const UPSTREAM_HEALED_BRANCH = `// Self-heal the tracked update branch: if origin no longer publishes it (e.g.
-// bb/gui was merged into main and deleted), fall back to main and persist so
-// every later check/apply follows main — no manual flip, even for already-
-// installed clients. Read-only ls-remote probe; only flips on a definitive
-// "ref absent" (exit 2), never on a transient network error, so a flaky
-// connection can't strand a user on the wrong branch.
-async function resolveHealedBranch(updateRoot, branch) {
-  if (!branch || branch === 'main') {
-    return branch || 'main'
-  }
-
-  const originUrl = await getOriginUrl(updateRoot)
-  const remote = isOfficialSshRemote(originUrl) ? OFFICIAL_REPO_HTTPS_URL : 'origin'
-  const probe = await runGit(['ls-remote', '--exit-code', '--heads', remote, branch], { cwd: updateRoot })
-
-  if (probe.code !== 2) {
-    return branch
-  }
-
-  rememberLog(\`[updates] origin/\${branch} is gone (merged?); falling back to main\`)
-  const config = readDesktopUpdateConfig()
-
-  if (config.branch !== 'main') {
-    writeDesktopUpdateConfig({ ...config, branch: 'main' })
-  }
-
-  return 'main'
-}
-`
-
-export function healedBranchSource() {
-  return [
-    '// Janitor build (P19, apps/desktop-janitor/brand/release-channel.mjs): a branch origin',
-    '// no longer publishes falls back to the release channel, never to main.',
-    resolveHealedBranch.toString(),
-    ''
-  ].join('\n')
-}
-
 export function releaseChannelPatches(branch = readReleaseBranch()) {
   // readReleaseBranch guarantees a plain branch name: no quote can appear.
   const quoted = `'${branch}'`
@@ -127,29 +56,11 @@ export function releaseChannelPatches(branch = readReleaseBranch()) {
       count: 1
     },
     {
-      id: 'P19-healed-branch',
-      purpose: 'resolveHealedBranch: the channel is never probed; a branch gone from origin falls back to the channel',
-      file: 'electron/main.ts',
-      find: UPSTREAM_HEALED_BRANCH,
-      replace: healedBranchSource(),
-      count: 1
-    },
-    {
       id: 'P19-manual-command-branch',
-      purpose: 'Manual update command (CLI install without staged updater): bare only on the channel, --branch otherwise',
-      file: 'electron/main.ts',
-      find: "            if (branch !== 'main') {\n              command = `hermes update --branch ${branch}`",
-      replace: '            if (branch !== DEFAULT_UPDATE_BRANCH) {\n              command = `hermes update --branch ${branch}`',
-      count: 1
-    },
-    {
-      id: 'P19-posix-handoff-branch',
-      purpose: 'POSIX update hand-off: a detached HEAD (no branch) updates along the channel, not main',
-      file: 'electron/main.ts',
-      find: '  // self-heal to main when the pinned branch no longer exists on origin).\n  let branch = \'main\'\n',
-      replace:
-        '  // self-heal to the release channel when the pinned branch no longer exists on origin; Janitor P19).\n' +
-        '  let branch = DEFAULT_UPDATE_BRANCH\n',
+      purpose: 'manual update command: `janitor update` (directive 13); --branch only off the channel',
+      file: 'electron/updater/checkout.ts',
+      find: "  return currentBranch && currentBranch !== 'HEAD' && currentBranch !== 'main'\n    ? `hermes update --branch ${currentBranch}`\n    : 'hermes update'\n",
+      replace: `  return currentBranch && currentBranch !== 'HEAD' && currentBranch !== ${quoted} // Janitor build (P19)\n    ? \`janitor update --branch \${currentBranch}\`\n    : 'janitor update'\n`,
       count: 1
     },
     {
@@ -170,10 +81,10 @@ export function releaseChannelPatches(branch = readReleaseBranch()) {
     },
     {
       id: 'P19-backend-behind-label',
-      purpose: `Backend version tooltip: "N commits detrás de ${branch}" (the engine's update probe follows the channel)`,
+      purpose: 'the backend\'s "commits behind" line names the channel, not main',
       file: 'src/lib/version-status.ts',
-      find: "copy.commitsBehind(behind, (client ? branch : 'main') || '...')",
-      replace: `copy.commitsBehind(behind, (client ? branch : ${quoted}) || '...')`,
+      find: "pendingLines({ available, behind, branch: client ? branch : 'main', copy, latestTag, rollback, stable })",
+      replace: `pendingLines({ available, behind, branch: client ? branch : ${quoted}, copy, latestTag, rollback, stable })`,
       count: 1
     }
   ]

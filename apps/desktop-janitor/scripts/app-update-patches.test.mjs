@@ -14,12 +14,13 @@ import { pathToFileURL } from 'node:url'
 
 import { APP_UPDATE_PATCHES, NOTICE, RUNTIME_MODULE, appUpdateGlueSource, appUpdatePatches, readUpdatePublicKey } from '../brand/app-update-patches.mjs'
 
-import { allPatches } from './brand-patches.mjs'
 import { APP_DIR, FORK_ONLY_TARGETS, OVERLAY_DIR, OVERLAY_FILES } from './build.mjs'
 import { computePatchedFiles } from './patch-engine.mjs'
 import { checkTranspiles } from './transpile-check.mjs'
 
-const patched = computePatchedFiles(APP_DIR, allPatches())
+// P22 alone: its anchors do not overlap any other patch (build.mjs --check and
+// brand.test.mjs apply the whole set together).
+const patched = computePatchedFiles(APP_DIR, APP_UPDATE_PATCHES)
 const text = file => patched.get(file).toString('utf8')
 const upstream = file => fs.readFileSync(path.join(APP_DIR, file), 'utf8')
 
@@ -52,23 +53,32 @@ test('every patched file still transpiles', () => {
   }
 })
 
-test('the check at startup also asks about the app, and the cache is tied to the app version', () => {
+test('the checkout check also asks about the app, forced when the check is', () => {
   const main = text('electron/main.ts')
 
-  assert.match(main, /janitorUpdater\.cacheMatchesApp\(cached\) && cacheIsFresh\(/)
-  assert.match(main, /const janitorResult = await janitorUpdater\.augmentStatus\(result\)/)
-  assert.match(main, /status: janitorResult \}\)\n\n  return janitorResult/)
+  assert.match(main, /  return janitorUpdater\.augmentStatus\(await \(await resolveCheckoutUpdateStrategy\(\)\)\.check\(opts\), opts\)\n\}\n/)
+  // The updater is built before checkUpdates, from module-scope names main.ts defines earlier.
+  assert.ok(main.indexOf('const janitorUpdater = janitorAppUpdate.createDesktopUpdater(') < main.indexOf('async function checkUpdates('))
+  assert.ok(main.indexOf('const DEFAULT_UPDATE_BRANCH') < main.indexOf('const janitorUpdater ='))
 })
 
 test('the hand-off verifies and downloads before the relay is spawned, and a refusal returns first', () => {
   const main = text('electron/main.ts')
-  const prepare = main.indexOf('await janitorUpdater.prepareHandoff(')
-  const refusal = main.indexOf('return janitorDelivery.failure')
-  const spawnRelay = main.indexOf('const child = spawnUpdaterProcess(handoff.command, args, {', prepare)
-  const quit = main.indexOf('isQuittingForHandoff = true', prepare)
+  const checkout = text('electron/updater/checkout.ts')
+  const start = checkout.indexOf('async function applyPosixHandoff(')
+  const prepare = checkout.indexOf('await deps.janitorPrepareHandoff(handoff.scriptPath)', start)
+  const refusal = checkout.indexOf('return janitorDelivery.failure', start)
+  const preflight = checkout.indexOf('await deps.preflightStateDb(', start)
+  const spawnRelay = checkout.indexOf('const child = spawnUpdaterProcess(handoff.command, args, {', start)
+  const quit = checkout.indexOf('deps.markQuittingForHandoff()', spawnRelay)
 
-  assert.ok(prepare > 0 && prepare < refusal && refusal < spawnRelay && spawnRelay < quit)
-  assert.match(main, /String\(process\.pid\), \.\.\.janitorDelivery\.args\]/)
+  assert.ok(start > 0 && start < prepare && prepare < refusal && refusal < preflight && preflight < spawnRelay && spawnRelay < quit)
+  assert.match(checkout, /      String\(process\.pid\),\n      \.\.\.janitorDelivery\.args\n    \]\n/)
+  // Without the dependency (upstream tests, other strategies) the hand-off is upstream's.
+  assert.match(checkout, /janitorPrepareHandoff\?: \(scriptPath: string\)/)
+  // main.ts wires it: the relay text decides, the forced engine check gives the commit.
+  assert.match(main, /janitorPrepareHandoff: \(scriptPath: string\) => \{/)
+  assert.match(main, /return janitorUpdater\.prepareHandoff\(\{ freshStatus: \(\) => checkUpdates\(\{ force: true \}\), relayScriptText \}\)/)
 })
 
 test('the public key is baked from brand/update-key.pem; without it the app never updates itself', t => {
@@ -121,7 +131,7 @@ test('one notice for engine and app: «Actualizar ahora» / «Más tarde», in S
   }
 
   // «Actualizar ahora» starts the update; «Más tarde» only postpones the notice.
-  assert.match(store, /label: "Actualizar ahora",\n      onClick: \(\) => \{\n        snoozeUpdateToast\(\)\n        startActiveUpdate\(target\)/)
+  assert.match(store, /label: "Actualizar ahora",\n      onClick: \(\) => \{\n        recordIaAction\('ia\.update\.opened'\)\n        snoozeUpdateToast\(\)\n        startActiveUpdate\(target\)/)
   assert.match(store, /label: "Más tarde",\n      onClick: \(\) => snoozeUpdateToast\(\)/)
   assert.ok(!upstream('src/store/updates.ts').includes('startActiveUpdate(target)\n      }\n    },\n    secondaryAction'))
 })
@@ -133,7 +143,13 @@ test('«Actualizar siempre sin preguntar» is off by default, lives in Ajustes a
   assert.match(store, /atom<boolean>\(storedString\(JANITOR_AUTO_UPDATE_KEY\) === '1'\)/)
   assert.match(store, /\$janitorAutoUpdate\.get\(\) && !janitorAutoUpdateStarted\) \{\n    janitorAutoUpdateStarted = true\n    startActiveUpdate\('client'\)/)
   // The unattended start sits before the «Más tarde» snooze: a postponed notice does not disable it.
-  assert.ok(store.indexOf('janitorAutoUpdateStarted = true') < store.indexOf('if (isUpdateToastSnoozed()) {\n    return\n  }\n\n  notify({'))
-  assert.ok(settings.includes(`title=${JSON.stringify(NOTICE.autoTitle)}`))
-  assert.match(settings, /onCheckedChange=\{value => void setJanitorAutoUpdate\(value\)\}/)
+  const notice = store.indexOf('  notify({\n    action: {\n      label: "Actualizar ahora"')
+
+  assert.ok(notice > 0)
+  assert.ok(store.indexOf('janitorAutoUpdateStarted = true') < store.lastIndexOf('if (isUpdateToastSnoozed()) {', notice))
+  assert.ok(settings.includes(`label=${JSON.stringify(NOTICE.autoTitle)}`))
+  assert.ok(settings.includes(`description=${JSON.stringify(NOTICE.autoDescription)}`))
+  assert.match(settings, /onChange=\{on => setJanitorAutoUpdate\(on\)\}/)
+  // Both layouts of Acerca de show the row, beside upstream's other update toggle.
+  assert.equal(settings.split('<JanitorAutoUpdateRow />').length - 1, 2)
 })

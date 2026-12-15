@@ -86,7 +86,8 @@ def check_desktop_update_posix(tmp_path):
     assert len(seen["core"]) == 1, seen
     args = seen["core"][0]
     assert args["keep_stash"] is True and args["yes"] is True and args["gateway"] is True, args
-    assert args["branch"] == "main", args
+    # No --branch from the app: the engine follows its own release channel (janitor/release_channel.py).
+    assert args["branch"] is None, args
     # No delivery from the app: the engine follows the branch, unpinned (plan Fase 9).
     assert args["commit"] is None, args
     assert seen["result"]["ok"] is True, seen["result"]
@@ -119,6 +120,8 @@ def check_desktop_update_posix(tmp_path):
 def check_install_ps1(tmp_path):
     """Windows installer: a legacy home is refused with the Spanish reason in the JSON
     frame, and the config stage leaves a seeded home without upstream's skills."""
+    import hermes_yaml as yaml
+
     from tests.janitor.test_janitor_install_ps1 import (
         assert_legacy_refusal,
         legacy_home,
@@ -137,7 +140,8 @@ def check_install_ps1(tmp_path):
     result, home = run_config_stage(fresh)
     assert result.returncode == 0, result.stdout + result.stderr
     assert (home / ".no-bundled-skills").is_file()
-    assert "janitor" in (home / "config.yaml").read_text(encoding="utf-8")
+    config = yaml.safe_load((home / "config.yaml").read_text(encoding="utf-8"))
+    assert "janitor" in config["plugins"]["enabled"] and config["cli"]["expose_on_path"] is False
 
 
 def check_desktop_update_windows(tmp_path):
@@ -261,6 +265,43 @@ def check_runtime_copy(tmp_path):
         reset_language_cache()
 
 
+
+def check_dashboard_update_janitor():
+    """The panel's update button never runs upstream's `hermes update` on a Janitor checkout."""
+    import tempfile
+    from pathlib import Path
+
+    with tempfile.TemporaryDirectory() as tmp:
+        _dashboard_update_refused(Path(tmp))
+
+
+def _dashboard_update_refused(tmp_path):
+    import asyncio
+
+    from starlette.requests import Request
+
+    import hermes_cli.web_server as ws
+    import hermes_cli.web_server_gateway as gw
+    from hermes_cli.web_routers import actions
+
+    root = tmp_path / "checkout"
+    (root / "janitor").mkdir(parents=True)
+    (root / "janitor" / "update_core.py").write_text("", encoding="utf-8")
+
+    async def receive():
+        return {"type": "http.request", "body": b"{}", "more_body": False}
+
+    request = Request({"type": "http", "method": "POST", "path": "/api/hermes/update", "headers": []}, receive)
+    saved = ws.PROJECT_ROOT, gw._ACTION_LOG_DIR
+    ws.PROJECT_ROOT, gw._ACTION_LOG_DIR = root, tmp_path / "logs"
+    try:
+        reply = asyncio.run(actions.update_hermes(request))
+    finally:
+        ws.PROJECT_ROOT, gw._ACTION_LOG_DIR = saved
+    assert reply["ok"] is False and reply["pid"] is None, reply
+    assert reply["update_command"] == "janitor update" and "Janitor" in reply["message"], reply
+    assert "hermes" not in reply["message"].lower(), reply
+
 CHECKS = {
     "backend-user-copy": check_backend_user_copy,
     "runtime-copy": check_runtime_copy,
@@ -272,6 +313,7 @@ CHECKS = {
     "desktop-update-ui": check_desktop_update_ui,
     "install-ps1": check_install_ps1,
     "desktop-update-windows": check_desktop_update_windows,
+    "dashboard-update-janitor": check_dashboard_update_janitor,
 }
 
 # Checks that drive a POSIX shell script run on Linux only (directive #11 lanes).

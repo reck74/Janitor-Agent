@@ -48,6 +48,7 @@
 set -u
 
 ORIGINAL_ARGS=("$@")
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/janitor-app.sh" || exit 70  # JANITOR: janitor update + app-first update (fork-only file)
 INSTALL_ROOT="" BRANCH="main" CHANNEL="" DESKTOP_PID=0 RELAUNCH_TARGET=""
 BRANCH_EXPLICIT=0
 RELAUNCH_CWD="" SANDBOX_FALLBACK=0 RELAUNCH_ARGS=()
@@ -73,6 +74,14 @@ while [ $# -gt 0 ]; do
     --relaunch-cwd) RELAUNCH_CWD="$2"; shift 2 ;;
     --sandbox-fallback) SANDBOX_FALLBACK=1; shift ;;
     --no-gateway) NO_GATEWAY=1; shift ;;
+    --target-commit) JANITOR_TARGET_COMMIT="$2"; shift 2 ;;  # JANITOR: signed manifest's engine commit
+    --app-kind) JANITOR_APP_KIND="$2"; shift 2 ;;  # JANITOR:
+    --app-version) JANITOR_APP_VERSION="$2"; shift 2 ;;  # JANITOR:
+    --app-installer) JANITOR_APP_INSTALLER="$2"; shift 2 ;;  # JANITOR: verified installer of the new app
+    --app-sha256) JANITOR_APP_SHA256="$2"; shift 2 ;;  # JANITOR:
+    --app-size) JANITOR_APP_SIZE="$2"; shift 2 ;;  # JANITOR:
+    --app-manifest) JANITOR_APP_MANIFEST="$2"; shift 2 ;;  # JANITOR:
+    --app-manifest-sig) JANITOR_APP_MANIFEST_SIG="$2"; shift 2 ;;  # JANITOR:
     --no-ui) NO_UI=1; shift ;;
     --no-marker-cleanup) NO_MARKER_CLEANUP=1; shift ;;
     --self-test-ui) SELF_TEST_UI=1; shift ;;
@@ -91,6 +100,7 @@ case "$DESKTOP_PID" in ''|*[!0-9]*) echo "--desktop-pid must be a pid" >&2; exit
 case "$MARKER_REFRESH_EVERY_S" in ''|0|*[!0-9]*) echo "--self-test-refresh-every must be a positive number of seconds" >&2; exit 64 ;; esac
 [ -z "$HANDOFF_RUN" ] || [[ "$HANDOFF_RUN" =~ ^[A-Za-z0-9._-]{1,128}$ ]] || { echo "--handoff-run must match [A-Za-z0-9._-]{1,128}" >&2; exit 64; }
 [ "$BRANCH_EXPLICIT" -eq 0 ] || [ -z "$CHANNEL" ] || { echo "--branch and --channel are mutually exclusive" >&2; exit 64; }
+janitor_args_valid || { echo "invalid --target-commit/--app-* arguments" >&2; exit 64; }  # JANITOR:
 TARGET_ARGS=(--branch "$BRANCH")
 [ -z "$CHANNEL" ] || TARGET_ARGS=(--channel "$CHANNEL")
 
@@ -344,20 +354,20 @@ notify_fallback() { # status message — renderer-free recovery surface.
   # boot surfaces it in a dialog (handoff-result.ts + main.ts).
   case "$1" in manual|error) ;; *) return 0 ;; esac
   if [ "$(uname)" = "Darwin" ]; then
-    /usr/bin/osascript -e "display notification \"$(printf '%s' "$2" | sed 's/"/\\"/g')\" with title \"Hermes update\"" 2>/dev/null && return 0
+    /usr/bin/osascript -e "display notification \"$(printf '%s' "$2" | sed 's/"/\\"/g')\" with title \"Actualización de Janitor\"" 2>/dev/null && return 0  # JANITOR: Spanish title
   else
     if command -v notify-send >/dev/null 2>&1; then
-      notify-send -u critical "Hermes update" "$2" 2>/dev/null && return 0
+      notify-send -u critical "Actualización de Janitor" "$2" 2>/dev/null && return 0  # JANITOR: Spanish title
     fi
     local p
     if command -v zenity >/dev/null 2>&1; then
-      zenity --warning --title="Hermes update" --text="$2" 2>/dev/null &
+      zenity --warning --title="Actualización de Janitor" --text="$2" 2>/dev/null &  # JANITOR: Spanish title
       p=$!; sleep 1
       kill -0 "$p" 2>/dev/null && return 0
       wait "$p" 2>/dev/null
     fi
     if command -v kdialog >/dev/null 2>&1; then
-      kdialog --title "Hermes update" --sorry "$2" 2>/dev/null &
+      kdialog --title "Actualización de Janitor" --sorry "$2" 2>/dev/null &  # JANITOR: Spanish title
       p=$!; sleep 1
       kill -0 "$p" 2>/dev/null && return 0
       wait "$p" 2>/dev/null
@@ -369,8 +379,8 @@ notify_fallback() { # status message — renderer-free recovery surface.
 }
 
 write_status() { # status message -- atomic replace; the server reads per poll
-  printf '{"status":"%s","message":"%s"}' "$(json_escape "$1")" "$(json_escape "$2")" > "$STATUS.tmp" \
-    && mv -f "$STATUS.tmp" "$STATUS" 2>/dev/null || true
+  printf '{"status":"%s","message":"%s"}' "$(json_escape "$1")" "$(json_escape "$(janitor_es "$2")")" > "$STATUS.tmp" \
+    && mv -f "$STATUS.tmp" "$STATUS" 2>/dev/null || true  # JANITOR: the line above writes janitor_es "$2" (Spanish)
 }
 
 publish_stage() { # a long wait the orchestrator is already gating on. No poll
@@ -382,7 +392,7 @@ publish_stage() { # a long wait the orchestrator is already gating on. No poll
 publish() { # terminal event -- the page must render it before teardown
   write_status "$1" "$2"
   [ -n "$UI_SERVER_PID" ] && sleep 1  # one poll beat to render the state
-  [ -z "$UI_SERVER_PID" ] && notify_fallback "$1" "$2"
+  [ -z "$UI_SERVER_PID" ] && notify_fallback "$1" "$(janitor_es "$2")"  # JANITOR: Spanish copy
 }
 
 find_browser() {
@@ -543,6 +553,7 @@ stop_ui() { # error/manual outcomes keep the window up briefly so a watching
 GATE="" GATE_MSG=""
 linux_gate() {
   local unpacked="" sb arg cand
+  janitor_gate && return  # JANITOR: an install kind the app vouched for always reopens (plan F9-06)
   # Canonicalise both sides before the prefix compare. On some distros
   # (e.g. Fedora/ostree) /home is a symlink to /var/home; the relaunch
   # target is read from /proc/<pid>/exe, which the kernel canonicalises
@@ -570,7 +581,7 @@ linux_gate() {
   [ -n "$unpacked" ] || unpacked="$(readlink -m -- "$INSTALL_ROOT/apps/desktop/release/linux-unpacked")"
   case "$RELAUNCH_TARGET" in
     "$unpacked"/*) ;;
-    *) GATE=skew GATE_MSG="Backend updated, but the desktop app package (AppImage/deb/rpm) was not changed. Update or reinstall it to match."; return ;;
+    *) janitor_skew_gate; return ;;  # JANITOR: reopen the AppImage file, else a Spanish skew notice
   esac
 
   sb="$unpacked/chrome-sandbox"
@@ -686,6 +697,7 @@ deliver_outcome() { # the truth-determining half: swap bundles / gate the relaun
       DONE_NOTE="${DONE_NOTE:+$DONE_NOTE }$GATE_MSG"
       add_warning "relaunch" "$GATE: $GATE_MSG"
     fi
+    [ "$GATE" = "relaunch" ] && [ -n "$GATE_MSG" ] && [ "$FINAL_CODE" -eq 0 ] && FINAL_MSG="$GATE_MSG"  # JANITOR: AppImage relaunch note
   fi
 }
 
@@ -750,10 +762,10 @@ write_result() { # atomic (tmp + rename); run_id survives marker line-2 heartbea
   printf '{"ok":%s,"exit_code":%s,"manual":%s,"message":"%s","branch":"%s","channel":"%s","run_id":"%s","started_at":%s,"finished_at":%s,"warnings":[%s]}' \
     "$([ "$FINAL_CODE" -eq 0 ] && echo true || echo false)" "$FINAL_CODE" \
     "$([ "$MANUAL" -eq 1 ] && echo true || echo false)" \
-    "$(json_escape "$FINAL_MSG")" "$(json_escape "$BRANCH")" "$(json_escape "$CHANNEL")" \
+    "$(json_escape "$(janitor_es "$FINAL_MSG")")" "$(json_escape "$BRANCH")" "$(json_escape "$CHANNEL")" \
     "$RESULT_RUN_ID" "${STARTED_AT:-0}" "$(date +%s)" "$w" \
     > "$RESULT.$$.tmp" 2>/dev/null && mv -f "$RESULT.$$.tmp" "$RESULT" 2>/dev/null
-  rm -f "$RESULT.$$.tmp" 2>/dev/null || true
+  rm -f "$RESULT.$$.tmp" 2>/dev/null || true  # JANITOR: the message above goes through janitor_es (Spanish)
 }
 
 add_warning() { # step reason -- post-commit follow-up failed; the update still counts
@@ -803,7 +815,7 @@ finish() {
     fi
     publish "manual" "$FINAL_MSG"; stop_ui leave-window
   elif launch_app; then
-    publish "done" ""; stop_ui
+    publish "done" "$GATE_MSG"; stop_ui  # JANITOR: AppImage relaunch note on the shim
   else
     # Launch was due and did not land. Downgrade: truthful result for the
     # next boot, manual state held on screen now.
@@ -1175,6 +1187,9 @@ select_update_invoke() {
   return 1
 }
 select_update_invoke || { FINAL_CODE=3 FINAL_MSG="Update aborted: the installation launcher at $HERMES_BIN is missing. Repair this installation."; log "$FINAL_MSG"; exit 3; }
+janitor_select_invoke  # JANITOR: a Janitor checkout updates through `janitor update` (directive 13)
+# JANITOR: the app first (plan 4.1). If it was due and did not install, the engine is not touched.
+janitor_install_app || { FINAL_CODE="$JANITOR_APP_FAIL_CODE" FINAL_MSG="$JANITOR_APP_FAIL_MSG"; exit "$FINAL_CODE"; }  # JANITOR:
 
 # Run FROM the install root: `hermes update` resolves the tree it mutates
 # from the working directory, and we inherit the Desktop's cwd (which can be
@@ -1364,5 +1379,7 @@ if [ "$LEGACY_INSTALL" -eq 1 ] && [ "$CODE" -eq 0 ] && printf '%s' "$OUT" | grep
     add_warning "desktop-rebuild" "hermes desktop --force-build --build-only failed"
   fi
 fi
+janitor_engine_outcome  # JANITOR: `janitor update`'s result contract (exit code + engine signal files)
+janitor_final_message "$FINAL_CODE"  # JANITOR: app+engine outcome of a signed delivery
 exit "$FINAL_CODE"
 }

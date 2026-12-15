@@ -260,7 +260,8 @@ def _run_arch(arch, *, pkexec_exit: int = 0, helper_present: bool = True) -> dic
     # The helper path is a constant of the relay; point a copy of the scripts at the stand-in.
     scripts = arch["root"] / "relay"
     scripts.mkdir(exist_ok=True)
-    for name in ("posix.sh", "janitor-app.sh"):
+    # posix.sh sources its siblings (marker.sh, janitor-app.sh): the whole relay travels.
+    for name in sorted(p.name for p in POSIX_SH.parent.iterdir() if p.is_file()):
         text = (POSIX_SH.parent / name).read_text(encoding="utf-8")
         if name == "janitor-app.sh":
             constant = "JANITOR_ARCH_HELPER=/usr/lib/janitor-desktop/janitor-update-helper"

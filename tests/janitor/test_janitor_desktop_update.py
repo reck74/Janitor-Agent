@@ -1,12 +1,13 @@
 """Updates the desktop app triggers go through Janitor's single update core.
 
 The app applies an update by running ``scripts/desktop-update/posix.sh`` from
-the installed checkout, which invokes ``<venv>/bin/<cli> update --yes
-[--gateway] [--keep-stash] --branch B``. Directive #13 requires that to be
-``janitor update`` (``janitor/update_core.py``), not upstream's ``hermes
-update``. These tests pin the hand-off, the flags the core must accept, the
-``--keep-stash`` contract on a real git checkout, and the venv the core
-installs into (``hermes-agent/venv``, the app's layout).
+the installed checkout, which invokes ``<root>/.hermes/bin/janitor update --yes
+[--gateway] [--keep-stash] [--branch B] [--commit SHA]``. Directive #13
+requires that to be ``janitor update`` (``janitor/update_core.py``), never
+upstream's ``hermes update``. These tests pin the hand-off, the flags the core
+must accept, how the hand-off reads the core's result (exit code and the
+``.update_engine_committed`` / ``.update_exit_code`` files) and the
+``--keep-stash`` contract on a real git checkout.
 """
 
 from __future__ import annotations
@@ -46,6 +47,78 @@ def test_handoff_without_janitor_script_still_runs_hermes_update(tmp_path):
     assert seen["core"] == []
     assert len(seen["hermes"]) == 1
     assert seen["hermes"][0].split()[:2] == ["update", "--yes"]
+
+
+@pytest.mark.platforms("linux")
+def test_a_janitor_tree_without_its_launcher_still_never_runs_hermes_update(tmp_path):
+    """The launcher's own fallback: upstream's launcher running ``janitor.cli``."""
+    seen = run_posix_handoff(tmp_path, with_janitor=False, janitor_tree=True)
+
+    assert seen["core"] == []
+    assert len(seen["hermes"]) == 1
+    assert seen["hermes"][0].split()[:4] == ["--run-module", "janitor.cli", "update", "--yes"]
+
+
+@pytest.mark.platforms("linux")
+def test_upstream_channels_never_reach_janitor_update(tmp_path):
+    """``--channel`` has no Janitor meaning: the engine follows its own release branch."""
+    seen = run_posix_handoff(tmp_path, "--channel", "stable")
+
+    (args,) = seen["core"]
+    assert args["branch"] is None and args["commit"] is None, args
+    assert seen["result"]["ok"] is True, seen["result"]
+
+
+@pytest.mark.platforms("linux")
+def test_exit_2_says_another_update_is_running(tmp_path):
+    seen = run_posix_handoff(tmp_path, env={"JANITOR_TEST_CORE_EXIT": "2"})
+
+    result = seen["result"]
+    assert result["ok"] is False and result["exit_code"] == 2, result
+    assert "otra actualización de Janitor en curso" in result["message"], result
+    assert len(seen["core"]) == 1  # a refusal is not retried
+
+
+@pytest.mark.platforms("linux")
+def test_a_failure_after_the_commit_point_is_an_error_that_names_the_new_version(tmp_path):
+    """Owner decision 2026-12-14: past the commit point a failed step exits with an error."""
+    seen = run_posix_handoff(
+        tmp_path, env={"JANITOR_TEST_CORE_EXIT": "1", "JANITOR_TEST_CORE_COMMITTED": "1"}
+    )
+
+    result = seen["result"]
+    assert result["ok"] is False and result["exit_code"] == 1, result
+    assert "ya está en la versión nueva" in result["message"] and "janitor update" in result["message"], result
+
+
+@pytest.mark.platforms("linux")
+def test_a_failure_before_the_commit_point_carries_the_engines_own_words(tmp_path):
+    says = "✗ No se instaló la versión nueva; tu instalación queda como estaba."
+    seen = run_posix_handoff(tmp_path, env={"JANITOR_TEST_CORE_EXIT": "1", "JANITOR_TEST_CORE_SAYS": says})
+
+    result = seen["result"]
+    assert result["ok"] is False, result
+    assert "falló (salida 1)" in result["message"] and says in result["message"], result
+    assert "ya está en la versión nueva" not in result["message"], result
+
+
+@pytest.mark.platforms("linux")
+def test_an_engine_that_dies_before_its_end_is_told_apart_from_a_failure(tmp_path):
+    seen = run_posix_handoff(tmp_path, env={"JANITOR_TEST_CORE_EXIT": "137", "JANITOR_TEST_CORE_CRASH": "1"})
+
+    result = seen["result"]
+    assert result["ok"] is False and "se cortó antes de terminar" in result["message"], result
+
+
+@pytest.mark.platforms("linux")
+def test_signal_files_of_an_earlier_run_are_not_read_as_this_ones(tmp_path):
+    (tmp_path / ".update_engine_committed").write_text('{"commit": "old"}', encoding="utf-8")
+    (tmp_path / ".update_exit_code").write_text("0", encoding="utf-8")
+
+    seen = run_posix_handoff(tmp_path, env={"JANITOR_TEST_CORE_EXIT": "1", "JANITOR_TEST_CORE_CRASH": "1"})
+
+    message = seen["result"]["message"]
+    assert "ya está en la versión nueva" not in message and "se cortó antes de terminar" in message, message
 
 
 # ---------------------------------------------------------------------------

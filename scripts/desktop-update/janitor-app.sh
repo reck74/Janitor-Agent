@@ -1,9 +1,22 @@
 # janitor-app.sh -- Janitor's half of the desktop update hand-off (fork-only).
 # Sourced by posix.sh; never executed on its own.
 #
-# Plan docs/janitor/plans/actualizacion-automatica.md, Fase 9 (F9-06). The app
-# downloads and verifies the new installer BEFORE it closes and passes it here;
-# this file installs it BEFORE the engine is touched (plan 4.1):
+# 1. The engine. A Janitor checkout updates through `janitor update`
+#    (janitor/update_core.py, AGENTS.md directive 13), never upstream's
+#    `hermes update`: janitor_select_invoke swaps the invoke posix.sh chose for
+#    the checkout's own launcher (<root>/.hermes/bin/janitor, janitor/seed.py)
+#    and builds the flags the Janitor parser accepts. Its result contract
+#    (janitor_engine_outcome): exit 0 updated, 1 failed, 2 refused (another
+#    update holds the lock), 130 cancelled; with --gateway the engine also
+#    leaves $HERMES_HOME/.update_engine_committed at its commit point (the new
+#    version is installed) and $HERMES_HOME/.update_exit_code once it ended.
+#    A committed run that exits non-zero is an error, repaired by the next
+#    `janitor update` (owner decision 2026-12-14), never "success with a note".
+#
+# 2. The app (plan docs/janitor/plans/actualizacion-automatica.md, Fase 9,
+#    F9-06). The app downloads and verifies the new installer BEFORE it closes
+#    and passes it here; this file installs it BEFORE the engine is touched
+#    (plan 4.1):
 #
 #   app installed, engine updated   → the new app reopens, "all updated"
 #   app NOT installed               → the engine is left alone, the previous app
@@ -16,7 +29,10 @@
 # nothing reads it back: the same delivery is finished because the app compares
 # its own version and the engine's commit with the signed manifest again.
 #
-# Arguments (parsed in posix.sh, all optional; none = today's engine-only run):
+# 3. Spanish (directive 17): janitor_es turns upstream's English result and
+#    stage lines into what the user reads (result file, shim, notifications).
+#
+# Arguments (parsed in posix.sh, all optional; none = engine-only run):
 #   --target-commit <sha>      engine commit of the signed manifest (janitor update --commit)
 #   --app-kind <kind>          appimage | pacman: how the app says it was installed
 #   --app-version <v>          version being installed, for messages
@@ -24,9 +40,9 @@
 #   --app-sha256 <hex> --app-size <bytes>
 #   --app-manifest <path> --app-manifest-sig <path>   the signed manifest (pacman)
 #
-# Linux only. Never sudo, never a password: on Arch the system asks for it
-# through polkit (pkexec) and the package's own root helper verifies everything
-# again on its own copy (plan section 8, finding 1). Every message is Spanish.
+# Linux only for the app stage. Never sudo, never a password: on Arch the system
+# asks for it through polkit (pkexec) and the package's own root helper verifies
+# everything again on its own copy (plan section 8, finding 1).
 
 JANITOR_TARGET_COMMIT="" JANITOR_APP_KIND="" JANITOR_APP_VERSION=""
 JANITOR_APP_INSTALLER="" JANITOR_APP_SHA256="" JANITOR_APP_SIZE=""
@@ -35,6 +51,9 @@ JANITOR_APP_STATE="none"   # none | installed | failed
 JANITOR_APP_FAIL_CODE=0 JANITOR_APP_FAIL_MSG=""
 JANITOR_ARCH_HELPER=/usr/lib/janitor-desktop/janitor-update-helper
 JANITOR_RELEASES_URL="https://github.com/reck74/Janitor-Agent/releases/latest"
+JANITOR_ENGINE=0          # 1 = this run updates through `janitor update`
+JANITOR_ENGINE_COMMITTED=0  # 1 = it passed its commit point and still exited non-zero
+JANITOR_RUN_STAMP=""      # created right before the engine runs: its signal files must be newer
 
 janitor_args_valid() { # the app builds these; anything else is refused before any work
   case "$JANITOR_TARGET_COMMIT" in
@@ -168,6 +187,95 @@ janitor_gate() {
   return 0
 }
 
+# An AppImage install reopens the AppImage FILE ($APPIMAGE, set by the AppImage
+# runtime and inherited from the app's env): the running binary sits in its
+# unmounted squashfs. $APPIMAGE is untrusted: absolute, regular file,
+# executable, never evaluated.
+appimage_relaunch_target() {
+  case "${APPIMAGE:-}" in /*) ;; *) return 1 ;; esac
+  [ -f "$APPIMAGE" ] && [ -x "$APPIMAGE" ] || return 1
+  RELAUNCH_TARGET="$APPIMAGE"
+}
+
+# linux_gate's "skew" branch (the running binary is not a checkout build): the
+# AppImage is reopened (the app judges app/engine compatibility at boot, P13);
+# any other copy is told where the new app is.
+janitor_skew_gate() {
+  if appimage_relaunch_target; then
+    GATE=relaunch GATE_MSG="Motor actualizado. Janitor se vuelve a abrir solo; si necesita la app nueva, te lo dirá ahí mismo con el enlace de descarga."
+    return 0
+  fi
+  GATE=skew GATE_MSG="El motor quedó actualizado, pero esta copia de la app no se puede actualizar sola. Descarga la versión nueva desde $JANITOR_RELEASES_URL e instálala."
+}
+
+# After posix.sh's select_update_invoke: a Janitor checkout (janitor/cli.py, or
+# its launcher) updates through `janitor update`, with the flags its parser
+# accepts. Without an explicit --branch the engine follows its own release
+# channel (janitor/release_channel.py); upstream's --channel has no Janitor
+# meaning and is never passed. --no-gateway (a remote-served app) means the
+# update leaves local gateways alone.
+janitor_select_invoke() {
+  local launcher="$INSTALL_ROOT/.hermes/bin/janitor"
+  if [ -x "$launcher" ]; then
+    UPDATE_INVOKE=("$launcher")
+  elif [ -f "$INSTALL_ROOT/janitor/cli.py" ]; then
+    if [ "$LEGACY_INSTALL" -eq 0 ]; then
+      UPDATE_INVOKE=("$HERMES_BIN" --run-module janitor.cli)   # what the janitor launcher itself falls back to
+    elif [ -x "$INSTALL_ROOT/venv/bin/janitor" ]; then
+      UPDATE_INVOKE=("$INSTALL_ROOT/venv/bin/janitor")
+    else
+      UPDATE_INVOKE=("$INSTALL_ROOT/venv/bin/python" -m janitor.cli)
+    fi
+  else
+    return 0
+  fi
+  JANITOR_ENGINE=1
+  TARGET_ARGS=()
+  [ "$BRANCH_EXPLICIT" -eq 0 ] || TARGET_ARGS=(--branch "$BRANCH")
+  [ -z "$JANITOR_TARGET_COMMIT" ] || TARGET_ARGS+=(--commit "$JANITOR_TARGET_COMMIT")
+  [ "$NO_GATEWAY" -eq 0 ] || TARGET_ARGS+=(--no-gateway-restart)
+  JANITOR_RUN_STAMP="$HERMES_HOME/desktop-update/.motor-desde"
+  mkdir -p "$HERMES_HOME/desktop-update" 2>/dev/null
+  : > "$JANITOR_RUN_STAMP" 2>/dev/null || JANITOR_RUN_STAMP=""
+  log "JANITOR: the engine updates through ${UPDATE_INVOKE[*]} update ${TARGET_ARGS[*]}"
+}
+
+janitor_fresh() { # file -> 0 iff it was written by this run's engine
+  [ -f "$1" ] && [ -n "$JANITOR_RUN_STAMP" ] && [ "$1" -nt "$JANITOR_RUN_STAMP" ]
+}
+
+# FINAL_CODE/FINAL_MSG from `janitor update`'s own contract (see the top of
+# this file). Without --gateway the engine leaves no signal files: a non-zero
+# exit then reads as "not installed", and the next `janitor update` settles a
+# transaction the engine had already committed.
+janitor_engine_outcome() {
+  [ "$JANITOR_ENGINE" -eq 1 ] || return 0
+  local committed=0 ended="" detail
+  if [ "$CODE" -ne 2 ]; then
+    janitor_fresh "$HERMES_HOME/.update_engine_committed" && committed=1
+    janitor_fresh "$HERMES_HOME/.update_exit_code" && ended="$(tr -cd '0-9' < "$HERMES_HOME/.update_exit_code" 2>/dev/null)"
+  fi
+  rm -f "$JANITOR_RUN_STAMP" 2>/dev/null
+  detail="$(update_output_tail | tr '\n' ' ' | sed 's/ *$//')"
+  detail="${detail:+ Último mensaje del motor: $detail}"
+  FINAL_CODE="$CODE"
+  if [ "$CODE" -eq 0 ]; then
+    FINAL_MSG="Actualización completa."
+  elif [ "$CODE" -eq 2 ]; then
+    FINAL_MSG="No se actualizó: ya hay otra actualización de Janitor en curso. Espera a que termine y vuelve a intentarlo."
+  elif [ "$committed" -eq 1 ]; then
+    JANITOR_ENGINE_COMMITTED=1
+    FINAL_MSG="El motor ya está en la versión nueva, pero la actualización no terminó todos sus pasos (salida $CODE). Ejecuta janitor update en un terminal: termina lo que falta.$detail"
+  elif [ "$CODE" -eq 130 ]; then
+    FINAL_MSG="Actualización cancelada (salida 130).$detail"
+  elif [ -n "$GATEWAY_FLAG" ] && [ -z "$ended" ]; then
+    FINAL_MSG="La actualización del motor se cortó antes de terminar (salida $CODE). Vuelve a intentarlo: janitor update resuelve primero lo que quedó a medias.$detail"
+  else
+    FINAL_MSG="La actualización del motor falló (salida $CODE).$detail"
+  fi
+  log "JANITOR: engine exit $CODE, committed=$committed, exit file=${ended:-none}"
+}
+
 # FINAL_MSG for a run that carried a delivery (engine exit code in $1).
 janitor_final_message() {
   local code="$1" v="${JANITOR_APP_VERSION:+ $JANITOR_APP_VERSION}"
@@ -180,6 +288,50 @@ janitor_final_message() {
     fi
   elif [ "$JANITOR_APP_STATE" = "installed" ]; then
     janitor_note_step "motor-fallido"
-    FINAL_MSG="La app nueva${v} quedó instalada, pero el motor no se pudo actualizar (salida $code). Vuelve a pulsar «Actualizar ahora»: se termina la misma actualización."
+    if [ "$JANITOR_ENGINE_COMMITTED" -eq 1 ]; then
+      FINAL_MSG="La app nueva${v} quedó instalada y el motor ya está en la versión nueva, pero le faltó un paso (salida $code). Ejecuta janitor update en un terminal: termina lo que falta."
+    else
+      FINAL_MSG="La app nueva${v} quedó instalada, pero el motor no se pudo actualizar (salida $code). Vuelve a pulsar «Actualizar ahora»: se termina la misma actualización."
+    fi
   fi
+}
+
+# What the user reads (result file, shim window, notifications) is Spanish
+# (directive 17): upstream's English lines, by shape. Text already Spanish, or
+# unknown, passes through unchanged.
+janitor_es() {
+  local m="$1" n
+  case "$m" in
+    "update did not complete") m="La actualización no terminó." ;;
+    "Update complete.") m="Actualización completa." ;;
+    "Update complete. Reopen Hermes to finish (it could not restart itself).")
+      m="Actualización completa, pero Janitor no pudo volver a abrirse solo. Ábrelo tú para terminar." ;;
+    *" Hermes also could not reopen itself - open it manually.")
+      m="$(janitor_es "${m% Hermes also could not reopen itself - open it manually.}") Además, Janitor no pudo volver a abrirse solo: ábrelo tú." ;;
+    "Update complete, but the rebuilt app can't relaunch itself"*)
+      m="Actualización completa, pero la app no puede volver a abrirse sola. Vuelve a abrir Janitor para terminar." ;;
+    "Update hand-off was interrupted by "*)
+      n="${m#Update hand-off was interrupted by }"; m="La actualización se interrumpió por la señal ${n%% *}." ;;
+    "Update aborted: the Hermes window (pid "*)
+      m="Actualización cancelada: la ventana de Janitor no se cerró a tiempo. No se cambió nada. Cierra Janitor del todo y vuelve a intentarlo." ;;
+    "Update aborted: the installation launcher at "*|"Updated installation launcher is missing"*)
+      m="Actualización cancelada: falta el lanzador de la instalación. Repara la instalación reinstalando Janitor desde la app." ;;
+    "Update aborted: cannot enter the install root ("*)
+      m="Actualización cancelada: no se puede entrar en la carpeta de instalación. No se cambió nada." ;;
+    "Update skipped: "*)
+      m="Actualización omitida: el motor está en una rama que no está integrada del todo. El registro de la actualización tiene los comandos exactos." ;;
+    "Update failed"*)
+      n="${m#*exit }"; m="La actualización falló (salida ${n%%)*}). El registro de la actualización tiene el detalle." ;;
+    "Hermes was updated, but "*)
+      m="Janitor se actualizó, pero quedó algún paso pendiente. Ejecuta janitor update en un terminal: termina lo que falta." ;;
+    "Backend updated, but "*)
+      m="El motor quedó actualizado, pero esta copia de la app no se puede actualizar sola. Descarga la versión nueva desde $JANITOR_RELEASES_URL e instálala." ;;
+    "self-test complete") m="Prueba completada." ;;
+    "self-test error state") m="Prueba: estado de error." ;;
+    "Updating code and dependencies") m="Actualizando código y dependencias" ;;
+    "Retrying update") m="Reintentando la actualización" ;;
+    "Rebuilding Desktop") m="Recompilando la app" ;;
+    "Installing the new app") m="Instalando la app nueva" ;;
+  esac
+  printf '%s' "$m"
 }

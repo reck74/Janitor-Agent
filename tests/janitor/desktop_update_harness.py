@@ -1,12 +1,17 @@
 """Run the desktop app's POSIX update hand-off offline against a fake install.
 
 ``scripts/desktop-update/posix.sh`` is what the desktop app spawns to apply an
-update (``apps/desktop/electron/main.ts`` → ``applyUpdatesPosixHandoff``). The
-fake install root has a ``venv/bin/hermes`` that only records its argv, and —
-unless ``with_janitor=False`` — a ``venv/bin/janitor`` that runs the REAL
-``janitor update`` intercept (``janitor/cli.py`` → ``janitor/update_bootstrap.py``
-→ ``parse_update_args``) with ``run_janitor_update`` replaced by a recorder, so
-the exact argv the hand-off passes is parsed by the real Janitor parser.
+update (``apps/desktop/electron/updater/checkout.ts`` → ``applyPosixHandoff``).
+The fake install root has the layout of a PM install (``pm/`` and the launchers
+in ``.hermes/bin/``): a ``hermes`` that only records its argv and — unless
+``with_janitor=False`` — the ``janitor`` launcher (``janitor/seed.py``), here
+running the REAL ``janitor update`` intercept (``janitor/cli.py`` →
+``janitor/update_bootstrap.py`` → ``parse_update_args``) with
+``run_janitor_update`` replaced by a recorder, so the exact argv the hand-off
+passes is parsed by the real Janitor parser. The recorder leaves the engine's
+result files the way the real core does (``janitor/update_core.py``): with
+``--gateway``, ``.update_exit_code`` at the end, and ``.update_engine_committed``
+when ``JANITOR_TEST_CORE_COMMITTED=1`` says the run passed its commit point.
 Nothing is pulled or installed and nothing outside ``root`` is written.
 """
 
@@ -30,12 +35,23 @@ exit 0
 
 _RECORDING_CORE = (
     "import json, os, sys\n"
+    # The home the hand-off passes; in an install both are ~/.janitor (janitor.home), here the test root.
+    "HOME = os.environ['HERMES_HOME']\n"
     "sys.argv = ['janitor', *sys.argv[1:]]\n"
     "import janitor.update_core as core\n"
     "def _record(args):\n"
     "    with open(os.environ['JANITOR_TEST_CORE_ARGS'], 'a', encoding='utf-8') as fh:\n"
     "        fh.write(json.dumps(vars(args), sort_keys=True) + '\\n')\n"
-    "    return int(os.environ.get('JANITOR_TEST_CORE_EXIT', '0'))\n"
+    "    code = int(os.environ.get('JANITOR_TEST_CORE_EXIT', '0'))\n"
+    "    home = HOME\n"
+    "    if args.gateway and os.environ.get('JANITOR_TEST_CORE_COMMITTED') == '1':\n"
+    "        open(os.path.join(home, '.update_engine_committed'), 'w').write('{\"commit\": \"x\"}')\n"
+    "    if os.environ.get('JANITOR_TEST_CORE_CRASH') == '1':\n"
+    "        os._exit(code)\n"
+    "    if args.gateway and code != 2:\n"
+    "        open(os.path.join(home, '.update_exit_code'), 'w').write(str(code))\n"
+    "    print(os.environ.get('JANITOR_TEST_CORE_SAYS', ''))\n"
+    "    return code\n"
     "core.run_janitor_update = _record\n"
     "import janitor.cli\n"
 )
@@ -55,19 +71,24 @@ def handoff_env(root: Path, **overrides: str) -> dict:
 
 def run_posix_handoff(
     root: Path, *extra_args: str, with_janitor: bool = True, env: dict | None = None,
-    script: Path = POSIX_SH,
+    script: Path = POSIX_SH, janitor_tree: bool = False,
 ) -> dict:
     """Run the real hand-off end to end; return what each entry point received.
 
     ``script`` is the hand-off to run (a copy with a constant replaced, for a
     test that cannot use a system path). ``env`` adds variables to the environment the app would pass (e.g. ``APPIMAGE``);
     ``JANITOR_TEST_CORE_EXIT`` there makes the recorded ``janitor update`` fail
-    with that exit code.
+    with that exit code. ``janitor_tree`` adds ``janitor/cli.py`` to the checkout
+    (a Janitor tree whose ``janitor`` launcher is missing).
     """
     install_root = root / "hermes-agent"
-    bin_dir = install_root / "venv" / "bin"
+    bin_dir = install_root / ".hermes" / "bin"
     bin_dir.mkdir(parents=True)
+    (install_root / "pm").mkdir()
     _write_exe(bin_dir / "hermes", _FAKE_HERMES)
+    if janitor_tree:
+        (install_root / "janitor").mkdir()
+        (install_root / "janitor" / "cli.py").write_text("", encoding="utf-8")
     if with_janitor:
         _write_exe(
             bin_dir / "janitor",
