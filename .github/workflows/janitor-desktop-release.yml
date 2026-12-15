@@ -203,7 +203,9 @@ jobs:
         # build.test.mjs only: the other overlay tests read the engine with a
         # Python that has its dependencies, which these jobs do not set up;
         # Janitor CI (desktop-overlay) runs all of them on every PR.
-        run: node --test apps/desktop-janitor/scripts/build.test.mjs
+        # build.test.mjs imports the palette suite, which reads the engine: give it
+        # setup-pm's Python (the system python3 has no ruamel), as janitor-ci does.
+        run: PYTHON="${HERMES_PYTHON:-python3}" node --test apps/desktop-janitor/scripts/build.test.mjs
       - name: Brand patches resolve against apps/desktop
         run: node apps/desktop-janitor/scripts/build.mjs --check
       - name: Build
