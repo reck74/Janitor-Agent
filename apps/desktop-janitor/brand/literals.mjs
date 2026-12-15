@@ -84,7 +84,24 @@ export const LITERALS = {
     ["repairHint: 'hermes desktop --force-build',", "repairHint: 'janitor desktop --force-build',", 3],
     ['`, exit code ${String(details.exitCode)}`', '`, código de salida ${String(details.exitCode)}`'],
     // — open-in-terminal result shown to the user —
-    ["error: 'Hermes is not installed yet' }", "error: 'Janitor aún no está instalado' }"]
+    ["error: 'Hermes is not installed yet' }", "error: 'Janitor aún no está instalado' }"],
+    // — F10-49: boot, install and uninstall messages the user reads —
+    // Boot progress while an update holds the install (onboarding overlay).
+    [
+      "'An update is still running — Hermes will start automatically when it finishes. Its progress is in logs/update.log.',",
+      "'Hay una actualización en curso; Janitor se iniciará automáticamente cuando termine. Su progreso está en logs/update.log.',"
+    ],
+    // Boot failure of a second instance (the boot-failure overlay prints it).
+    ["throw new Error('Hermes Desktop is already running in another window.')", "throw new Error('Janitor ya está abierto en otra ventana.')"],
+    // The user cancelled the first-run install (boot-failure overlay).
+    ["new Error('Hermes install was cancelled.')", "new Error('Se canceló la instalación de Janitor.')"],
+    // Quick Entry submit result (shown in the quick window).
+    ["message: 'The primary Hermes window is unavailable.',", "message: 'La ventana principal de Janitor no está disponible.',"],
+    // Settings ▸ Uninstall result.
+    [
+      "message: `Can't run the uninstaller: no Hermes agent venv at ${VENV_ROOT}.`",
+      'message: `No se puede ejecutar el desinstalador: no hay entorno de Python de Janitor en ${VENV_ROOT}.`'
+    ]
   ],
 
   'electron/window-menu.ts': [
@@ -111,6 +128,26 @@ export const LITERALS = {
     [
       "buttons: explained === null ? ['Try again', 'Open log', 'Close'] : ['Update settings', 'Open log', 'Close'],",
       "buttons: explained === null ? ['Reintentar', 'Abrir registro', 'Cerrar'] : ['Ajustes de actualización', 'Abrir registro', 'Cerrar'],"
+    ],
+    // F10-49: Windows refused to replace the app because another program holds its folder.
+    ["${holder.exe || 'Close this one yourself (Task Manager).'}", "${holder.exe || 'Ciérralo tú (Administrador de tareas).'}"],
+    [
+      "? 'Hermes did not close it. Close it and retry the update now, or keep using the current app and update later.'",
+      "? 'Janitor no lo cerró. Ciérralo y vuelve a intentar la actualización ahora, o sigue usando la app actual y actualiza más tarde.'"
+    ],
+    [
+      ": 'Hermes cannot close it. Close it yourself (Task Manager), then run the update again.'",
+      ": 'Janitor no puede cerrarlo. Ciérralo tú (Administrador de tareas) y vuelve a lanzar la actualización.'"
+    ],
+    ['message: `${names} is blocking the Desktop app update`,', 'message: `${names} está bloqueando la actualización de la app`,'],
+    [
+      '`Hermes updated, but Windows would not replace the Desktop app because this program, which is not part of Hermes, is using its folder:\\n\\n${listed}\\n\\n` +',
+      '`Janitor se actualizó, pero Windows no quiso reemplazar la app porque este programa, que no forma parte de Janitor, está usando su carpeta:\\n\\n${listed}\\n\\n` +'
+    ],
+    ['`${action}\\n\\nDetails: ${message}`,', '`${action}\\n\\nDetalles: ${message}`,'],
+    [
+      "buttons: closable.length ? [`Close ${closableNames} and retry`, 'Not now'] : ['OK'],",
+      "buttons: closable.length ? [`Cerrar ${closableNames} y reintentar`, 'Ahora no'] : ['Aceptar'],"
     ]
   ],
 
@@ -127,7 +164,17 @@ export const LITERALS = {
     [
       "'Updating Hermes — this window will close. Don’t reopen Hermes yourself; it restarts automatically when the update finishes.',",
       "'Actualizando Janitor: esta ventana se cerrará. No vuelvas a abrir Janitor; se abre solo cuando termina la actualización.',"
-    ]
+    ],
+    // F10-49: why an update did not start (the updates overlay shows it).
+    [
+      "'The updater could not take the update lock, so nothing was changed. Hermes keeps running on the previous version — try the update again.',",
+      "'El actualizador no pudo tomar el bloqueo de actualización, así que no se cambió nada. Janitor sigue en la versión anterior; vuelve a intentar la actualización.',"
+    ],
+    [
+      "'The updater did not start, so nothing was changed. Hermes keeps running on the previous version — try the update again.\\n\\n' +",
+      "'El actualizador no arrancó, así que no se cambió nada. Janitor sigue en la versión anterior; vuelve a intentar la actualización.\\n\\n' +"
+    ],
+    ['`Details: the hand-off script never took the update lock within ${', '`Detalles: el script de traspaso no tomó el bloqueo de actualización en ${']
   ],
 
   // Boot progress of a remote primary backend (rendered verbatim by the onboarding overlay).
@@ -511,6 +558,219 @@ export const LITERALS = {
       '          El uso del ordenador está listo. Pide al agente que capture una app y haga clic en ella.\n'
     ],
     ["{granting ? 'Waiting for approval…' : 'Grant permissions'}", "{granting ? 'Esperando la aprobación…' : 'Conceder permisos'}"]
+  ],
+  // ---- F10-49: Electron text with the brand outside the catalogs ----
+  // Relayed to the agent when it runs a command on this computer and no shell exists.
+  'electron/user-device/authority.ts': [
+    [
+      "'Git for Windows is needed to run commands on this computer. Install it from https://git-scm.com/download/win, then restart Hermes.'",
+      "'Hace falta Git for Windows para ejecutar comandos en este equipo. Instálalo desde https://git-scm.com/download/win y reinicia Janitor.'"
+    ],
+    [
+      "'Bash is needed to run commands on this computer. Install it, then restart Hermes.'",
+      "'Hace falta Bash para ejecutar comandos en este equipo. Instálalo y reinicia Janitor.'"
+    ]
+  ],
+  // Boot progress while a dead update marker still holds the install.
+  'electron/update-marker-gate.ts': [
+    [
+      "return 'Hermes could not verify update ownership yet — startup is paused while it retries. Details are in logs/update.log.'",
+      "return 'Janitor aún no pudo comprobar a quién pertenece la actualización; el inicio queda en pausa mientras lo reintenta. Los detalles están en logs/update.log.'"
+    ],
+    [
+      'return `An update is still finishing (process ${state.livePid}) — Hermes will start automatically when it completes…`',
+      'return `Una actualización está terminando (proceso ${state.livePid}); Janitor se iniciará automáticamente cuando acabe…`'
+    ],
+    [
+      "const who = state.ownerPid ? `the update (process ${state.ownerPid}) exited, but a process` : 'a process'",
+      "const who = state.ownerPid ? `la actualización (proceso ${state.ownerPid}) terminó, pero un proceso` : 'un proceso'"
+    ],
+    [
+      'return `An update is still finishing: ${who} it started still holds the Hermes install. Hermes will start when it lets go.`',
+      'return `Una actualización está terminando: ${who} que inició sigue ocupando la instalación de Janitor. Janitor se iniciará cuando la libere.`'
+    ]
+  ],
+  // The hand-off failure the updates overlay shows.
+  'electron/updater-process.ts': [
+    [
+      '"The updater couldn\'t start, so nothing was changed and Hermes keeps running as before. " +',
+      "'El actualizador no pudo arrancar, así que no se cambió nada y Janitor sigue funcionando como antes. ' +"
+    ],
+    [
+      "'Try again; if it keeps failing, open the logs and send them to support.'",
+      "'Vuelve a intentarlo; si sigue fallando, abre los registros y envíalos al soporte.'"
+    ],
+    ['return outcome.message ? `${lead}\\n\\nDetails: ${outcome.message}` : lead', 'return outcome.message ? `${lead}\\n\\nDetalles: ${outcome.message}` : lead']
+  ],
+  // An update stopped by the state.db pre-flight (the updates overlay shows it); the command is `janitor`.
+  'electron/updater/state-db-preflight.ts': [
+    [
+      '`state.db pre-flight failed: ${error instanceof Error ? error.message : String(error)}. ` +',
+      '`Falló la comprobación previa de state.db: ${error instanceof Error ? error.message : String(error)}. ` +'
+    ],
+    [
+      "'Update cancelled before backend shutdown. Update the selected installation with its hermes update command, then retry.'",
+      "'Actualización cancelada antes de detener el backend. Actualiza la instalación elegida con su comando janitor update y vuelve a intentarlo.'"
+    ]
+  ],
+  // Quick Entry: a prompt the main window has not acknowledged yet (quick window).
+  'electron/quick-entry.ts': [
+    [
+      "message: 'Hermes has not confirmed the prompt yet — it may still be delivered.',",
+      "message: 'Janitor aún no confirmó la petición; puede que todavía se entregue.',"
+    ]
+  ],
+  'src/store/quick-entry.ts': [
+    [
+      "message: result.message || 'Hermes has not confirmed the prompt yet — it may still be delivered.',",
+      "message: result.message || 'Janitor aún no confirmó la petición; puede que todavía se entregue.',"
+    ]
+  ],
+  // Settings ▸ Uninstall: how to remove the app itself (shown in the uninstall summary).
+  'electron/desktop-uninstall.ts': [
+    [
+      "'This Hermes desktop app was installed by Nix. Uninstall it the same way you installed it: ' +",
+      "'Esta app de Janitor se instaló con Nix. Desinstálala igual que la instalaste: ' +"
+    ],
+    ["'remove hermes-agent from your flake or profile, then rebuild.'", "'quita hermes-agent de tu flake o perfil y vuelve a construir.'"],
+    ["'Another package manager installed this Hermes desktop app. ' +", "'Otro gestor de paquetes instaló esta app de Janitor. ' +"],
+    ["'Uninstall it with that package manager, the same way you installed it.'", "'Desinstálala con ese gestor de paquetes, igual que la instalaste.'"],
+    [
+      "return 'To uninstall, go to Windows Settings → Apps → Installed apps.'",
+      "return 'Para desinstalarla, ve a Configuración de Windows → Aplicaciones → Aplicaciones instaladas.'"
+    ],
+    [": 'the Hermes app'", ": 'la app de Janitor'"],
+    [": 'Applications'", ": 'Aplicaciones'"],
+    ['return `Quit the app and drag ${bundle} from ${folder} to the Trash.`', 'return `Cierra la app y arrastra ${bundle} desde ${folder} a la Papelera.`'],
+    ['return `Delete the AppImage file at ${appPath}.`', 'return `Borra el archivo AppImage de ${appPath}.`'],
+    ['return `Delete the app directory at ${appPath}.`', 'return `Borra la carpeta de la app en ${appPath}.`'],
+    [
+      "return 'Delete the Hermes AppImage (or app directory) from wherever you saved it.'",
+      "return 'Borra el AppImage de Janitor (o la carpeta de la app) de donde lo guardaste.'"
+    ]
+  ],
+  // The page the browser lands on after an OAuth loopback sign-in (remote gateway).
+  'electron/native-oauth-login.ts': [
+    ['<title>Hermes</title>', '<title>Janitor</title>'],
+    ["'<p>You can close this window and return to the app.</p>' +", "'<p>Puedes cerrar esta ventana y volver a la app.</p>' +"],
+    ["closePage('&#10003; Signed in to Hermes')", "closePage('&#10003; Sesión iniciada en Janitor')"],
+    ["closePage('Sign-in cancelled')", "closePage('Inicio de sesión cancelado')"],
+    ["closePage('Sign-in did not complete')", "closePage('El inicio de sesión no se completó')"]
+  ],
+  // The page the browser lands on after an MCP server's OAuth authorization.
+  'electron/mcp-oauth-callback-ipc.ts': [
+    ['<title>Authorization received</title>', '<title>Autorización recibida</title>'],
+    ['<h2>&#10003; Authorization received</h2>', '<h2>&#10003; Autorización recibida</h2>'],
+    ['<p>You can close this window and return to Hermes.</p>', '<p>Puedes cerrar esta ventana y volver a Janitor.</p>']
+  ],
+  // Folders a plugin may not use (the folder picker shows the reason).
+  'electron/plugin-files.ts': [
+    ["'That is a kernel filesystem and cannot be used by a plugin.'", "'Es un sistema de archivos del núcleo y un plugin no puede usarlo.'"],
+    ["'That folder overlaps Hermes data and cannot be used by a plugin.'", "'Esa carpeta se solapa con los datos de Janitor y un plugin no puede usarla.'"],
+    ["'That path is Hermes data and cannot be used by a plugin.'", "'Esa ruta contiene datos de Janitor y un plugin no puede usarla.'"],
+    [
+      "'That path is Hermes data mounted inside the folder and cannot be used by a plugin.'",
+      "'Esa ruta contiene datos de Janitor montados dentro de la carpeta y un plugin no puede usarla.'"
+    ],
+    ["'That is a system folder and cannot be shared with a plugin.'", "'Es una carpeta del sistema y no se puede compartir con un plugin.'"],
+    ["'That folder holds Hermes data and cannot be shared with a plugin.'", "'Esa carpeta contiene datos de Janitor y no se puede compartir con un plugin.'"],
+    ["'That folder holds keys or credentials and cannot be shared with a plugin.'", "'Esa carpeta contiene claves o credenciales y no se puede compartir con un plugin.'"]
+  ],
+  // Why the HUD cannot see the window below it: a note in the tool result the agent relays.
+  'electron/window-below.ts': [
+    [
+      "return detail ? `Could not enumerate windows: ${detail}` : 'Could not enumerate windows on this system.'",
+      "return detail ? `No se pudieron enumerar las ventanas: ${detail}` : 'No se pudieron enumerar las ventanas en este sistema.'"
+    ],
+    [
+      "      'Could not enumerate windows: Hyprland did not answer on its IPC socket. ' +\n" +
+        "      'Check that `hyprctl clients` works from the same session Hermes is ' +\n" +
+        "      'running in.'",
+      "      'No se pudieron enumerar las ventanas: Hyprland no respondió en su socket IPC. ' +\n" +
+        "      'Comprueba que `hyprctl clients` funciona en la misma sesión en la que se ' +\n" +
+        "      'ejecuta Janitor.'"
+    ],
+    [
+      "      'Could not enumerate windows: this is a Wayland session, and Wayland does ' +\n" +
+        "      'not let an application see other applications\\u2019 windows. Log in to an ' +\n" +
+        "      'X11/Xorg session, or run Hermes under XWayland with DISPLAY set.'",
+      "      'No se pudieron enumerar las ventanas: es una sesión Wayland, y Wayland no ' +\n" +
+        "      'deja que una aplicación vea las ventanas de otras. Inicia una sesión ' +\n" +
+        "      'X11/Xorg, o ejecuta Janitor con XWayland y DISPLAY definido.'"
+    ],
+    [
+      "    'Could not enumerate windows: this needs the xprop and xwininfo commands ' +\n" +
+        "    '(the x11-utils package on Debian/Ubuntu, xorg-x11-utils on Fedora).'",
+      "    'No se pudieron enumerar las ventanas: hacen falta los comandos xprop y xwininfo ' +\n" +
+        "    '(el paquete x11-utils en Debian/Ubuntu, xorg-x11-utils en Fedora).'"
+    ],
+    [
+      "      'Window titles are hidden: macOS reveals other apps\\u2019 titles only with the ' +\n" +
+        "      'Screen Recording permission, which Hermes does not request for this.'",
+      "      'Los títulos de las ventanas están ocultos: macOS solo muestra los títulos de otras apps con el ' +\n" +
+        "      'permiso de Grabación de pantalla, que Janitor no pide para esto.'"
+    ]
+  ],
+  // The confirm a plugin raises before it runs a profile in its own backend.
+  'electron/profile-backend-confirm.ts': [
+    ["const verb = url ? 'runs' : 'starts'", "const verb = url ? 'ejecuta' : 'inicia'"],
+    [
+      "`Chats in “${profile}” will run in a backend that ${plugin} ${verb} on this computer, instead of Hermes's own backend.`,",
+      '`Los chats de “${profile}” se ejecutarán en un backend que ${plugin} ${verb} en este equipo, en lugar del backend propio de Janitor.`,'
+    ],
+    ['...(purpose ? [`${plugin} says: “${purpose}”`] : []),', '...(purpose ? [`${plugin} dice: “${purpose}”`] : []),'],
+    ['...(url ? [`Address: ${url}`] : [])', '...(url ? [`Dirección: ${url}`] : [])'],
+    ["buttons: [`Switch to ${plugin}`, 'Cancel'],", "buttons: [`Cambiar a ${plugin}`, 'Cancelar'],"],
+    ['message: `Let the ${plugin} plugin run the “${profile}” profile?`', 'message: `¿Dejar que el plugin ${plugin} ejecute el perfil “${profile}”?`'],
+    ["buttons: ['Switch back', 'Cancel'],", "buttons: ['Volver', 'Cancelar'],"],
+    [
+      "detail: `Chats in “${profile}” will run in Hermes's own backend on this computer again.`,",
+      'detail: `Los chats de “${profile}” volverán a ejecutarse en el backend propio de Janitor en este equipo.`,'
+    ],
+    ['message: `Stop the ${plugin} plugin from running the “${profile}” profile?`', 'message: `¿Impedir que el plugin ${plugin} ejecute el perfil “${profile}”?`']
+  ],
+  // Title of the remote gateway's OAuth sign-in window.
+  'electron/shell-wording.ts': [
+    [
+      "oauthWindowTitle: () => pick('Sign in to Hermes gateway', 'Sign in to Hermes')",
+      "oauthWindowTitle: () => pick('Iniciar sesión en el gateway de Janitor', 'Iniciar sesión en Janitor')"
+    ]
+  ],
+  // The seed commit of a folder the app turns into a repo for a worktree: it lands in
+  // the user's own git history, so it is signed by Janitor (an inline -c identity
+  // that wins over the user's config).
+  'electron/git-worktree-ops.ts': [
+    ["'user.email=hermes@localhost',", "'user.email=janitor@localhost',"],
+    ["'user.name=Hermes',", "'user.name=Janitor',"]
+  ],
+  // F10-49: the renderer's gateway errors reach the toasts and the boot screen.
+  // Translated together with every place that compares them: the shared constant
+  // (connector queries compare against it) and the SSH classifier, which learns
+  // the Spanish phrase and keeps the English one.
+  'src/api/dial-readiness.ts': [
+    ["export const GATEWAY_NOT_CONNECTED_MESSAGE = 'Hermes gateway is not connected'", "export const GATEWAY_NOT_CONNECTED_MESSAGE = 'El gateway de Janitor no está conectado'"]
+  ],
+  'src/components/boot-failure-reauth.ts': [
+    ["  'hermes gateway is not connected',\n", "  'hermes gateway is not connected',\n  'el gateway de janitor no está conectado',\n"]
+  ],
+  'src/app/gateway/hooks/use-gateway-boot.ts': [
+    ["throw new Error('Hermes gateway is not connected')", "throw new Error('El gateway de Janitor no está conectado')"]
+  ],
+  'src/store/projects.ts': [["throw new Error('Hermes gateway is not connected')", "throw new Error('El gateway de Janitor no está conectado')"]],
+  'src/store/prompts.ts': [["throw new Error('Hermes gateway is not connected')", "throw new Error('El gateway de Janitor no está conectado')"]],
+  'src/app/gateway/hooks/use-gateway-request.ts': [
+    ["throw new Error('Hermes gateway unavailable')", "throw new Error('El gateway de Janitor no está disponible')"]
+  ],
+  'src/lib/yolo-session.ts': [["throw new Error('Hermes gateway unavailable')", "throw new Error('El gateway de Janitor no está disponible')"]],
+  'src/sdk/index.ts': [["throw new Error('Hermes gateway unavailable')", "throw new Error('El gateway de Janitor no está disponible')"]],
+  'src/store/send-diagnostics.ts': [["throw new Error('Hermes gateway unavailable')", "throw new Error('El gateway de Janitor no está disponible')"]],
+  'src/store/wake-word.ts': [["throw new Error('Hermes gateway unavailable')", "throw new Error('El gateway de Janitor no está disponible')"]],
+  'src/store/gateway.ts': [
+    ["throw new Error('Hermes gateway unavailable')", "throw new Error('El gateway de Janitor no está disponible')", 2],
+    [
+      'throw new Error(`Hermes gateway unavailable for profile "${route.key}"`)',
+      'throw new Error(`El gateway de Janitor no está disponible para el perfil "${route.key}"`)'
+    ]
   ]
 }
 

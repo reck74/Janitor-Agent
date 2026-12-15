@@ -95,16 +95,16 @@ export function formatViolations(file, violations) {
  * Structural invariant of the transform: same key paths, and every token
  * outside string/template text is byte-identical.
  */
-export function assertOnlyLiteralTextChanged(before, after) {
-  const keysBefore = classifyLiterals(before).keys.map(k => k.path)
-  const keysAfter = classifyLiterals(after).keys.map(k => k.path)
+export function assertOnlyLiteralTextChanged(before, after, options = {}) {
+  const keysBefore = classifyLiterals(before, options).keys.map(k => k.path)
+  const keysAfter = classifyLiterals(after, options).keys.map(k => k.path)
 
   if (JSON.stringify(keysBefore) !== JSON.stringify(keysAfter)) {
     throw new Error('catalog transform changed the set of object keys')
   }
 
-  const a = skeleton(before)
-  const b = skeleton(after)
+  const a = skeleton(before, options)
+  const b = skeleton(after, options)
 
   if (a.length !== b.length || a.some((token, n) => token !== b[n])) {
     throw new Error('catalog transform changed code outside string literals')
@@ -115,7 +115,7 @@ export function assertOnlyLiteralTextChanged(before, after) {
 export function catalogTransform(file, scope = CATALOG_SCOPES[file]) {
   return source => {
     const { output } = brandCatalog(source, { scope })
-    assertOnlyLiteralTextChanged(source, output)
+    assertOnlyLiteralTextChanged(source, output, { jsx: Boolean(scope?.jsx) })
     const violations = catalogViolations(output, { scope })
 
     if (violations.length > 0) {

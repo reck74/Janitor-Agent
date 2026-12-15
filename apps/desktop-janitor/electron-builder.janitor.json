@@ -9,7 +9,9 @@
   "extraMetadata": {
     "name": "Janitor",
     "productName": "Janitor",
-    "description": "App de escritorio de Janitor."
+    "description": "App de escritorio de Janitor.",
+    "homepage": "https://github.com/reck74/Janitor-Agent",
+    "repository": { "type": "git", "url": "git+https://github.com/reck74/Janitor-Agent.git" }
   },
   "mac": {
     "icon": "assets/janitor-icon.icns",

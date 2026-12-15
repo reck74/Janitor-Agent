@@ -17,10 +17,152 @@ const REGEX_PREFIX_KEYWORDS = new Set(['return', 'typeof', 'case', 'do', 'else',
  *   type 'template' — template literal; `chunks` = [[start, end), ...] of its
  *                     literal text, `exprs` = tokens inside each `${}`
  *   type 'ident' | 'number' | 'punct' | 'regex'
+ *   type 'jsx'      — only with { jsx: true } (.tsx): one JSX element;
+ *                     `inner` = its attribute strings, its text children (as
+ *                     'string' tokens with quote null) and the tokens of every
+ *                     `{…}` it holds, in source order
  * Comments and whitespace are skipped.
  */
-export function tokenize(source) {
+export function tokenize(source, { jsx = false } = {}) {
   let i = 0
+
+  class NotJsx extends Error {}
+
+  // Whitespace and comments inside a JSX tag.
+  function skipSpace() {
+    for (;;) {
+      while (i < source.length && /\s/.test(source[i])) i++
+
+      if (source.startsWith('//', i)) {
+        const nl = source.indexOf('\n', i)
+        i = nl === -1 ? source.length : nl
+      } else if (source.startsWith('/*', i)) {
+        const close = source.indexOf('*/', i + 2)
+
+        if (close === -1) throw new NotJsx()
+        i = close + 2
+      } else return
+    }
+  }
+
+  // At `<`. Throws NotJsx when this `<` opens no element (a generic `<T,>(`).
+  function readJsx() {
+    const start = i
+    const inner = []
+
+    element(inner)
+
+    return { type: 'jsx', start, end: i, inner }
+  }
+
+  function element(inner) {
+    i++
+    skipSpace()
+
+    if (source[i] === '>') {
+      i++
+      children(inner)
+
+      return
+    }
+
+    const nameStart = i
+
+    while (i < source.length && /[\w$.:-]/.test(source[i])) i++
+    if (i === nameStart || !/[A-Za-z_$]/.test(source[nameStart])) throw new NotJsx()
+
+    // Type arguments of a generic component: `<Select<Kind> …>`.
+    if (source[i] === '<') {
+      let depth = 0
+
+      do {
+        if (source[i] === '<') depth++
+        else if (source[i] === '>') depth--
+        i++
+      } while (depth > 0 && i < source.length)
+    }
+
+    for (;;) {
+      skipSpace()
+      const ch = source[i]
+
+      if (ch === '/' && source[i + 1] === '>') {
+        i += 2
+
+        return
+      }
+
+      if (ch === '>') {
+        i++
+        children(inner)
+
+        return
+      }
+
+      if (ch === '{') {
+        i++
+        inner.push(...readUntilClosingBrace())
+        continue
+      }
+
+      const attrStart = i
+
+      while (i < source.length && /[\w:-]/.test(source[i])) i++
+      if (i === attrStart) throw new NotJsx()
+      skipSpace()
+
+      if (source[i] !== '=') continue
+      i++
+      skipSpace()
+      const quote = source[i]
+
+      if (quote === '"' || quote === "'") {
+        const s = i
+        const close = source.indexOf(quote, i + 1)
+
+        if (close < 0) throw new NotJsx()
+        i = close + 1
+        inner.push({ type: 'string', start: s, end: i, quote, inner: [s + 1, close] })
+      } else if (quote === '{') {
+        i++
+        inner.push(...readUntilClosingBrace())
+      } else if (quote === '<') {
+        element(inner)
+      } else throw new NotJsx()
+    }
+  }
+
+  function children(inner) {
+    for (;;) {
+      if (i >= source.length) throw new NotJsx()
+      const ch = source[i]
+
+      if (ch === '<' && source[i + 1] === '/') {
+        const close = source.indexOf('>', i)
+
+        if (close < 0) throw new NotJsx()
+        i = close + 1
+
+        return
+      }
+
+      if (ch === '<') {
+        element(inner)
+        continue
+      }
+
+      if (ch === '{') {
+        i++
+        inner.push(...readUntilClosingBrace())
+        continue
+      }
+
+      const s = i
+
+      while (i < source.length && source[i] !== '<' && source[i] !== '{') i++
+      if (source.slice(s, i).trim()) inner.push({ type: 'string', start: s, end: i, quote: null, inner: [s, i] })
+    }
+  }
 
   function readTemplate() {
     // At the opening backtick.
@@ -155,6 +297,15 @@ export function tokenize(source) {
 
     const prev = context[context.length - 1]
 
+    if (jsx && ch === '<' && regexAllowed(prev) && /[A-Za-z_$>]/.test(source[i + 1] || '')) {
+      try {
+        return readJsx()
+      } catch (error) {
+        if (!(error instanceof NotJsx)) throw error
+        i = start
+      }
+    }
+
     if (ch === '/' && regexAllowed(prev)) {
       i++
       let inClass = false
@@ -215,8 +366,8 @@ function keyName(source, token) {
  * is { path, kind, start, end, segments: [[start, end), ...] } and `segments`
  * are the raw source ranges holding user text (string body / template chunks).
  */
-export function classifyLiterals(source) {
-  const tokens = tokenize(source)
+export function classifyLiterals(source, options = {}) {
+  const tokens = tokenize(source, options)
   const keys = []
   const values = []
   const seen = new Map()
@@ -232,9 +383,11 @@ export function classifyLiterals(source) {
     return parts.filter(Boolean).join('.').replace(/\.\[/g, '[')
   }
 
-  function walk(list, basePath) {
-    // frames: { kind: '{' | '[' | '(', key: string|null, index: number, path: string[] }
-    const frames = [{ kind: 'root', key: null, index: 0, path: basePath }]
+  function walk(list, basePath, baseCalls = []) {
+    // frames: { kind: '{' | '[' | '(', key: string|null, index: number, path: string[], calls: string[] }
+    // `calls` are the callees whose argument lists enclose this point
+    // (`dialog.showMessageBox`, `new Notification`), outermost first.
+    const frames = [{ kind: 'root', key: null, index: 0, path: basePath, calls: baseCalls }]
 
     const current = () => frames[frames.length - 1]
 
@@ -255,7 +408,9 @@ export function classifyLiterals(source) {
 
       if (token.type === 'punct') {
         if (token.value === '{' || token.value === '[' || token.value === '(') {
-          frames.push({ kind: token.value, key: null, index: 0, path: pathHere() })
+          const callee = token.value === '(' ? calleeBefore(list, k) : null
+
+          frames.push({ kind: token.value, key: null, index: 0, path: pathHere(), calls: callee ? [...frame.calls, callee] : frame.calls })
         } else if (token.value === '}' || token.value === ']' || token.value === ')') {
           if (frames.length > 1) frames.pop()
         } else if (token.value === ',') {
@@ -293,17 +448,43 @@ export function classifyLiterals(source) {
           kind: 'string',
           start: token.start,
           end: token.end,
-          segments: [token.inner]
+          segments: [token.inner],
+          calls: frame.calls
         })
       } else if (token.type === 'template') {
         const path = uniquePath(join(pathHere()))
-        values.push({ path, kind: 'template', start: token.start, end: token.end, segments: token.chunks })
+        values.push({ path, kind: 'template', start: token.start, end: token.end, segments: token.chunks, calls: frame.calls })
 
         for (const expr of token.exprs) {
-          walk(expr, pathHere())
+          walk(expr, pathHere(), frame.calls)
         }
+      } else if (token.type === 'jsx') {
+        walk(token.inner, pathHere(), frame.calls)
       }
     }
+  }
+
+  // `a.b?.c(` → 'a.b.c', `new X(` → 'new X', `cond ? f(` → 'f'; null for `(` that is
+  // not a call (grouping, arrow parameters, `if (`).
+  function calleeBefore(list, k) {
+    const parts = []
+    // `f?.(` (optional call) names `f`.
+    let j = list[k - 1]?.value === '?.' ? k - 2 : k - 1
+
+    while (list[j]?.type === 'ident') {
+      parts.unshift(list[j].value)
+
+      if (list[j - 1]?.value !== '.' && list[j - 1]?.value !== '?.') break
+      j -= 2
+    }
+
+    j--
+
+    if (!parts.length || ['if', 'for', 'while', 'switch', 'catch', 'return', 'function', 'typeof', 'await'].includes(parts[parts.length - 1])) {
+      return null
+    }
+
+    return list[j]?.value === 'new' ? `new ${parts.join('.')}` : parts.join('.')
   }
 
   walk(tokens, [])
@@ -320,7 +501,7 @@ export function literalText(source, literal) {
  * Every non-literal token as text. Two sources whose skeletons are equal
  * differ only inside literal text: same keys, identifiers, imports, structure.
  */
-export function skeleton(source) {
+export function skeleton(source, options = {}) {
   const out = []
 
   function emit(list) {
@@ -330,11 +511,15 @@ export function skeleton(source) {
         out.push('<tpl>')
         for (const expr of token.exprs) emit(expr)
         out.push('</tpl>')
+      } else if (token.type === 'jsx') {
+        out.push('<jsx>')
+        emit(token.inner)
+        out.push('</jsx>')
       } else out.push(source.slice(token.start, token.end))
     }
   }
 
-  emit(tokenize(source))
+  emit(tokenize(source, options))
 
   return out
 }
@@ -701,8 +886,8 @@ export function linkCatalog(readSource, rootFile, exportName) {
 }
 
 /** Source offsets [start, end) of the object literal of `const name = {…}`, or null. */
-export function constRange(source, name) {
-  const tokens = tokenize(source)
+export function constRange(source, name, options = {}) {
+  const tokens = tokenize(source, options)
   const open = constObjectStart(tokens, name)
 
   return open < 0 ? null : [tokens[open].start, tokens[matchingClose(tokens, open)].end]
@@ -713,10 +898,10 @@ const ES_SEGMENT = /(?:^|\.)es(?:$|[.~[])/
 /**
  * The value literals of `source` that `scope` selects: { key: 'es' } — under
  * an object key `es` at any depth; { const: 'es' } — inside `const es = {…}`;
- * no scope — all of them.
+ * no scope — all of them. `jsx: true` in the scope lexes a .tsx file.
  */
 export function scopedValues(source, scope) {
-  const { values } = classifyLiterals(source)
+  const { values } = classifyLiterals(source, { jsx: Boolean(scope?.jsx) })
 
   if (!scope) return values
 
@@ -726,7 +911,7 @@ export function scopedValues(source, scope) {
     return values.filter(v => segment.test(v.path))
   }
 
-  const range = constRange(source, scope.const)
+  const range = constRange(source, scope.const, { jsx: Boolean(scope.jsx) })
 
   if (!range) throw new Error(`no \`const ${scope.const} = {\` in this file`)
 

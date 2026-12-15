@@ -216,8 +216,9 @@ function walk(dir, out = []) {
   return out
 }
 
-// A Spanish block: an `es`/'es' key holding an object, a `const es… = {`, or a file named for Spanish.
-const SPANISH_BLOCK = /(?:^|[^\w.'"])['"]?es['"]?:\s*\{|^(?:export )?const es[A-Z]?\w*\b[^=\n]*= \{/m
+// A Spanish block: an `es`/'es' key holding an object or an array (page-copy.ts keeps
+// `es: [what, before, after]`), a `const es… = {`, or a file named for Spanish.
+const SPANISH_BLOCK = /(?:^|[^\w.'"])['"]?es['"]?:\s*[{[]|^(?:export )?const es[A-Z]?\w*\b[^=\n]*= \{/m
 const SPANISH_NAME = /(?:^|[/_-])es(?:_[\w]+)?\.ts$/
 
 test('every apps/desktop file that holds Spanish copy is in CATALOG_FILES (P6), or is P11 plugin glue', () => {

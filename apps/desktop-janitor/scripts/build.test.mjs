@@ -115,6 +115,18 @@ test('the packaged productName is Janitor, so userData is ~/.config/Janitor (pla
   assert.ok(fs.existsSync(path.join(OVERLAY_DIR, 'packaging', 'arch', merged.extraMetadata.desktopName)))
 })
 
+test('the package.json inside app.asar points at the fork; the author (upstream attribution) is left as upstream wrote it', () => {
+  const pkg = readJson(path.join(APP_DIR, 'package.json'))
+  const merged = janitorBuilderConfig()
+
+  // F10-49: electron-builder writes extraMetadata over apps/desktop/package.json into the asar.
+  assert.deepEqual(merged.extraMetadata.repository, { type: 'git', url: 'git+https://github.com/reck74/Janitor-Agent.git' })
+  assert.equal(merged.extraMetadata.homepage, 'https://github.com/reck74/Janitor-Agent')
+  // `author` is upstream's attribution (LICENSE, Nous Research); changing it is the owner's call.
+  assert.ok(!('author' in merged.extraMetadata))
+  assert.equal(pkg.author, 'Nous Research')
+})
+
 test('the packaged identity is Janitor\'s on every platform', () => {
   const merged = janitorBuilderConfig()
 
@@ -364,4 +376,18 @@ test('upstream\'s build stamp shows Janitor\'s version and keeps the app self-up
   assert.equal(stamp.payload, 'bootstrap')
   assert.equal(stamp.updateMechanism, 'self')
   assert.equal(stamp.tag, null)
+})
+
+test('--typecheck refuses clearly without upstream\'s typecheck script or without the workspace install', async () => {
+  const { runTypecheck } = await import('./build.mjs')
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'janitor-typecheck-'))
+
+  try {
+    assert.throws(() => runTypecheck({ appDir: dir }), /scripts\/typecheck\.mjs not found/)
+    fs.mkdirSync(path.join(dir, 'scripts'))
+    fs.writeFileSync(path.join(dir, 'scripts', 'typecheck.mjs'), '')
+    assert.throws(() => runTypecheck({ appDir: dir }), /pnpm install --frozen-lockfile/)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
 })

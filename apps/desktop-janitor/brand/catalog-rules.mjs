@@ -63,8 +63,13 @@ const KEYED_ES = [
   'src/app/agent-settings/overview-copy.ts',
   'src/app/agent-settings/settings-copy.ts',
   'src/app/agent-settings/settings-layout-copy.ts',
+  // v1.0.4: the redesigned Capabilities heading keeps its per-language text
+  // as arrays (`es: [what, before, after]`), next to the component.
+  'src/app/capabilities/page-copy.ts',
   'src/app/capabilities/ui/agent-capability-copy.ts',
   'src/app/chat/sidebar/hidden-agent-copy.ts',
+  // v1.0.4: copy kept as per-language arrays inside a component (.tsx, lexed with JSX).
+  'src/app/chat/sidebar/portal/portal-pinned-empty.tsx',
   'src/app/chat/sidebar/portal/portal-branch-copy.ts',
   'src/app/chat/sidebar/portal/portal-projects-copy.ts',
   'src/app/chat/sidebar/simplified-new-session-copy.ts',
@@ -109,7 +114,7 @@ export const CATALOG_FILES = [...SPANISH_FILES, ...KEYED_ES, ...Object.keys(CONS
 
 // file → which literals of it are Spanish. Absent: the whole file.
 export const CATALOG_SCOPES = {
-  ...Object.fromEntries(KEYED_ES.map(file => [file, { key: 'es' }])),
+  ...Object.fromEntries(KEYED_ES.map(file => [file, file.endsWith('.tsx') ? { key: 'es', jsx: true } : { key: 'es' }])),
   ...Object.fromEntries(Object.entries(CONST_ES).map(([file, name]) => [file, { const: name }]))
 }
 

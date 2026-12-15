@@ -29,11 +29,14 @@ const INVENTORY = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..
 export const NOUS_URL =
   /(?:https?:\/\/)?[\w.-]*(?:nousresearch\.com|nousresearch\.github\.io|hermesagent\.com)(?:\/[^\s'"`<>)\\]*)?|(?:https?:\/\/)?(?:github\.com[:/]|raw\.githubusercontent\.com\/)?NousResearch\/[\w.-]+(?:[/#][^\s'"`<>)\\]*)?|discord\.gg\/NousResearch/gi
 
-// Shipped sources: code and data under src/ and electron/, minus tests, test
+// Shipped sources: code and data under src/ and electron/, and apps/shared/src
+// (as ../shared/src/…: the renderer and main bundle it), minus tests, test
 // fixtures (src/test/) and the non-Spanish catalogs, whole (xx.ts) or split by
 // topic since v1.0 (xx_topic.ts); the app runs in Spanish (directive #17).
+export const SCANNED_ROOTS = ['src', 'electron', '../shared/src']
+
 export function isScanned(rel) {
-  if (!/^(src|electron)\//.test(rel)) return false
+  if (!/^(src|electron|\.\.\/shared\/src)\//.test(rel)) return false
   if (!/\.(ts|tsx|js|mjs|cjs|json|html)$/.test(rel)) return false
   if (/\.(test|spec)[.-]/.test(rel) || rel.split('/').includes('__tests__')) return false
   if (rel.startsWith('src/test/')) return false
@@ -63,7 +66,9 @@ export function builtNousUrls(appDir, patches) {
   const patched = computePatchedFiles(appDir, patches)
   const hits = []
 
-  for (const root of ['src', 'electron']) {
+  for (const root of SCANNED_ROOTS) {
+    if (!fs.existsSync(path.join(appDir, root))) continue
+
     for (const file of walk(path.join(appDir, root)).sort()) {
       const rel = path.relative(appDir, file).split(path.sep).join('/')
 
@@ -148,6 +153,10 @@ test('a new upstream Nous link fails the scan with its file', () => {
   assert.ok(!isScanned('src/i18n/zh-hant_settings.ts'))
   assert.ok(!isScanned('src/test/fixtures/thing.ts'))
   assert.ok(!isScanned('src/app/new-thing.test.tsx'))
+  // apps/shared is bundled into both processes (F10-49); its tests are not.
+  assert.ok(isScanned('../shared/src/hermes-cloud.ts'))
+  assert.ok(!isScanned('../shared/src/hermes-cloud.test.ts'))
+  assert.ok(!isScanned('../shared/node_modules/x/index.js'))
   assert.deepEqual(nousUrls("fetch('https://nousresearch.github.io/hermes-agent/docs/api/skills.json') and https://hermesagent.com/docs"), [
     'https://nousresearch.github.io/hermes-agent/docs/api/skills.json',
     'https://hermesagent.com/docs'

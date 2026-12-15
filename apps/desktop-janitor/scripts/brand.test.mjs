@@ -94,11 +94,13 @@ test('catalog transform: only literal text changes, keys are untouched', () => {
   for (const file of CATALOG_FILES) {
     const source = read(file)
     const { output } = brandCatalog(source, { scope: CATALOG_SCOPES[file] })
+    // A .tsx catalog (per-language arrays inside a component) is lexed with JSX.
+    const options = { jsx: file.endsWith('.tsx') }
 
-    assertOnlyLiteralTextChanged(source, output)
+    assertOnlyLiteralTextChanged(source, output, options)
     assert.deepEqual(
-      classifyLiterals(output).keys.map(k => k.path),
-      classifyLiterals(source).keys.map(k => k.path),
+      classifyLiterals(output, options).keys.map(k => k.path),
+      classifyLiterals(source, options).keys.map(k => k.path),
       file
     )
   }

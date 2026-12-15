@@ -2,6 +2,7 @@
 //
 //   node apps/desktop-janitor/scripts/build.mjs [--install] [--skip-build] [electron-builder args...]
 //   node apps/desktop-janitor/scripts/build.mjs --check            # verify every patch, write nothing
+//   node apps/desktop-janitor/scripts/build.mjs --typecheck        # upstream's typecheck over the patched tree
 //   node apps/desktop-janitor/scripts/build.mjs --print-config     # the merged electron-builder config, as JSON
 //   node apps/desktop-janitor/scripts/build.mjs --restore [--force] # undo an interrupted build
 //   e.g. node apps/desktop-janitor/scripts/build.mjs --install --linux AppImage
@@ -348,11 +349,45 @@ async function packageNsis(builderArgs, env) {
   )
 }
 
+/**
+ * Upstream's own typecheck (apps/desktop/scripts/typecheck.mjs: renderer, main,
+ * e2e and builder config) over the PATCHED tree, inside the same journaled
+ * transaction as a build, then restore. --check only transpiles each patched
+ * file on its own; this proves the patches still type-check against the code
+ * around them. Needs the workspace install (`pnpm install --frozen-lockfile`
+ * at the repo root, or a previous `--install`).
+ */
+export function runTypecheck({ appDir = APP_DIR, overlayDir = OVERLAY_DIR, log = () => {}, spawn = spawnSync } = {}) {
+  const script = path.join(appDir, 'scripts', 'typecheck.mjs')
+
+  if (!fs.existsSync(script)) throw new Error(`${script} not found: upstream moved its typecheck; update runTypecheck`)
+  if (!fs.existsSync(path.join(appDir, 'node_modules'))) {
+    throw new Error('--typecheck needs the workspace install: run `pnpm install --frozen-lockfile` at the repo root first')
+  }
+
+  const restore = applyOverlay(appDir, overlayDir, { patches: allPatches(appDir), builderOverrides: janitorBuilderOverrides(), log })
+  let status = 1
+
+  try {
+    status = spawn(process.execPath, [script], { cwd: appDir, stdio: 'inherit' }).status ?? 1
+  } finally {
+    restore()
+  }
+
+  log(status === 0 ? 'typecheck of the patched tree: 0 errors' : `typecheck of the patched tree failed (exit ${status})`)
+
+  return status === 0 ? 0 : 1
+}
+
 async function main(argv) {
   const log = message => console.log(`[janitor-desktop] ${message}`)
 
   if (argv.includes('--check')) {
     return runCheck() ? 0 : 1
+  }
+
+  if (argv.includes('--typecheck')) {
+    return runTypecheck({ log })
   }
 
   if (argv.includes('--print-config')) {
