@@ -77,6 +77,52 @@ if len(sys.argv) > 1 and sys.argv[1] == "update":
         print(f"✗ La actualización no pudo arrancar: {e}\n  Vuelve a ejecutar `janitor update`.", file=sys.stderr)
         sys.exit(1)
 
+_PROFILE_FLAGS = ("-p", "--profile")
+
+_UNFINISHED_UPDATE_NOTICE = (
+    "⚠ Tu última actualización de Janitor quedó a medias: alguien la cortó antes de terminar.\n"
+    "  Ejecuta `janitor update` y la remato. Mientras tanto arranco con lo que hay."
+)
+
+
+def _launch_word(argv: list[str]) -> str | None:
+    """First positional word of ``argv`` (``-p``/``--profile`` values skipped). A plain
+    scan: it runs before ``hermes_cli`` (and its real parser) may be imported."""
+    i = 1
+    while i < len(argv):
+        token = argv[i]
+        if token in _PROFILE_FLAGS:
+            i += 2
+        elif token.startswith("-"):
+            i += 1
+        else:
+            return token
+    return None
+
+
+def _warn_unfinished_update(argv: list[str], root: Path | None = None) -> None:
+    """Tell the user, on stderr, that the last ``janitor update`` was cut before it ended:
+    its transaction record is still on disk (``janitor.update_core.pending_transaction``,
+    one file read, no git). ``janitor update`` itself resolves it instead. Never blocks."""
+    if _launch_word(argv) == "update":
+        return
+    try:
+        from janitor.update_core import pending_transaction
+
+        if pending_transaction(root) is None:
+            return
+    except Exception:  # health: allow BLE001 -- a notice must never keep Janitor from starting
+        return
+    # Before hermes_bootstrap repairs the console: a cp1252 stderr cannot encode «⚠».
+    from janitor.stdio import utf8_stream
+
+    stream = utf8_stream(sys.stderr)
+    if stream is not None:  # pythonw: no console, and stdout must stay clean
+        print(_UNFINISHED_UPDATE_NOTICE, file=stream)
+
+
+_warn_unfinished_update(sys.argv)
+
 # Upstream's entry points import hermes_bootstrap before anything else (hermes_cli/main.py):
 # Windows UTF-8 stdio, import-path hardening, repair of an interrupted update, finishing a
 # pending dependency sync (it may re-exec this same launcher) and PM dependency activation.
@@ -298,9 +344,6 @@ def _owasp_honcho_fail_safe(argv: list[str] | None = None):
     if refusal:
         print(refusal, file=sys.stderr)
         sys.exit(1)
-
-
-_PROFILE_FLAGS = ("-p", "--profile")
 
 
 def _first_positional(argv: list[str]) -> int | None:

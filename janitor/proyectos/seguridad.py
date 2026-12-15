@@ -178,10 +178,9 @@ def _leer_env(ruta: Path, *, saneado: bool) -> dict[str, str | None]:
         return {}
     except OSError as exc:
         raise _no_se_puede(ruta, exc) from exc
-    from dotenv.main import DotEnv
+    from hermes_cli.dotenv_parser import parse_dotenv_text
 
-    texto = texto_como_el_motor(crudo, saneado=saneado)
-    return {nombre: valor for nombre, valor in DotEnv(dotenv_path=None, stream=io.StringIO(texto), interpolate=False).parse()}
+    return dict(parse_dotenv_text(texto_como_el_motor(crudo, saneado=saneado)))
 
 
 def leer_config(home: Path) -> dict:

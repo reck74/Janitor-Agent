@@ -8,7 +8,8 @@ tree the last ``sync`` saw, a ``prepare`` with ``pause`` stops the gateway and a
 ``resume`` starts it. Behaviour is asserted on the checkout, the files the update
 leaves, the exit code and what the user reads.
 
-Other update test files import the harness from here.
+The harness is ``update_harness.py``; its fixtures (``env``, ``repo``, ``children``) are in
+``conftest.py``, shared with the other update test files.
 """
 
 from __future__ import annotations
@@ -24,166 +25,7 @@ from pathlib import Path
 import pytest
 
 import janitor.update_core as juc
-from janitor.release_channel import RELEASE_BRANCH
-
-BRANCH = RELEASE_BRANCH
-
-
-# ---------------------------------------------------------------------------
-# Harness
-# ---------------------------------------------------------------------------
-
-
-def git(cwd: Path, *args: str, check: bool = True) -> str:
-    result = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, check=False)
-    if check and result.returncode != 0:
-        raise AssertionError(f"git {' '.join(args)} failed: {result.stderr}")
-    return result.stdout.strip()
-
-
-class Repo:
-    """Origin (bare), a seed clone that publishes, and the install checkout."""
-
-    def __init__(self, base: Path) -> None:
-        self.base = base
-        self.origin = base / "origin.git"
-        self.seed = base / "seed"
-        self.root = base / "hermes-agent"
-        git(base, "init", "--bare", "-b", BRANCH, str(self.origin))
-        git(base, "init", "-b", BRANCH, str(self.seed))
-        self.first = self.publish("tracked.txt", "v1\n", "one")
-        git(base, "clone", "-b", BRANCH, str(self.origin), str(self.root))
-
-    def publish(self, name: str, content: str, message: str, branch: str = BRANCH) -> str:
-        git(self.seed, "checkout", "-q", "-B", branch)
-        path = self.seed / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(content, encoding="utf-8")
-        git(self.seed, "add", ".")
-        git(self.seed, "commit", "-q", "-m", message)
-        git(self.seed, "push", "-q", "-f", str(self.origin), f"{branch}:{branch}")
-        return git(self.seed, "rev-parse", "HEAD")
-
-    def head(self) -> str:
-        return git(self.root, "rev-parse", "HEAD")
-
-    def branch(self) -> str | None:
-        out = git(self.root, "symbolic-ref", "-q", "HEAD", check=False)
-        return out or None
-
-    def transaction(self) -> dict | None:
-        path = self.root / ".git" / "janitor-update-transaction.json"
-        return json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
-
-
-class FakeChildren:
-    """Stand-in for ``janitor/update_child.py``: same result shapes, effects modelled.
-
-    ``fail[step]`` is a predicate on the HEAD the step runs at; when true the step returns
-    a failure as the real one does.
-    """
-
-    def __init__(self, repo: Repo, home: Path) -> None:
-        self.repo = repo
-        self.home = home
-        self.selected = f"gen-{repo.head()}"
-        self.gateway_running = True
-        self.calls: list[tuple[str, str, dict]] = []
-        self.fail: dict[str, object] = {}
-        self.observed: dict[str, object] = {}
-        self.interrupt_at: str | None = None
-
-    def _failing(self, step: str, head: str) -> bool:
-        rule = self.fail.get(step)
-        return bool(rule(head) if callable(rule) else rule)
-
-    def __call__(self, step, root, payload, *, python=None, env=None):
-        head = self.repo.head()
-        self.calls.append((step, head, dict(payload)))
-        if step in ("prepare", "probe", "finish", "resume"):
-            assert env, f"{step} must run with the dependency environment"
-        if self.interrupt_at == step:
-            self.interrupt_at = None  # once: the rollback runs the same step again
-            raise KeyboardInterrupt
-        launch = {"python": sys.executable, "env": {"FAKE_ENV": "1"}}
-        if step == "state":
-            return {"ok": True, "selection": self.selected, **launch}
-        if step == "sync":
-            if self._failing("sync", head):
-                return {"ok": False, "failed_step": "python_deps", "error": "sin red"}
-            self.selected = f"gen-{head}"
-            return {"ok": True, "selection": self.selected, **launch}
-        if step == "prepare":
-            result = {"ok": True, "token": None, "backup": None}
-            if payload.get("pause"):
-                self.gateway_running = False
-                result["token"] = {"platform": "posix", "resume_needed": True}
-                result["paused"] = [{"pid": 41, "home": str(self.home), "unit": "hermes-gateway"}]
-            if self._failing("prepare", head):
-                return {**result, "ok": False, "failed_step": "gateway_pause", "error": "no se pudo"}
-            return result
-        if step == "probe":
-            if self._failing("probe", head):
-                return {"ok": False, "failed_step": "probe", "error": "ImportError: roto"}
-            assert payload.get("selection") == self.selected
-            return {"ok": True, "selection": self.selected}
-        if step == "finish":
-            if self._failing("finish", head):
-                return {"ok": False, "failed_step": "node_deps", "error": "fallaron: tui", "warnings": []}
-            return {"ok": True, "warnings": []}
-        if step == "resume":
-            self.observed["exit_code_before_resume"] = (self.home / ".update_exit_code").exists()
-            self.observed["engine_signal_at_resume"] = (self.home / ".update_engine_committed").exists()
-            if payload.get("token"):
-                self.gateway_running = True
-            if self._failing("resume", head):
-                return {"ok": False, "failed_step": "gateway_restart", "error": "x",
-                        "stale": [{"pid": 7, "profile": "coder"}], "down": [], "notices": []}
-            return {"ok": True, "down": [], "stale": [], "notices": []}
-        raise AssertionError(f"unknown step {step}")
-
-    def steps(self) -> list[str]:
-        return [call[0] for call in self.calls]
-
-
-@pytest.fixture
-def env(tmp_path, monkeypatch):
-    gitconfig = tmp_path / "gitconfig"
-    gitconfig.write_text("", encoding="utf-8")
-    for key, value in {
-        "GIT_CONFIG_GLOBAL": str(gitconfig), "GIT_CONFIG_NOSYSTEM": "1",
-        "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
-        "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid",
-    }.items():
-        monkeypatch.setenv(key, value)
-    home = tmp_path / "home" / ".janitor"
-    home.mkdir(parents=True)
-    monkeypatch.setenv("HOME", str(tmp_path / "home"))
-    monkeypatch.setenv("HERMES_HOME", str(home))
-    monkeypatch.setattr(juc, "get_hermes_home", lambda: home)
-    from hermes_cli import update_lock
-
-    monkeypatch.setattr(update_lock, "CHECKOUT_CONTENTION_WAIT_SECONDS", 0.1)
-    return tmp_path, home
-
-
-@pytest.fixture
-def repo(env, monkeypatch) -> Repo:
-    base, _home = env
-    made = Repo(base)
-    monkeypatch.setattr(juc, "PROJECT_ROOT", made.root)
-    return made
-
-
-@pytest.fixture
-def children(repo, env, monkeypatch) -> FakeChildren:
-    fake = FakeChildren(repo, env[1])
-    monkeypatch.setattr(juc, "_run_child", fake)
-    return fake
-
-
-def update(*argv: str) -> int:
-    return juc.run_janitor_update(juc.parse_update_args(list(argv)))
+from tests.janitor.update_harness import BRANCH, FakeChildren, Repo, git, update
 
 
 # ---------------------------------------------------------------------------
@@ -329,6 +171,7 @@ def test_a_pending_rollback_is_resolved_first_even_when_the_channel_advanced(rep
 def test_lock_held_by_another_update_refuses_with_2_and_touches_nothing(repo, children, env, capsys):
     _base, home = env
     (repo.root / "tracked.txt").write_text("mi cambio\n", encoding="utf-8")
+    (home / ".update_engine_committed").write_text('{"commit": "del que tiene el bloqueo"}', encoding="utf-8")
     repo.publish("new.txt", "nuevo\n", "two")
     before = repo.head()
     holder = subprocess.Popen(
@@ -348,13 +191,16 @@ def test_lock_held_by_another_update_refuses_with_2_and_touches_nothing(repo, ch
     try:
         assert holder.stdout.readline().strip() == "held"
         assert update("--gateway") == 2
+        assert update("--no-gateway-restart") == 2  # the app's mode without --gateway
     finally:
         holder.communicate("", timeout=30)
 
     assert repo.head() == before
     assert (repo.root / "tracked.txt").read_text(encoding="utf-8") == "mi cambio\n"
     assert children.calls == []
-    assert not (home / ".update_exit_code").exists()  # it belongs to the update holding the lock
+    # Both belong to the update holding the lock.
+    assert not (home / ".update_exit_code").exists()
+    assert "del que tiene el bloqueo" in (home / ".update_engine_committed").read_text(encoding="utf-8")
     assert "Ya hay una actualización en marcha" in capsys.readouterr().out
 
 

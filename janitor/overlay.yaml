@@ -153,7 +153,7 @@ touchpoints:
       registers it only for the home new consoles resolve, which a Janitor install never
       stores); setup runs no wizard; gateway is the D5 hook, off until F10-49; desktop is
       refused. Visible text is Spanish without Hermes (ConvertTo-JanitorText); the code
-      stays ASCII and the JSON frames escape accents as \uXXXX. Upstream's -Ensure is gone.
+      stays ASCII and the JSON frames escape accents as \uXXXX. A -Commit repair over a checkout whose HEAD already contains the pin keeps HEAD. Upstream's -Ensure is gone.
     verify: test:install-ps1
     merge: reapply
 
@@ -176,8 +176,10 @@ touchpoints:
       maintenance) and publishes `janitor` with `janitor.seed --link-command`, the helper
       `janitor update` shares; setup runs no wizard; gateway is the D5 hook, off until
       F10-49; desktop is refused; log helpers, frame reasons, manifest titles, banner and
-      summary are Spanish without Hermes (janitor_tr). `--ensure` no longer exists
-      upstream.
+      summary are Spanish without Hermes (janitor_tr). A `--commit` repair over a
+      checkout whose HEAD already contains the pin keeps HEAD (on `stable`, no stash)
+      and the receipt names HEAD, as `janitor update --commit` never goes back.
+      `--ensure` no longer exists upstream.
     verify: test:install-sh
     merge: reapply
 

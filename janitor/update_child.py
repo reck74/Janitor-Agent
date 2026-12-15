@@ -300,7 +300,7 @@ def _migrate_configs() -> list[str]:
 
     warnings = config_migration(lambda: check_config_version(raise_on_parse_error=True),
                                 lambda: migrate_config(interactive=False, quiet=True), migration_due)
-    stopped: dict[str, str] = {}
+    stopped: dict[str, int] = {}
     _migrate_sibling_profile_configs(stopped=stopped)
     if stopped:
         names = ", ".join(sorted(stopped))

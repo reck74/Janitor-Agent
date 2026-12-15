@@ -319,7 +319,7 @@ def _ensure_windows_command(link_dir: Path, root: Path, python: Path) -> str:
         maker.clobber = True
         try:
             made = maker.make(f"{COMMAND_NAME} = janitor.cli:main", {"interpreter_args": ["-I"]})
-        except Exception as exc:  # distlib's own errors (no launcher for this machine, a bad shebang)
+        except Exception as exc:  # health: allow BLE001 -- distlib's own errors (no launcher for this machine, a bad shebang); reported in the result
             return f"kept: distlib no generó {target} ({exc})"
         candidate = next((Path(p) for p in made if Path(p).suffix.lower() == ".exe"), None)
         if candidate is None:

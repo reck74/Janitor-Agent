@@ -7,9 +7,10 @@
 #    the checkout's own launcher (<root>/.hermes/bin/janitor, janitor/seed.py)
 #    and builds the flags the Janitor parser accepts. Its result contract
 #    (janitor_engine_outcome): exit 0 updated, 1 failed, 2 refused (another
-#    update holds the lock), 130 cancelled; with --gateway the engine also
+#    update holds the lock), 130 cancelled; in every mode the engine also
 #    leaves $HERMES_HOME/.update_engine_committed at its commit point (the new
-#    version is installed) and $HERMES_HOME/.update_exit_code once it ended.
+#    version is installed) and $HERMES_HOME/.update_exit_code once it ended
+#    (without --gateway, not while a chat /update still waits for its own).
 #    A committed run that exits non-zero is an error, repaired by the next
 #    `janitor update` (owner decision 2026-12-14), never "success with a note".
 #
@@ -244,10 +245,7 @@ janitor_fresh() { # file -> 0 iff it was written by this run's engine
   [ -f "$1" ] && [ -n "$JANITOR_RUN_STAMP" ] && [ "$1" -nt "$JANITOR_RUN_STAMP" ]
 }
 
-# FINAL_CODE/FINAL_MSG from `janitor update`'s own contract (see the top of
-# this file). Without --gateway the engine leaves no signal files: a non-zero
-# exit then reads as "not installed", and the next `janitor update` settles a
-# transaction the engine had already committed.
+# FINAL_CODE/FINAL_MSG from `janitor update`'s own contract (see the top of this file).
 janitor_engine_outcome() {
   [ "$JANITOR_ENGINE" -eq 1 ] || return 0
   local committed=0 ended="" detail
@@ -268,7 +266,7 @@ janitor_engine_outcome() {
     FINAL_MSG="El motor ya está en la versión nueva, pero la actualización no terminó todos sus pasos (salida $CODE). Ejecuta janitor update en un terminal: termina lo que falta.$detail"
   elif [ "$CODE" -eq 130 ]; then
     FINAL_MSG="Actualización cancelada (salida 130).$detail"
-  elif [ -n "$GATEWAY_FLAG" ] && [ -z "$ended" ]; then
+  elif [ -z "$ended" ]; then
     FINAL_MSG="La actualización del motor se cortó antes de terminar (salida $CODE). Vuelve a intentarlo: janitor update resuelve primero lo que quedó a medias.$detail"
   else
     FINAL_MSG="La actualización del motor falló (salida $CODE).$detail"

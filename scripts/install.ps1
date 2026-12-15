@@ -1196,6 +1196,7 @@ function Stage-Repository {
             Invoke-Logged "Fetching origin/$Branch" { git -C $InstallDir fetch origin "+refs/heads/${Branch}:refs/remotes/origin/${Branch}" }
             if ($LASTEXITCODE) { Fail "git fetch failed$(Get-NativeDetail)" git_fetch_failed }
         }
+        if ($Commit -and (Test-JanitorNewerCheckout)) { return }  # Janitor: a repair never goes back
         $stamp = (Get-Date -Format 'yyyyMMdd-HHmmss')
         # Park local work BEFORE switching branches: checkout refuses a dirty
         # tree that conflicts, and the reset below would discard it. Work that
@@ -1924,6 +1925,41 @@ function Stage-Repository {
     Invoke-UpstreamStageRepository
 }
 
+# A repair with -Commit over a checkout whose HEAD is already past that commit (the engine
+# updated ahead of the app) keeps its version, as `janitor update --commit` does: HEAD stays,
+# the checkout is put on $Branch there, and the later stages run as usual. Called from
+# upstream's Stage-Repository after origin/$Branch is fetched; $false = not ahead, pin as usual.
+# The twin of install.sh's janitor_keep_newer_checkout.
+function Test-JanitorNewerCheckout {
+    $head = "$(Invoke-Native { git -C $InstallDir rev-parse --verify HEAD 2>$null })".Trim()
+    if ($LASTEXITCODE -or -not $head -or $head -eq $Commit) { return $false }
+    Invoke-Native { git -C $InstallDir merge-base --is-ancestor $Commit "origin/$Branch" 2>$null } | Out-Null
+    if ($LASTEXITCODE) { Fail "commit $Commit is not on branch $Branch" commit_not_on_branch }
+    Invoke-Native { git -C $InstallDir merge-base --is-ancestor $Commit $head 2>$null } | Out-Null
+    if ($LASTEXITCODE) { return $false }
+    Log (Get-JanitorText "El motor ya est\u00e1 en una versi\u00f3n igual o m\u00e1s nueva que la pedida ({0}): se conserva, no se baja de versi\u00f3n" @($Commit.Substring(0, 10)))
+    # Moving $Branch to HEAD must not drop commits only its old tip had.
+    $tip = "$(Invoke-Native { git -C $InstallDir rev-parse --verify --quiet "refs/heads/$Branch" 2>$null })".Trim()
+    if ($LASTEXITCODE) { $tip = '' }
+    if ($tip -and $tip -ne $head) {
+        Invoke-Native { git -C $InstallDir merge-base --is-ancestor $tip $head 2>$null } | Out-Null
+        $inHead = -not $LASTEXITCODE
+        Invoke-Native { git -C $InstallDir merge-base --is-ancestor $tip "origin/$Branch" 2>$null } | Out-Null
+        $inOrigin = -not $LASTEXITCODE
+        if (-not $inHead -and -not $inOrigin) {
+            $rescue = "refs/hermes-update-backups/diverged-$Branch-$(Get-Date -Format 'yyyyMMdd-HHmmss')-$($tip.Substring(0, 12))"
+            Invoke-Native { git -C $InstallDir update-ref $rescue $tip 2>$null } | Out-Null
+            if ($LASTEXITCODE) { Fail (Get-JanitorText "No se pudieron respaldar los commits locales de {0}; no se movi\u00f3 nada" @($Branch)) git_checkout_failed }
+            Write-Warn (Get-JanitorText "Commits locales de {0} guardados en {1}" @($Branch, $rescue))
+        }
+    }
+    Invoke-Native { git -C $InstallDir checkout -q -B $Branch $head } | Out-Null
+    if ($LASTEXITCODE) { Fail "git checkout failed$(Get-NativeDetail)" git_checkout_failed }
+    Invoke-Native { git -C $InstallDir branch -q "--set-upstream-to=origin/$Branch" $Branch 2>$null } | Out-Null
+    if ($LASTEXITCODE) { Write-Warn (Get-JanitorText "No se pudo enlazar {0} con origin/{0}" @($Branch)) }
+    return $true
+}
+
 # Engine code on the checkout's dependency interpreter, from the bootstrap one, the way
 # upstream's source_completion re-enters it (PM's activation environment); the twin of
 # install.sh's JANITOR_ENGINE_PY. "finish" runs janitor/update_child.py's finish step, the
@@ -2077,6 +2113,18 @@ function Stage-Gateway {
 
 ${function:Invoke-UpstreamStageComplete} = ${function:Stage-Complete}
 function Stage-Complete {
+    # The receipt names the commit the checkout is at: a repair that kept a newer engine
+    # (Test-JanitorNewerCheckout) is past the -Commit it was given. This local $Commit is the
+    # one upstream's body reads (dynamic scope); the script's own stays as given.
+    $Commit = $Commit
+    if ($Commit) {
+        if (-not (Ensure-Git)) { Fail "no pinned Git artifact for this Windows architecture" unsupported_platform }
+        $head = "$(Invoke-Native { git -C $InstallDir rev-parse --verify HEAD 2>$null })".Trim()
+        if (-not $LASTEXITCODE -and $head) {
+            Invoke-Native { git -C $InstallDir merge-base --is-ancestor $Commit $head 2>$null } | Out-Null
+            if (-not $LASTEXITCODE) { $Commit = $head }
+        }
+    }
     Invoke-UpstreamStageComplete
     Write-Host ""
     Write-Host "En una terminal:" -ForegroundColor Cyan

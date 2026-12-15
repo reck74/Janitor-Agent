@@ -33,9 +33,10 @@ The sequence:
  8. Commit point. ``finish`` child: launchers, products, config, skill catalog, stamp. A
     failure exits 1 with the step pending for the next run.
  9. Stash restored (parked with ``--keep-stash``), gateways resumed and verified by the
-    ``resume`` child, checkout verified on the branch. With ``--gateway`` the exit code
-    reaches the chat only now, after the restart (``.update_exit_code``); the commit point
-    leaves ``.update_engine_committed`` before it.
+    ``resume`` child, checkout verified on the branch. The exit code is left only now,
+    after the restart (``.update_exit_code``: the chat's watcher with ``--gateway``, the
+    app's updater in every mode); the commit point leaves ``.update_engine_committed``
+    before it. A run refused by the lock leaves neither: they belong to the holder.
 
 Exit codes: 0 updated, 1 failed, 2 refused (another update holds the lock, or an
 unsupported mode), 130 cancelled.
@@ -49,7 +50,7 @@ import re
 import subprocess
 import sys
 import tempfile
-from datetime import datetime, timezone, UTC
+from datetime import datetime, UTC
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -218,8 +219,19 @@ def _first_line(text: str) -> str:
 
 
 def _git_dir(root: Path) -> Path:
-    out = _git_out(root, "rev-parse", "--absolute-git-dir")
-    return Path(out) if out else root / ".git"
+    """The checkout's git directory, read from disk without running git (the launcher asks
+    on every start, :func:`pending_transaction`): ``.git`` itself, or where a ``gitdir:``
+    file (a worktree) points."""
+    dot_git = root / ".git"
+    if dot_git.is_file():
+        try:
+            text = dot_git.read_text(encoding="utf-8").strip()
+        except OSError:
+            return dot_git
+        if text.startswith("gitdir:"):
+            target = Path(text.removeprefix("gitdir:").strip())
+            return target if target.is_absolute() else root / target
+    return dot_git
 
 
 # ---------------------------------------------------------------------------
@@ -457,11 +469,17 @@ def _transaction_path(root: Path) -> Path:
 def _read_transaction(root: Path) -> Optional[dict]:
     try:
         data = json.loads(_transaction_path(root).read_text(encoding="utf-8"))
-    except FileNotFoundError:
+    except (FileNotFoundError, NotADirectoryError):
         return None
     except (OSError, ValueError):
         return {"schema": _TRANSACTION_SCHEMA, "phase": "unreadable"}
     return data if isinstance(data, dict) else {"schema": _TRANSACTION_SCHEMA, "phase": "unreadable"}
+
+
+def pending_transaction(root: Optional[Path] = None) -> Optional[dict]:
+    """The transaction a previous ``janitor update`` left unresolved (``PROJECT_ROOT`` by
+    default), or None. Only reads files: no git, no child process."""
+    return _read_transaction(Path(PROJECT_ROOT if root is None else root))
 
 
 def _write_transaction(root: Path, tx: dict) -> None:
@@ -515,12 +533,22 @@ def _engine_signal_path() -> Path:
     return get_hermes_home() / ".update_engine_committed"
 
 
-def _write_gateway_exit_code(code: int) -> None:
-    """``--gateway``: the chat's watcher waits for this file; written once, at the end."""
+#: A chat ``/update`` waiting for its result (``gateway/slash_commands.py``): its watcher
+#: reads ``.update_exit_code`` while one of these exists.
+_CHAT_UPDATE_MARKERS = (".update_pending.json", ".update_pending.claimed.json")
+
+
+def _write_exit_code(code: int, gateway_mode: bool) -> None:
+    """``.update_exit_code``, written once, at the end: the chat's watcher waits for it
+    (``--gateway``) and the app's updater reads it in every mode. Outside ``--gateway``
+    it is left alone while a chat ``/update`` still waits for its own result."""
     try:
-        _atomic_write_text(get_hermes_home() / ".update_exit_code", str(code))
+        home = get_hermes_home()
+        if not gateway_mode and any((home / name).exists() for name in _CHAT_UPDATE_MARKERS):
+            return
+        _atomic_write_text(home / ".update_exit_code", str(code))
     except (OSError, RuntimeError) as exc:
-        print(f"  ⚠ No se pudo dejar el resultado de la actualización para el gateway: {exc}")
+        print(f"  ⚠ No se pudo dejar el resultado de la actualización: {exc}")
 
 
 def _ignore_hangup(gateway_mode: bool) -> Callable[[], None]:
@@ -533,7 +561,11 @@ def _ignore_hangup(gateway_mode: bool) -> Callable[[], None]:
         previous = signal.signal(signal.SIGHUP, signal.SIG_IGN)
     except ValueError:  # not the main thread
         return lambda: None
-    return lambda: signal.signal(signal.SIGHUP, previous)
+
+    def restore() -> None:
+        signal.signal(signal.SIGHUP, previous)
+
+    return restore
 
 
 # ---------------------------------------------------------------------------
@@ -723,8 +755,7 @@ class _Updater:
     def run(self) -> int:
         print("⚕ Actualizando Janitor...")
         print()
-        if self.gateway_mode:
-            _engine_signal_path().unlink(missing_ok=True)
+        _engine_signal_path().unlink(missing_ok=True)
         try:
             resolved = self._resolve_pending()
             if resolved is not None:
@@ -802,6 +833,7 @@ class _Updater:
 
     def _install(self, head: Optional[str], target: str, moving: bool) -> Optional[int]:
         """Everything before the commit point; any failure rolls back. ``None`` once committed."""
+        assert self.tx is not None  # recorded by _begin (or _resolve_pending) before any step
         root = self.root
         if moving:
             if not self._prepare(pause=not self.no_restart):
@@ -832,11 +864,10 @@ class _Updater:
         # Commit point: from here on, fix forward.
         self.committed = True
         self._save(phase=_COMMITTED, committed=target, committed_at=_now())
-        if self.gateway_mode:
-            try:
-                _atomic_write_text(_engine_signal_path(), json.dumps({"commit": target}))
-            except OSError as exc:
-                print(f"  ⚠ No se pudo avisar al gateway de que el motor ya está instalado: {exc}")
+        try:
+            _atomic_write_text(_engine_signal_path(), json.dumps({"commit": target}))
+        except OSError as exc:
+            print(f"  ⚠ No se pudo dejar la señal de que el motor nuevo ya está instalado: {exc}")
         return None
 
     def _syntax_ok(self) -> bool:
@@ -850,6 +881,7 @@ class _Updater:
 
     def _complete(self, target: str, moving: bool) -> int:
         """After the commit point: finish, local changes, gateways, checks. Never rolls back."""
+        assert self.tx is not None  # recorded by _begin (or _resolve_pending) before any step
         root = self.root
         print("→ Terminando la instalación (interfaces, configuración)...")
         finished = self._child("finish", {}, dependencies=True)
@@ -923,6 +955,7 @@ class _Updater:
     def _attach(self, head: Optional[str]) -> None:
         """Put the checkout on the channel branch at HEAD, saving any commit that would lose
         its last reference (the previous tip of the branch, a detached or foreign HEAD)."""
+        assert self.tx is not None  # recorded by _begin (or _resolve_pending) before any step
         root, branch = self.root, self.branch
         current = _symbolic_head(root)
         label = "una versión suelta, sin rama" if current is None else f"la rama '{current.removeprefix('refs/heads/')}'"
@@ -942,6 +975,7 @@ class _Updater:
         _git(root, "branch", f"--set-upstream-to=origin/{branch}", branch)
 
     def _move(self, target: str) -> bool:
+        assert self.tx is not None  # recorded by _begin (or _resolve_pending) before any step
         root = self.root
         print("→ Instalando la versión nueva...")
         if _git_ok(root, "merge", "--ff-only", target):
@@ -1018,6 +1052,7 @@ class _Updater:
         self._save(phase="rollback_pending")
         _write_incomplete_marker("rollback", next(iter(tx.get("stashes") or []), None))
         if git_ok:
+            assert pre is not None  # git_ok implies a recorded previous commit
             print(f"✗ No se instaló la versión nueva. El código volvió a la versión anterior "
                   f"({pre[:10]}), pero {'; '.join(problems)}.")
             print("  Queda pendiente: el próximo `janitor update` termina de repararlo antes de nada.")
@@ -1058,6 +1093,7 @@ class _Updater:
 
     def _settle_stashes(self) -> bool:
         """Re-apply (or park) every stash this run holds, its own first. True on a conflict."""
+        assert self.tx is not None  # recorded by _begin (or _resolve_pending) before any step
         failed = False
         for sha in list(self.tx.get("stashes") or []):
             if self.keep_stash:
@@ -1082,6 +1118,7 @@ class _Updater:
             print("  ⚠ No se pudieron reanudar los gateways pausados: arráncalos con `janitor gateway start`.")
 
     def _restart(self) -> bool:
+        assert self.tx is not None  # recorded by _begin (or _resolve_pending) before any step
         if self.no_restart:
             print("→ Los gateways no se reinician (--no-gateway-restart).")
             return True
@@ -1147,11 +1184,12 @@ def run_janitor_update(args) -> int:
     branch = getattr(args, "branch", None) or RELEASE_BRANCH
     if getattr(args, "check", False):
         return _check_only(root, branch)
+    gateway_mode = bool(getattr(args, "gateway", False))
     if not (root / ".git").exists():
         print(_BROKEN_INSTALL_MESSAGE)
+        _write_exit_code(1, gateway_mode)
         return 1
 
-    gateway_mode = bool(getattr(args, "gateway", False))
     restore_hangup = _ignore_hangup(gateway_mode)
     lock, refusal = None, None
     code = 1
@@ -1168,8 +1206,8 @@ def run_janitor_update(args) -> int:
         code = 130
         return code
     finally:
-        if gateway_mode and refusal is None:
-            _write_gateway_exit_code(code)
+        if refusal is None:
+            _write_exit_code(code, gateway_mode)
         if lock is not None:
             lock.release()
         restore_hangup()

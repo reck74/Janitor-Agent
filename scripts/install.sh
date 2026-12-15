@@ -873,6 +873,7 @@ stage_repository() {
             run_logged "Fetching origin/$BRANCH" git -C "$INSTALL_DIR" fetch origin "+refs/heads/$BRANCH:refs/remotes/origin/$BRANCH" \
                 || fail "git fetch failed$(native_detail)" git_fetch_failed
         fi
+        if [ -n "$INSTALL_COMMIT" ] && janitor_keep_newer_checkout; then return 0; fi  # Janitor: a repair never goes back
         local stamp
         stamp="$(date -u +%Y%m%d-%H%M%S)"
         # Park local work BEFORE switching branches: checkout refuses a dirty
@@ -1517,6 +1518,35 @@ stage_repository() {
     upstream_stage_repository
 }
 
+# A repair with --commit over a checkout whose HEAD is already past that commit (the engine
+# updated ahead of the app) keeps its version, as `janitor update --commit` does: HEAD stays,
+# the checkout is put on $BRANCH there, and the later stages run as usual. Called from
+# upstream's stage_repository after origin/$BRANCH is fetched; 1 = not ahead, pin as usual.
+janitor_keep_newer_checkout() {
+    local head tip rescue
+    head="$(git -C "$INSTALL_DIR" rev-parse --verify HEAD 2>/dev/null)" || return 1
+    [ "$head" != "$INSTALL_COMMIT" ] || return 1
+    git -C "$INSTALL_DIR" merge-base --is-ancestor "$INSTALL_COMMIT" "origin/$BRANCH" 2>/dev/null \
+        || fail "commit $INSTALL_COMMIT is not on branch $BRANCH" commit_not_on_branch
+    git -C "$INSTALL_DIR" merge-base --is-ancestor "$INSTALL_COMMIT" "$head" 2>/dev/null || return 1
+    log "El motor ya está en una versión igual o más nueva que la pedida (${INSTALL_COMMIT:0:10}): se conserva, no se baja de versión"
+    # Moving $BRANCH to HEAD must not drop commits only its old tip had.
+    tip="$(git -C "$INSTALL_DIR" rev-parse --verify --quiet "refs/heads/$BRANCH")" || tip=""
+    if [ -n "$tip" ] && [ "$tip" != "$head" ] \
+        && ! git -C "$INSTALL_DIR" merge-base --is-ancestor "$tip" "$head" 2>/dev/null \
+        && ! git -C "$INSTALL_DIR" merge-base --is-ancestor "$tip" "origin/$BRANCH" 2>/dev/null; then
+        rescue="refs/hermes-update-backups/diverged-$BRANCH-$(date -u +%Y%m%d-%H%M%S)-${tip:0:12}"
+        git -C "$INSTALL_DIR" update-ref "$rescue" "$tip" \
+            || fail "No se pudieron respaldar los commits locales de $BRANCH; no se movió nada" git_checkout_failed
+        log_warn "Commits locales de $BRANCH guardados en $rescue"
+    fi
+    git -C "$INSTALL_DIR" checkout -q -B "$BRANCH" "$head" \
+        || fail "git checkout failed$(native_detail)" git_checkout_failed
+    git -C "$INSTALL_DIR" branch -q --set-upstream-to="origin/$BRANCH" "$BRANCH" 2>/dev/null \
+        || log_warn "No se pudo enlazar $BRANCH con origin/$BRANCH"
+    return 0
+}
+
 # Engine code on the checkout's dependency interpreter, from the bootstrap one, the way
 # upstream's source_completion re-enters it (PM's activation environment). "finish" runs
 # janitor/update_child.py's finish step, the tail `janitor update` ends with; anything
@@ -1612,7 +1642,15 @@ stage_gateway() {
 
 janitor_wrap stage_complete
 stage_complete() {
-    local link_dir
+    local link_dir head
+    # The receipt names the commit the checkout is at: a repair that kept a newer engine
+    # (janitor_keep_newer_checkout) is past the --commit it was given. Stages run in subshells.
+    if [ -n "$INSTALL_COMMIT" ]; then
+        drop_git_location_env
+        head="$(git -C "$INSTALL_DIR" rev-parse --verify HEAD 2>/dev/null)" \
+            && git -C "$INSTALL_DIR" merge-base --is-ancestor "$INSTALL_COMMIT" "$head" 2>/dev/null \
+            && INSTALL_COMMIT="$head"
+    fi
     upstream_stage_complete
     link_dir="$HOME/.local/bin"
     printf '\n%s%sEn una terminal:%s\n' "$C_CYAN" "$C_BOLD" "$C_NC"

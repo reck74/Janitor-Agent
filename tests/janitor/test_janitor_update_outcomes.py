@@ -2,21 +2,14 @@
 
 The parent writes ``<git dir>/janitor-update-transaction.json`` before each mutation;
 the next run settles it before anything else. Real git; the children are simulated
-(harness in test_janitor_update_core).
+(harness in update_harness, fixtures in conftest).
 """
 
 from __future__ import annotations
 
 import json
 
-from tests.janitor.test_janitor_update_core import (
-    BRANCH,
-    children,
-    env,
-    git,
-    repo,
-    update,
-)
+from tests.janitor.update_harness import BRANCH, git, update
 
 import janitor.update_core as juc
 

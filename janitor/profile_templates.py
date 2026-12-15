@@ -172,11 +172,14 @@ def provider_env_keys(config: dict) -> list[str]:
 
 
 def _env_values(path: Path) -> dict[str, str]:
+    """The root ``.env`` as the engine reads it (``hermes_cli.dotenv_parser``: UTF-16 and a
+    BOM decoded, latin-1 fallback, NULs dropped), ``${VAR}`` resolved as ``dotenv_values``
+    did: earlier lines first, then this process's environment."""
     if not path.is_file():
         return {}
-    from dotenv import dotenv_values
+    from hermes_cli.dotenv_parser import load_dotenv_dict
 
-    return {k: v for k, v in (dotenv_values(path, encoding="utf-8-sig") or {}).items() if v and v.strip()}
+    return {k: v for k, v in load_dotenv_dict(path, lookup_env=dict(os.environ)).items() if v.strip()}
 
 
 def _copy_provider_env(root_env: Path, profile_env: Path, keys: list[str]) -> list[str]:

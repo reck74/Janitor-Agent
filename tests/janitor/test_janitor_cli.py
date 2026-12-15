@@ -583,3 +583,71 @@ def test_resolve_hermes_home(tmp_path, monkeypatch, current, expected):
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("USERPROFILE", str(tmp_path))  # what ``~`` expands to on Windows
     assert resolve_hermes_home(current) == tmp_path / expected
+
+
+class TestUnfinishedUpdateNotice:
+    """A ``janitor update`` cut before it ended leaves its transaction record in the git
+    directory; every other start says so (on stderr) and still starts."""
+
+    @staticmethod
+    def _checkout(tmp_path, *, record: bool) -> Path:
+        root = tmp_path / "hermes-agent"
+        (root / ".git").mkdir(parents=True)
+        if record:
+            (root / ".git" / "janitor-update-transaction.json").write_text(
+                '{"schema": 1, "phase": "committed", "pre": "a"}', encoding="utf-8")
+        return root
+
+    @staticmethod
+    def _no_child_processes(monkeypatch):
+        def refuse(*_args, **_kwargs):
+            raise AssertionError("the notice must not start a process")
+
+        monkeypatch.setattr(subprocess, "run", refuse)
+        monkeypatch.setattr(subprocess, "Popen", refuse)
+
+    @pytest.mark.parametrize("argv", [["janitor"], ["janitor", "chat"], ["janitor", "-p", "coder", "serve"]])
+    def test_a_pending_transaction_is_announced_without_blocking(self, tmp_path, monkeypatch, capsys, argv):
+        from janitor import cli as janitor_cli
+
+        self._no_child_processes(monkeypatch)
+        janitor_cli._warn_unfinished_update(argv, self._checkout(tmp_path, record=True))
+
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        assert "quedó a medias" in captured.err and "`janitor update`" in captured.err
+        assert "Hermes" not in captured.err
+
+    @pytest.mark.parametrize("argv", [["janitor", "update"], ["janitor", "-p", "coder", "update", "--check"]])
+    def test_janitor_update_itself_is_not_told(self, tmp_path, capsys, argv):
+        from janitor import cli as janitor_cli
+
+        janitor_cli._warn_unfinished_update(argv, self._checkout(tmp_path, record=True))
+
+        assert capsys.readouterr().err == ""
+
+    def test_nothing_pending_says_nothing_and_runs_nothing(self, tmp_path, monkeypatch, capsys):
+        from janitor import cli as janitor_cli
+
+        self._no_child_processes(monkeypatch)
+        janitor_cli._warn_unfinished_update(["janitor", "chat"], self._checkout(tmp_path, record=False))
+        janitor_cli._warn_unfinished_update(["janitor", "chat"], tmp_path / "no-checkout")
+
+        assert capsys.readouterr() == ("", "")
+
+    def test_the_record_is_found_where_janitor_update_writes_it(self, tmp_path, monkeypatch, capsys):
+        """Same locator as the updater: a worktree's ``.git`` file points at its git dir."""
+        import janitor.update_core as juc
+        from janitor import cli as janitor_cli
+
+        git_dir = tmp_path / "git-dir"
+        git_dir.mkdir()
+        root = tmp_path / "hermes-agent"
+        root.mkdir()
+        (root / ".git").write_text(f"gitdir: {git_dir}\n", encoding="utf-8")
+        juc._write_transaction(root, {"schema": 1, "phase": "moving", "pre": "a"})
+
+        janitor_cli._warn_unfinished_update(["janitor"], root)
+
+        assert (git_dir / "janitor-update-transaction.json").is_file()
+        assert "quedó a medias" in capsys.readouterr().err

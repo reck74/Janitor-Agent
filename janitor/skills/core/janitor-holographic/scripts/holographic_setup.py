@@ -91,7 +91,7 @@ def run(argv: list[str], *, timeout: float, env: dict, cwd: str):
 
 
 def tail(text: str, lines: int = 30) -> list[str]:
-    return (text or "").splitlines()[-lines:]
+    return text.splitlines()[-lines:] if text else []
 
 
 def timestamp() -> str:

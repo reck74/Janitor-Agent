@@ -290,7 +290,7 @@ class _Head:
 
 def _stub_everything_but_git(monkeypatch, root: Path, home: Path, parked: list):
     """The real core and lock on a real checkout; only the child processes are simulated."""
-    from tests.janitor.test_janitor_update_core import FakeChildren
+    from tests.janitor.update_harness import FakeChildren
 
     home.mkdir(exist_ok=True)
     monkeypatch.setenv("HERMES_HOME", str(home))

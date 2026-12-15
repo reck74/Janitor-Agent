@@ -3,19 +3,12 @@
 The app's signed manifest names the engine commit of a release. The update lands on
 exactly that commit, accepted only when the channel published it, never goes back to
 a commit HEAD is already past, and always leaves the checkout on the channel branch.
-Real git; only the child processes are simulated (harness in test_janitor_update_core).
+Real git; only the child processes are simulated (harness in update_harness, fixtures in conftest).
 """
 
 from __future__ import annotations
 
-from tests.janitor.test_janitor_update_core import (
-    BRANCH,
-    children,
-    env,
-    git,
-    repo,
-    update,
-)
+from tests.janitor.update_harness import BRANCH, git, update
 
 import janitor.update_core as juc
 

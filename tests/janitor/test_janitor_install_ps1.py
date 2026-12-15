@@ -413,3 +413,61 @@ def test_repository_stage_refuses_a_checkout_of_another_repo(tmp_path):
     assert git("rev-parse", "HEAD") == head
     assert git("stash", "list") == ""
     assert (install / "local-edit.txt").is_file()
+
+
+@pytest.mark.platforms("windows")
+def test_a_repair_never_takes_an_engine_that_is_ahead_back_to_the_signed_commit(tmp_path):
+    """Owner decision 2026-12-14 (twin of the install.sh test): the engine updated past the
+    app's commit; a repair signed at the older commit keeps the newer engine, on the branch,
+    with the user's uncommitted work in place, and the receipt names the commit it is at."""
+    origin, work = tmp_path / "origin.git", tmp_path / "work"
+    work.mkdir()
+
+    def git(cwd: Path, *args: str) -> str:
+        return subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t", *args], cwd=cwd,
+                              check=True, capture_output=True, text=True).stdout.strip()
+
+    def release(name: str) -> str:
+        (work / "VERSION").write_text(name, encoding="utf-8")
+        git(work, "add", "VERSION")
+        git(work, "commit", "-q", "-m", name)
+        git(work, "push", "-q", "origin", f"HEAD:{RELEASE_BRANCH}")
+        return git(work, "rev-parse", "HEAD")
+
+    git(tmp_path, "init", "-q", "--bare", "-b", RELEASE_BRANCH, str(origin))
+    git(work, "init", "-q", "-b", RELEASE_BRANCH)
+    git(work, "remote", "add", "origin", str(origin))
+    signed = release("1")
+    home = tmp_path / ".janitor"
+    install = home / "hermes-agent"
+    env = {**_env(tmp_path, home), "HERMES_REPO_URL": str(origin)}
+
+    def stage(name: str) -> subprocess.CompletedProcess:
+        return _decode(subprocess.run(
+            [_powershell(), "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(INSTALL_PS1), "-Stage", name,
+             "-NonInteractive", "-Json", "-InstallDir", str(install), "-HermesHome", str(home), "-Commit", signed],
+            cwd=tmp_path, env=env, capture_output=True, timeout=900, check=False,
+        ))
+
+    def ok(result: subprocess.CompletedProcess, name: str) -> None:
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert last_json(result.stdout) == {"ok": True, "stage": name, "skipped": False}, result.stdout
+
+    ok(stage("repository"), "repository")
+    newer = release("2")
+    release("3")
+    git(install, "fetch", "-q", "origin")
+    git(install, "merge", "-q", "--ff-only", newer)  # what `janitor update --commit <newer>` leaves
+    (install / "VERSION").write_text("cambio local\n", encoding="utf-8")
+
+    repaired = stage("repository")
+
+    ok(repaired, "repository")
+    assert git(install, "rev-parse", "HEAD") == newer
+    assert git(install, "symbolic-ref", "-q", "HEAD") == f"refs/heads/{RELEASE_BRANCH}"
+    assert (install / "VERSION").read_text(encoding="utf-8") == "cambio local\n"
+    assert git(install, "stash", "list") == ""
+    assert "no se baja de versi" in repaired.stdout
+    ok(stage("complete"), "complete")
+    receipt = json.loads((install / ".hermes-bootstrap-complete").read_text(encoding="utf-8-sig"))
+    assert receipt["pinnedCommit"] == newer

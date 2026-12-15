@@ -110,6 +110,18 @@ def test_copied_keys_follow_the_main_agents_provider(root):
     assert _env_keys(created.path / ".env") == {"OPENROUTER_API_KEY"}
 
 
+@pytest.mark.parametrize("encoding", ["utf-16", "utf-8-sig"])
+def test_the_provider_key_is_copied_from_a_root_env_the_engine_can_read(root, encoding):
+    """Notepad / PowerShell 5.1 save ``.env`` as UTF-16 or with a BOM; the engine reads both
+    (``hermes_cli.dotenv_parser``), so the copy reads the file the same way."""
+    (root / ".env").write_bytes(ROOT_ENV.encode(encoding))
+
+    created = pt.create_from_template("investigador", home_root=root)
+
+    assert created.env_keys == ["MINIMAX_API_KEY", "MINIMAX_BASE_URL"]
+    assert "MINIMAX_API_KEY=sk-minimax-test" in (created.path / ".env").read_text(encoding="utf-8")
+
+
 def test_existing_profile_is_never_overwritten(root):
     created = pt.create_from_template("investigador", home_root=root)
     marker = created.path / "memories" / "MEMORY.md"

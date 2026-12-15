@@ -194,6 +194,57 @@ def test_repairing_a_checkout_keeps_the_signed_commit_while_stable_moves(tmp_pat
     assert _checkout_state(install) == (second, f"refs/heads/{RELEASE_BRANCH}")
 
 
+def test_a_repair_never_takes_an_engine_that_is_ahead_back_to_the_signed_commit(tmp_path):
+    """Owner decision 2026-12-14: the engine updated past the app's commit (`janitor update`);
+    a repair signed at the older commit keeps the newer engine, on the branch, with the user's
+    uncommitted work in place, and the receipt names the commit the checkout is really at."""
+    origin = Origin(tmp_path)
+    signed = origin.release("1")
+    _ok(_repository(tmp_path, origin, "--commit", signed), "repository")
+    install = tmp_path / ".janitor" / "hermes-agent"
+    newer = origin.release("2")
+    origin.release("3")
+    _git("fetch", "-q", "origin", cwd=install)
+    _git("merge", "-q", "--ff-only", newer, cwd=install)  # what `janitor update --commit <newer>` leaves
+    (install / "VERSION").write_text("cambio local\n", encoding="utf-8")
+
+    result = _repository(tmp_path, origin, "--commit", signed)
+
+    _ok(result, "repository")
+    assert _checkout_state(install) == (newer, f"refs/heads/{RELEASE_BRANCH}")
+    assert (install / "VERSION").read_text(encoding="utf-8") == "cambio local\n"
+    assert _git("stash", "list", cwd=install) == ""
+    assert "no se baja de versión" in result.stdout
+
+    # Detached at the newer commit (an engine the branch never followed): same rule, back on the branch.
+    _git("checkout", "-q", "--detach", newer, cwd=install)
+    _ok(_repository(tmp_path, origin, "--commit", signed), "repository")
+    assert _checkout_state(install) == (newer, f"refs/heads/{RELEASE_BRANCH}")
+
+    complete = stage(tmp_path, "complete", install, tmp_path / ".janitor", "--commit", signed)
+    _ok(complete, "complete")
+    receipt = json.loads((install / ".hermes-bootstrap-complete").read_text(encoding="utf-8"))
+    assert receipt["pinnedCommit"] == newer
+
+
+def test_a_repair_refuses_a_commit_stable_never_reached_before_touching_the_checkout(tmp_path):
+    origin = Origin(tmp_path)
+    first = origin.release("1")
+    _ok(_repository(tmp_path, origin, "--commit", first), "repository")
+    install = tmp_path / ".janitor" / "hermes-agent"
+    origin.release("2")
+    loose = origin.unreleased("main only")
+    (install / "VERSION").write_text("cambio local\n", encoding="utf-8")
+
+    result = _repository(tmp_path, origin, "--commit", loose)
+
+    frame = stage_frame(result.stdout)
+    assert frame["ok"] is False and f"no está en la rama {RELEASE_BRANCH}" in frame["reason"], frame
+    assert _checkout_state(install) == (first, f"refs/heads/{RELEASE_BRANCH}")
+    assert (install / "VERSION").read_text(encoding="utf-8") == "cambio local\n"
+    assert _git("stash", "list", cwd=install) == ""
+
+
 def test_without_a_commit_the_install_follows_the_stable_tip(tmp_path):
     origin = Origin(tmp_path)
     tip = origin.release("1")
