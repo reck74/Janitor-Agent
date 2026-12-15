@@ -27,11 +27,11 @@
 #                         `hermes update --set-channel`
 [CmdletBinding(PositionalBinding=$false)]
 param(
-    [string]$Branch = "main",
+    [string]$Branch = "stable",  # Janitor: the fork's release channel (janitor/release_channel.py RELEASE_BRANCH)
     [string]$Commit = "",
-    [string]$Channel = $(if ($env:HERMES_INSTALL_CHANNEL) { $env:HERMES_INSTALL_CHANNEL } else { "" }),
-    [string]$HermesHome = $(if ($env:HERMES_HOME) { $env:HERMES_HOME } else { "$env:LOCALAPPDATA\hermes" }),
-    [string]$InstallDir = $(if ($env:HERMES_HOME) { "$env:HERMES_HOME\hermes-agent" } else { "$env:LOCALAPPDATA\hermes\hermes-agent" }),
+    [string]$Channel = "",  # Janitor: upstream's release channels do not apply; -Channel is refused (Invoke-JanitorPreflight)
+    [string]$HermesHome = "$env:USERPROFILE\.janitor",  # Janitor: never an inherited HERMES_HOME (a Hermes install's)
+    [string]$InstallDir = "$env:USERPROFILE\.janitor\hermes-agent",  # Janitor
     [switch]$Manifest,
     [string]$Stage,
     [switch]$ProtocolVersion,
@@ -51,6 +51,8 @@ param(
     # `hermes pm install chromium` opts back in.
     [switch]$SkipBrowser,
     [switch]$SkipComputerUse,
+    [switch]$WithBrowser,  # Janitor: no Chromium in the base; it downloads the first time the agent browses
+    [switch]$WithComputerUse,  # Janitor: no cua-driver in the base
     # Print the paths this install would use, as JSON on stdout, and exit
     # without touching anything. The first question on any "installer says a
     # path doesn't exist" report is which paths it actually resolved --
@@ -63,6 +65,7 @@ $ErrorActionPreference = "Stop"
 
 # -SkipSetup is the pre-rework spelling of -NonInteractive.
 if ($SkipSetup) { $NonInteractive = $true }
+if (-not $WithBrowser) { $SkipBrowser = [switch]$true }; if (-not $WithComputerUse) { $SkipComputerUse = [switch]$true }  # Janitor: opt-in only
 
 # --- Dot-source guard (part 1: detect) ---------------------------------------
 # Tests (and any embedding host) dot-source this file (`. install.ps1`) to get
@@ -86,7 +89,7 @@ $script:BoundParams = $PSBoundParameters
 # Under iex, script scope is the caller's session and outlives a run; start
 # each run without the previous run's answer (see Set-LauncherUserPath).
 $script:BinDirOnCallerPath = $null
-$RepoUrl = if ($env:HERMES_REPO_URL) { $env:HERMES_REPO_URL } else { "https://github.com/NousResearch/hermes-agent.git" }
+$RepoUrl = if ($env:HERMES_REPO_URL) { $env:HERMES_REPO_URL } else { "https://github.com/reck74/Janitor-Agent.git" }  # Janitor: the fork
 
 # --- BEGIN GENERATED: bootstrap pins (scripts/gen-bootstrap-pins.py) ---
 # Derived from pm/lock.json. DO NOT EDIT BY HAND:
@@ -336,9 +339,7 @@ function Initialize-ResolvedPaths {
     $resolvedHome = if ($script:BoundParams.ContainsKey('HermesHome')) {
         ConvertTo-LongPath $HermesHome
     } else {
-        ConvertTo-LongPath $(
-            if ($env:HERMES_HOME) { $env:HERMES_HOME } else { "$env:LOCALAPPDATA\hermes" }
-        )
+        ConvertTo-LongPath "$env:USERPROFILE\.janitor"  # Janitor: the default above, from the now-long profile
     }
     $resolvedDir = if ($script:BoundParams.ContainsKey('InstallDir')) {
         ConvertTo-LongPath $InstallDir
@@ -1330,7 +1331,8 @@ function Stage-Repository {
                 $materialized = $false
                 foreach ($attempt in 1..2) {
                     Invoke-Logged "Checking out $what (attempt $attempt of 2)" {
-                        if ($detachAt) { git -C $tree checkout --force --detach $detachAt } else { git -C $tree reset --hard HEAD }
+                        # Janitor: a -Commit pin lands on the branch, never a detached HEAD: the update probe follows the checked-out branch.
+                        if ($Commit) { git -C $tree checkout --force -B $Branch $Commit } elseif ($detachAt) { git -C $tree checkout --force --detach $detachAt } else { git -C $tree reset --hard HEAD }
                     }
                     if (-not $LASTEXITCODE) { $materialized = $true; break }
                     if ($attempt -lt 2) { Start-Sleep -Seconds 5 }
@@ -1355,7 +1357,8 @@ function Stage-Repository {
         # make the next plain rerun "update" onto a different line.
         Invoke-Native { git -C $InstallDir merge-base --is-ancestor $Commit "origin/$Branch" 2>$null }
         if ($LASTEXITCODE) { Fail "commit $Commit is not on branch $Branch" commit_not_on_branch }
-        Invoke-Logged "Pinning $Commit" { git -C $InstallDir checkout $Commit }
+        # Janitor: the branch moves to the pin (not a detached HEAD), whatever origin/$Branch reached meanwhile.
+        Invoke-Logged "Pinning $Commit" { git -C $InstallDir checkout -B $Branch $Commit }
         if ($LASTEXITCODE) { Fail "could not pin commit $Commit$(Get-NativeDetail)" git_checkout_failed }
     }
 }
@@ -1734,6 +1737,356 @@ function Invoke-StageByName([string]$name) {
     }
 }
 
+# Janitor: begin -- the fork's layer over upstream's installer (touchpoint install-ps1,
+# janitor/overlay.yaml). PowerShell keeps the last definition of a function, so the
+# functions below replace or wrap upstream's without editing them; a wrapped body stays
+# callable as Invoke-Upstream<Stage>. Visible text is Spanish and never says Hermes. Code
+# stays ASCII (Windows PowerShell 5.1 reads a BOM-less script in the ANSI code page, where
+# one UTF-8 byte can decode into a quote): accents go in as \uXXXX through Get-JanitorText
+# (Get-JanitorText is fed escapes, never accented text), and ConvertTo-JanitorText maps
+# upstream's messages; one it does not list prints as upstream wrote it. Paths and
+# child-process output pass through untouched.
+
+function Get-JanitorText([string]$Template, [object[]]$Values = @()) {
+    return ([regex]::Unescape($Template) -f $Values)
+}
+
+# Upstream message (regex) -> Spanish template; {0}.. are the regex groups, in order.
+$script:JanitorMessages = [ordered]@{
+    # Frames and the stage runner
+    '^unknown stage: (.*)$' = 'Etapa desconocida: {0}'
+    '^needs user input$' = 'necesita respuestas tuyas; se hace despu\u00e9s'
+    # Platform, pinned tools and downloads
+    '^no pinned Git artifact for this Windows architecture$' = 'Este equipo no es compatible: no hay un git fijado para esta arquitectura de Windows.'
+    '^prerequisites ok \(git\)$' = 'Requisitos listos (git)'
+    '^no pinned uv artifact for (.*); Hermes does not support this host$' = 'Este equipo no es compatible: no hay un uv fijado para {0}.'
+    '^cached pinned uv does not run; downloading our own copy$' = 'El uv guardado no funciona; descargo otra copia'
+    '^downloading uv (.*)$' = 'Descargando uv {0}'
+    '^(uv\.exe not found in the downloaded archive|pinned uv staged but does not run on this host)$' = 'No se pudo preparar uv en este equipo. Vuelve a intentarlo.'
+    '^download digest mismatch for (.*?) \(expected ' = 'La descarga de {0} no coincide con su huella fijada; no se us\u00f3. Vuelve a intentarlo.'
+    '^failed to download from (.*?)( : .*)?$' = 'No se pudo descargar {0}. Revisa la conexi\u00f3n y vuelve a intentarlo.'
+    '^pinned git is incomplete; reinstalling$' = 'El git fijado est\u00e1 incompleto; lo reinstalo'
+    '^cannot replace the incomplete git at (.*?): ' = 'No se pudo reemplazar el git incompleto de {0}: cierra los programas que usen esos archivos y vuelve a intentarlo.'
+    '^installing git (.*)$' = 'Instalando git {0}'
+    '^pinned git self-extractor (.*)$' = 'Fall\u00f3 la extracci\u00f3n de git ({0})'
+    '^(git\.exe not found in the downloaded archive|pinned git extracted without git-remote-https)$' = 'La copia descargada de git est\u00e1 incompleta. Vuelve a intentarlo.'
+    '^could not set (\S+) in (.*)$' = 'No se pudo ajustar {0} en la copia de git {1}'
+    # repository
+    '^(.*) exists and is not a Hermes git checkout\. ' = '{0} existe y no es una copia de Janitor. Ap\u00e1rtala o instala en otra carpeta con -InstallDir <ruta>.'
+    '^(.*) is not a usable git checkout \(.*\); moving it aside to (.*)$' = '{0} no es una copia de git utilizable (clonado interrumpido o .git da\u00f1ado): la aparto en {1}'
+    '^cannot point origin at (.*)$' = 'No se pudo apuntar origin a {0}'
+    '^Updating (.*) \((.*)\)$' = 'Actualizando {0} ({1})'
+    '^could not mark (.*) as a partial-clone pack$' = 'No se pudo marcar {0} como paquete parcial'
+    '^Fetching directory history once \(treeless checkout\)$' = 'Descargando una vez el historial de carpetas'
+    '^could not fetch the directory history; ' = 'No se pudo descargar el historial de carpetas; lo reintenta el pr\u00f3ximo janitor update'
+    '^could not record the blobless filter in (.*)$' = 'No se pudo guardar el filtro de la copia en {0}'
+    '^Fetching origin/(.*)$' = 'Descargando origin/{0}'
+    '^git fetch failed(.*)$' = 'Fall\u00f3 la descarga con git{0}'
+    '^clearing unmerged index entries from a previous conflict$' = 'Limpiando el \u00edndice de un conflicto anterior'
+    '^cannot clear the unmerged index in (.*)$' = 'No se pudo limpiar el \u00edndice de {0}'
+    '^Stashing local changes$' = 'Guardando los cambios locales en el stash'
+    '^could not stash local changes in (.*?); ' = 'No se pudieron guardar los cambios locales de {0}: conf\u00edrmalos o ap\u00e1rtalos y vuelve a intentarlo'
+    '^local changes stashed as (.*)$' = 'Cambios locales guardados en el stash como {0}'
+    '^Checking out (.*)$' = 'Sacando {0}'
+    '^git checkout failed(.*)$' = 'Fall\u00f3 git checkout{0}'
+    '^Fast-forwarding to origin/(.*)$' = 'Avanzando hasta origin/{0}'
+    '^cannot (count|identify) commits before reset$' = 'No se pudieron contar los commits locales; no se reinici\u00f3 nada'
+    '^cannot back up (\d+) local commit' = 'No se pudieron respaldar {0} commits locales; no se reinici\u00f3 nada'
+    '^(\d+) commit\(s\) not on origin/.* backed up to (.*)$' = '{0} commits que no est\u00e1n en origin respaldados en {1}'
+    '^List them with: (.*)$' = 'Para verlos: {0}'
+    '^Resetting to origin/(.*)$' = 'Reiniciando a origin/{0}'
+    '^git reset failed(.*)$' = 'Fall\u00f3 git reset{0}'
+    '^not fast-forwardable; reset to origin/(.*)$' = 'No se pod\u00eda avanzar sin m\u00e1s: reiniciado a origin/{0}'
+    '^Cloning (\S+) \((.*?)\) into (.*)$' = 'Clonando {0} ({1}) en {2}'
+    '^direct clone failed; trying deferred checkout$' = 'El clonado directo fall\u00f3; pruebo a sacar los archivos aparte'
+    '^Cloning history$' = 'Clonando el historial'
+    '^git clone failed; no checkout published(.*)$' = 'Fall\u00f3 el clonado con git; no se dej\u00f3 ninguna copia{0}'
+    '^commit (\S+) is not on branch (.*)$' = 'El commit {0} no est\u00e1 en la rama {1}'
+    '^could not check out (.*?); no checkout published(.*)$' = 'No se pudo sacar {0}; no se dej\u00f3 ninguna copia{1}'
+    '^Hermes Agent cloned$' = 'Janitor descargado'
+    '^Pinning (.*)$' = 'Fijando el commit {0}'
+    '^could not pin commit (.*)$' = 'No se pudo fijar el commit {0}'
+    # venv and python-deps
+    '^Downloading Python (.*)$' = 'Descargando Python {0}'
+    '^bootstrap Python (installation|lookup) failed$' = 'No se pudo instalar el Python de arranque'
+    '^bootstrap Python ready; ' = 'Python de arranque listo; las dependencias se instalan en la etapa siguiente'
+    '^Installing dependencies \(hash-verified via uv\.lock\)$' = 'Instalando dependencias (verificadas por hash con uv.lock)'
+    '^dependency install failed$' = 'Fall\u00f3 la instalaci\u00f3n de dependencias'
+    '^dependencies installed$' = 'Dependencias instaladas'
+    # config, PATH, complete
+    '^config prepared in (.*)$' = 'Configuraci\u00f3n preparada en {0}'
+    '^added (.*) to your user PATH \(new shells pick it up\)$' = 'A\u00f1adido {0} al PATH de usuario (lo ven las terminales nuevas)'
+    '^Restart your terminal to use hermes, or run: (.*)$' = 'Para usar janitor, abre una terminal nueva o ejecuta: {0}'
+    '^Hermes Agent install complete \(pinned (.*)\)\. Run: hermes$' = 'Instalaci\u00f3n de Janitor terminada (commit {0}). Ejecuta: janitor'
+}
+
+function ConvertTo-JanitorText([string]$Message) {
+    if (-not $Message) { return $Message }
+    $m = [regex]::Match($Message, '^(.*) \(attempt (\d+) of (\d+)\)$', 'Singleline')
+    if ($m.Success) {
+        return (Get-JanitorText '{0} (intento {1} de {2})' @((ConvertTo-JanitorText $m.Groups[1].Value), $m.Groups[2].Value, $m.Groups[3].Value))
+    }
+    $m = [regex]::Match($Message, '^(.*) failed \(exit (-?\d+)\)\. Last output:$', 'Singleline')
+    if ($m.Success) {
+        return (Get-JanitorText 'Fall\u00f3: {0} (c\u00f3digo de salida {1}). \u00daltimas l\u00edneas:' @((ConvertTo-JanitorText $m.Groups[1].Value), $m.Groups[2].Value))
+    }
+    foreach ($rule in $script:JanitorMessages.GetEnumerator()) {
+        $m = [regex]::Match($Message, $rule.Key, 'Singleline')
+        if ($m.Success) {
+            $values = @(for ($i = 1; $i -lt $m.Groups.Count; $i++) { $m.Groups[$i].Value })
+            return (Get-JanitorText $rule.Value $values)
+        }
+    }
+    return $Message
+}
+
+function Log([string]$msg) { Write-Host "-> $(ConvertTo-JanitorText $msg)" -ForegroundColor Cyan }
+function Write-Ok([string]$msg) { Write-Host "[OK] $(ConvertTo-JanitorText $msg)" -ForegroundColor Green }
+function Write-Warn([string]$msg) { Write-Host "[!] $(ConvertTo-JanitorText $msg)" -ForegroundColor Yellow }
+function Write-Err([string]$msg) { Write-Host "[X] $(ConvertTo-JanitorText $msg)" -ForegroundColor Red }
+
+function Emit-Frame([bool]$ok, [string]$name, [bool]$skipped, [string]$reason = "") {
+    # The app shows the reason under a failed or skipped stage: in Spanish, and with every
+    # non-ASCII character as \uXXXX so the frame survives whatever code page the pipe uses.
+    $frame = [ordered]@{ ok = $ok; stage = $name; skipped = $skipped }
+    if ($reason) { $frame.reason = ConvertTo-JanitorText $reason }
+    $json = $frame | ConvertTo-Json -Compress
+    $ascii = [System.Text.RegularExpressions.MatchEvaluator]{ param($c) '\u{0:x4}' -f [int][char]$c.Value }
+    [regex]::Replace($json, '[^\x00-\x7F]', $ascii) | Write-Output
+}
+
+function Write-Banner {
+    $rule = "+---------------------------------------------------------+"
+    Write-Host ""
+    Write-Host $rule -ForegroundColor Magenta
+    Write-Host ("|  THE JANITOR - instalador".PadRight(58) + "|") -ForegroundColor Magenta
+    Write-Host $rule -ForegroundColor Magenta
+    Write-Host (("|  " + (Get-JanitorText "Tu agente para toda la tecnolog\u00eda. Sin filtro.")).PadRight(58) + "|") -ForegroundColor Magenta
+    Write-Host $rule -ForegroundColor Magenta
+    Write-Host ""
+}
+
+# Manifest titles (ASCII: the manifest is printed by upstream's ConvertTo-Json as is).
+$script:JanitorStageTitles = @{
+    prerequisites = "Requisitos del sistema"
+    repository = "Descargar Janitor"
+    venv = "Preparar Python"
+    "python-deps" = "Instalar dependencias de Python"
+    config = "Preparar el home de Janitor"
+    products = "Instalar el comando janitor y el TUI"
+    setup = "Elegir el proveedor de IA"
+    gateway = "Servicio en segundo plano"
+    complete = "Terminar de instalar"
+}
+foreach ($janitorStage in $Stages) {
+    if ($script:JanitorStageTitles.ContainsKey($janitorStage.name)) { $janitorStage.title = $script:JanitorStageTitles[$janitorStage.name] }
+}
+
+function Get-JanitorLegacyHomeMessage {
+    return (Get-JanitorText "Alto ah\u00ed: en {0} hay una instalaci\u00f3n antigua de Janitor por terminal (janitor-core). Esta versi\u00f3n parte de cero y no adopta nada viejo, as\u00ed que no toqu\u00e9 nada. Desinstala lo antiguo primero (docs/janitor/desinstalar-instalacion-antigua.md en el repositorio) y vuelve a abrir la app." @($HermesHome))
+}
+
+# Refusals that must come before anything is written, in every stage and the whole run.
+function Invoke-JanitorPreflight {
+    # A driver reading the pipe (the app, CI) gets UTF-8, so the Spanish log lines arrive
+    # intact; a console the user is looking at keeps its code page.
+    if ($script:RunAsFile -and [Console]::IsOutputRedirected) {
+        try { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false) } catch { }
+    }
+    if (Test-Path -LiteralPath (Join-Path $HermesHome 'janitor-core')) { Fail (Get-JanitorLegacyHomeMessage) legacy_home }
+    if ($Channel) { Fail (Get-JanitorText "Janitor sigue solo su canal de versiones, la rama {0}: -Channel no se admite." @($Branch)) other }
+    if ($IncludeDesktop) { Fail "La app de escritorio de Janitor se instala aparte: este instalador no la compila (-IncludeDesktop no se admite)." other }
+}
+
+function Test-JanitorOrigin([string]$Url) {
+    return ("$Url".Trim().ToLowerInvariant() -match '^(https://github\.com/|git@github\.com:|ssh://git@github\.com/)reck74/janitor-agent(\.git)?/?$')
+}
+
+${function:Invoke-UpstreamStageRepository} = ${function:Stage-Repository}
+function Stage-Repository {
+    # An existing checkout of something else is refused before upstream stashes, fetches or
+    # resets it; HERMES_REPO_URL, when set, names the source on purpose (upstream re-points
+    # origin). A checkout git cannot read is left to upstream, which moves it aside.
+    if ((Test-Path -LiteralPath (Join-Path $InstallDir '.git')) -and -not $env:HERMES_REPO_URL) {
+        if (-not (Ensure-Git)) { Fail "no pinned Git artifact for this Windows architecture" unsupported_platform }
+        $ceiling = $env:GIT_CEILING_DIRECTORIES
+        $env:GIT_CEILING_DIRECTORIES = Split-Path -Parent (Get-RealDirectoryPath $InstallDir)
+        try {
+            Invoke-Native { git -C $InstallDir rev-parse --verify HEAD 2>$null } | Out-Null
+            $readable = -not $LASTEXITCODE
+            $origin = "$(Invoke-Native { git -C $InstallDir config --get remote.origin.url 2>$null })".Trim()
+        } finally { $env:GIT_CEILING_DIRECTORIES = $ceiling }
+        if ($readable -and -not (Test-JanitorOrigin $origin)) {
+            $shown = if ($origin) { $origin } else { "sin origin" }
+            Fail (Get-JanitorText "{0} es una copia de git de otro repositorio ({1}), no de Janitor (reck74/Janitor-Agent): no toqu\u00e9 nada. Ap\u00e1rtala o instala en otra carpeta con -InstallDir <ruta>." @($InstallDir, $shown)) dir_not_checkout
+        }
+    }
+    Invoke-UpstreamStageRepository
+}
+
+# Engine code on the checkout's dependency interpreter, from the bootstrap one, the way
+# upstream's source_completion re-enters it (PM's activation environment); the twin of
+# install.sh's JANITOR_ENGINE_PY. "finish" runs janitor/update_child.py's finish step, the
+# tail `janitor update` ends with, and writes its error to the file named next; anything
+# else is passed to that interpreter as arguments. ASCII only (see the block header).
+$script:JanitorEnginePy = @'
+import json, os, subprocess, sys, tempfile
+from pathlib import Path
+root = Path.cwd().resolve()
+sys.path.insert(0, str(root))
+from pm.environments import activation_environment, project_python
+env = activation_environment(root)
+env['HERMES_DISABLE_LAZY_INSTALLS'] = '1'
+python = str(project_python(root))
+def run(*args):
+    return subprocess.call([python, *args], cwd=root, env=env, stdin=subprocess.DEVNULL)
+if sys.argv[1:2] != ['finish']:
+    sys.exit(run(*sys.argv[1:]))
+with tempfile.TemporaryDirectory(prefix='janitor-install-') as tmp:
+    request, result = Path(tmp, 'request.json'), Path(tmp, 'result.json')
+    request.write_text(json.dumps({'schema': 1, 'root': str(root), 'home': os.environ['HERMES_HOME']}), encoding='utf-8')
+    code = run('-I', '-S', '-u', '-X', 'utf8', str(root / 'janitor' / 'update_child.py'), 'finish', str(request), str(result))
+    try:
+        outcome = json.loads(result.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        outcome = {'ok': False, 'error': 'el paso termin\u00f3 con c\u00f3digo %s sin dejar resultado' % code}
+for warning in outcome.get('warnings') or ():
+    print('[!] ' + str(warning), flush=True)
+if not outcome.get('ok'):
+    Path(sys.argv[2]).write_text(str(outcome.get('error') or 'sin detalle'), encoding='utf-8')
+    sys.exit(1)
+'@
+
+function Assert-JanitorEngine {
+    # Checked before anything downloads (Get-BootstrapPython fetches uv) or writes.
+    foreach ($rel in @('pm\lock.json', 'janitor\seed.py', 'janitor\update_child.py')) {
+        if (-not (Test-Path -LiteralPath (Join-Path $InstallDir $rel))) {
+            Fail (Get-JanitorText "Falta el motor de Janitor en {0} (no est\u00e1 {1}): ejecuta antes las etapas anteriores." @($InstallDir, $rel)) other
+        }
+    }
+}
+
+function Invoke-JanitorEngine([string]$Label, [string[]]$EngineArgs) {
+    $bootPy = Get-BootstrapPython
+    $engineCode = "import base64; exec(base64.b64decode('" + [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($script:JanitorEnginePy)) + "'))"
+    Push-Location $InstallDir
+    try {
+        Invoke-Logged $Label { & $bootPy -I -B -X utf8 -c $engineCode @EngineArgs }
+        $engineExit = $LASTEXITCODE
+    } finally {
+        Pop-Location
+    }
+    $global:LASTEXITCODE = $engineExit
+}
+
+${function:Invoke-UpstreamStageConfig} = ${function:Stage-Config}
+function Stage-Config {
+    # Upstream's folders and templates, then the Janitor seed over them (minimal config.yaml
+    # with cli.expose_on_path: false, SOUL.md, skin, .no-bundled-skills; never .env or a
+    # file the user edited). It needs the dependencies (ruamel), so it runs here, after
+    # python-deps, and before products, the first stage that publishes commands.
+    Assert-JanitorEngine
+    Invoke-UpstreamStageConfig
+    Invoke-JanitorEngine (Get-JanitorText "Preparando el home de Janitor") @('-s', '-B', '-X', 'utf8', '-m', 'janitor.seed', '--home', $HermesHome)
+    if ($LASTEXITCODE) {
+        Fail (Get-JanitorText "No se pudo preparar el home de Janitor en {0} (janitor.seed termin\u00f3 con c\u00f3digo {1})" @($HermesHome, $LASTEXITCODE)) seed_failed
+    }
+    Write-Ok (Get-JanitorText "Home de Janitor listo en {0}" @($HermesHome))
+}
+
+# Where `janitor` is published: the same ~/.local/bin as on Linux and macOS. Not
+# $HermesHome\bin: there upstream keeps its own hermes.exe / hermes-acp.exe and re-stages
+# them at every engine start (hermes_cli/main.py -> _install_repair), so that folder must
+# stay off the PATH. Upstream only registers it when new consoles resolve this home, and
+# no Janitor install stores HERMES_HOME for the user, so upstream never does.
+function Get-JanitorCommandDir { return (Join-Path $env:USERPROFILE '.local\bin') }
+
+# $PathValue without $Entry (case-insensitive, trailing separator and %VARS% ignored), or
+# $null when it does not name it.
+function Get-JanitorPathWithout([string]$PathValue, [string]$Entry) {
+    $wanted = $Entry.TrimEnd('\')
+    $items = @("$PathValue" -split ';' | Where-Object { $_ })
+    $kept = @($items | Where-Object { [Environment]::ExpandEnvironmentVariables($_).TrimEnd('\') -ne $wanted })
+    if ($kept.Count -eq $items.Count) { return $null }
+    return ($kept -join ';')
+}
+
+function Remove-JanitorHomeBinFromPath {
+    # Installs before the PM engine put $HermesHome\bin on the User PATH (janitor.exe):
+    # now upstream's hermes*.exe live there.
+    $homeBin = Join-Path $HermesHome 'bin'
+    $cleaned = Get-JanitorPathWithout ([Environment]::GetEnvironmentVariable('Path', 'User')) $homeBin
+    if ($null -ne $cleaned) {
+        [Environment]::SetEnvironmentVariable('Path', $cleaned, 'User')
+        Write-Warn (Get-JanitorText "Quit\u00e9 {0} del PATH de usuario: ah\u00ed el motor guarda sus propios lanzadores. El comando janitor est\u00e1 en {1}" @($homeBin, (Get-JanitorCommandDir)))
+    }
+    $session = Get-JanitorPathWithout $env:Path $homeBin
+    if ($null -ne $session) { $env:Path = $session }
+}
+
+function Stage-Products {
+    # Not upstream's source_completion + Publish-UserCommand: its maintenance (bundled
+    # skills, default plugins, model catalog) and the hermes / hermes-acp commands on the
+    # PATH are what Janitor leaves out. The installer ends the way `janitor update` does
+    # (update_child.py finish: the checkout's own launchers, TUI and web, config migration,
+    # skill catalog, install stamp), then publishes `janitor` with the helper the updater
+    # shares (janitor.seed --link-command) and puts only that folder on the User PATH.
+    Assert-JanitorEngine
+    $errFile = Join-Path ([IO.Path]::GetTempPath()) "janitor-install-$PID-$(Get-Random).txt"
+    try {
+        Invoke-JanitorEngine (Get-JanitorText "Terminando el motor (lanzadores, TUI, web y configuraci\u00f3n)") @('finish', $errFile)
+        if ($LASTEXITCODE) {
+            $detail = ""
+            if (Test-Path -LiteralPath $errFile) { $detail = [IO.File]::ReadAllText($errFile, [Text.Encoding]::UTF8).Trim() }
+            if ($detail) { $detail = ": $detail" }
+            Fail ((Get-JanitorText "No se pudo terminar la instalaci\u00f3n del motor") + $detail) products_build_failed
+        }
+    } finally {
+        Remove-Item -LiteralPath $errFile -Force -ErrorAction SilentlyContinue
+    }
+    $binDir = Get-JanitorCommandDir
+    Invoke-JanitorEngine (Get-JanitorText "Publicando el comando janitor") @('-s', '-B', '-X', 'utf8', '-m', 'janitor.seed', '--link-command', $binDir)
+    if ($LASTEXITCODE -or -not (Test-Path -LiteralPath (Join-Path $binDir 'janitor.cmd'))) {
+        Fail (Get-JanitorText "No se pudo publicar el comando janitor en {0}" @($binDir)) products_build_failed
+    }
+    Remove-JanitorHomeBinFromPath
+    Set-LauncherUserPath $binDir
+    Write-Ok (Get-JanitorText "Comando janitor y TUI listos")
+}
+
+function Stage-Desktop {
+    Fail "La app de escritorio de Janitor se instala aparte: este instalador no la compila." other
+}
+
+function Stage-Setup {
+    # The provider is picked in the app's first start (directive #8); upstream's wizard is not run.
+    if (-not $NonInteractive) { Log "El proveedor de IA se elige al abrir la app; en una terminal: janitor model" }
+}
+
+function Stage-Gateway {
+    # D5 hook, OFF until F10-49. Upstream installs a login task named after Hermes
+    # (-InstallGatewayService: `gateway install --if-missing --start-on-login --no-start-now`)
+    # and saves a refusal with `gateway install --decline` (-NoGatewayService). Janitor's
+    # service must carry the janitor- prefix (directive #5; owner decision D5: on at login by
+    # default, with a switch), so this stage installs and records nothing yet.
+    if ($InstallGatewayService) {
+        $script:StageReason = Get-JanitorText "servicio en segundo plano no instalado: llega con una versi\u00f3n pr\u00f3xima"
+        Write-Warn (Get-JanitorText "El arranque de Janitor al iniciar sesi\u00f3n todav\u00eda no lo instala este instalador")
+    }
+}
+
+${function:Invoke-UpstreamStageComplete} = ${function:Stage-Complete}
+function Stage-Complete {
+    Invoke-UpstreamStageComplete
+    Write-Host ""
+    Write-Host "En una terminal:" -ForegroundColor Cyan
+    Write-Host ("   janitor                  " + (Get-JanitorText "Abre Janitor en la terminal, con las mismas sesiones que la app"))
+    Write-Host ("   janitor config           " + (Get-JanitorText "Ver o cambiar la configuraci\u00f3n"))
+    Write-Host ("   janitor update           " + (Get-JanitorText "Actualiza a la \u00faltima versi\u00f3n publicada"))
+    Write-Host (Get-JanitorText "   Tus archivos: {0} (configuraci\u00f3n, claves y datos); el motor: {1}" @($HermesHome, $InstallDir))
+}
+# Janitor: end
+
 # --- Dot-source guard (part 2: stop before entry) ----------------------------
 # Every function definition above has loaded; now stop before any real work.
 if ($script:IsDotSourced) {
@@ -1768,6 +2121,9 @@ if ($Manifest) {
     @{ protocol_version = 1; stages = $Stages } | ConvertTo-Json -Depth 4 -Compress | Write-Output
     exit 0
 }
+
+# Janitor: every stage and the whole run, before anything is written.
+try { Invoke-JanitorPreflight } catch { Write-Err "$_"; if ($Json) { Emit-Frame $false $Stage $false "$_" }; if ($script:RunAsFile) { exit 1 }; $global:LASTEXITCODE = 1; return }
 
 if ($Stage) {
     # The $Stages table is the single authoritative list: it drives the
