@@ -121,7 +121,7 @@ pulsar uno se abre su página.
   sesiones en él. Si la ficha cambia (un `git pull`, por ejemplo), queda «por revisar» y deja de
   aplicarse hasta que el usuario la acepte otra vez. Editar la ficha no adopta; «Retirar la
   adopción» no borra nada del disco.
-- **Equipo**: agentes que ya existen (pantalla Agentes, `janitor plantillas crear` o «Crear agente
+- **Equipo**: agentes que ya existen (pantalla Plantillas, `janitor plantillas crear` o «Crear agente
   para este proyecto»), cada uno con su rol; por defecto, el principal. Solo ellos reciben la ficha, con su rol, al empezar una
   sesión en el proyecto, y solo ellos se ofrecen para abrirla.
 - **Sesiones**: la página lista las de esa carpeta de todos los agentes; se elige un agente del
@@ -184,7 +184,7 @@ pulsar uno se abre su página.
   uno de los que trae el motor; si ese proveedor necesita clave, el usuario se la configura con
   `janitor -p <agente> model`. Con un proveedor personalizado no copia nada y el agente arranca
   con el modelo preconfigurado de Janitor, sin clave; el plan lo dice antes de crear. Si el nombre ya
-  existe, no lo toca ni lo añade solo: se añade desde «Equipo». La pantalla Agentes y
+  existe, no lo toca ni lo añade solo: se añade desde «Equipo». La pantalla Plantillas y
   `janitor plantillas crear constructor` crean el mismo tipo de agente pero sí copian la clave
   del proveedor del principal, y no lo meten en ningún equipo.
 
