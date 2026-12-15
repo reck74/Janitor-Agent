@@ -1,7 +1,9 @@
 // F8-09 sidebar patches (P18, plan proyectos.md decisions 7.3 and 7.15): one
-// «Proyectos» and Sessions showing every agent by default. Behaviour of the
-// patched store code, evaluated in memory with upstream's own nanostores,
-// persistentAtom and localStorage helpers; read-only on apps/desktop.
+// «Proyectos» and Sessions showing every agent by default; redone on Hermes
+// v1.0.4 by F10-44, which adds the redesign's own upstream projects. Behaviour
+// of the patched store code, evaluated in memory with upstream's own
+// nanostores, persistentAtom, persistStore and localStorage helpers; read-only
+// on apps/desktop.
 
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -31,6 +33,9 @@ const F8_09_IDS = [
   'P18-project-grouping-off',
   'P18-no-palette-projects',
   'P18-no-palette-open-folder-path',
+  'P18-no-agent-new-project',
+  'P18-no-move-to-project-open',
+  'P18-no-move-to-project-close',
   'P18-all-agents-by-default',
   'P18-open-session-keeps-scope'
 ]
@@ -59,6 +64,8 @@ function registerTsHooks() {
 const storage = new Map()
 
 globalThis.window = {
+  // persistentAtom follows machine-level preferences across windows (src/lib/persisted.ts).
+  addEventListener: () => {},
   localStorage: {
     getItem: key => (storage.has(key) ? storage.get(key) : null),
     removeItem: key => void storage.delete(key),
@@ -73,6 +80,7 @@ async function helpers() {
   return {
     nanostores: await import('nanostores'),
     persisted: await import(pathToFileURL(path.join(lib, 'persisted.ts')).href),
+    persistStoreLib: await import(pathToFileURL(path.join(lib, 'persist-store.ts')).href),
     storageLib: await import(pathToFileURL(path.join(lib, 'storage.ts')).href)
   }
 }
@@ -98,17 +106,22 @@ const SHOW_ALL_KEY = 'hermes.desktop.showAllProfiles'
 
 /** profile.ts's $showAllProfiles as the app boots it (atom + its persisting subscribe). */
 async function bootShowAllProfiles(source, stored) {
-  const { nanostores, storageLib } = await helpers()
+  const { nanostores, persistStoreLib, storageLib } = await helpers()
   storage.clear()
 
   if (stored !== undefined) storage.set(SHOW_ALL_KEY, stored)
 
   const decl = source.match(/^export const \$showAllProfiles = .*$/m)[0]
-  const persist = source.match(/^\$showAllProfiles\.subscribe\(.*$/m)[0]
+  const persist = source.match(/^persistStore\(\$showAllProfiles, .*$/m)[0]
 
   const { $showAllProfiles } = run(
     `const SHOW_ALL_PROFILES_STORAGE_KEY = ${JSON.stringify(SHOW_ALL_KEY)}\n${decl}\n${persist}`,
-    { atom: nanostores.atom, persistBoolean: storageLib.persistBoolean, storedBoolean: storageLib.storedBoolean },
+    {
+      atom: nanostores.atom,
+      persistBoolean: storageLib.persistBoolean,
+      persistStore: persistStoreLib.persistStore,
+      storedBoolean: storageLib.storedBoolean
+    },
     ['$showAllProfiles']
   )
 
@@ -254,7 +267,7 @@ const PALETTE = 'src/app/command-palette/index.tsx'
 
 /** The palette's root group list, from the «Ir a» group's end to the registry rows, with `projectGroup` as a marker. */
 function paletteGroupsAfterGoTo(source) {
-  const marker = source.indexOf('      // Registry-contributed rows')
+  const marker = source.indexOf('      commandPaletteGroup(interfaceMode, t, contributedItems),\n')
   assert.ok(marker > 0, 'registry rows marker not found')
   const start = source.lastIndexOf('\n      },\n', marker)
   assert.ok(start > 0, '«Ir a» group end not found')
@@ -301,6 +314,52 @@ test('typing a folder path in ⌘K offers no «abrir carpeta como proyecto»', (
     // Upstream offers the row for the same text.
     assert.equal(paletteFolderRows(upstream(PALETTE), typed).length, 1, typed)
   }
+})
+
+// ── decision 7.3: the redesign's own upstream projects cannot be created ────
+
+/** Renderer files (tests aside) that call `name(`, relative to the app dir. */
+function callers(name) {
+  const found = []
+  const walk = dir => {
+    for (const entry of fs.readdirSync(path.join(APP_DIR, dir), { withFileTypes: true })) {
+      const rel = path.join(dir, entry.name)
+
+      if (entry.isDirectory()) walk(rel)
+      else if (/\.tsx?$/.test(entry.name) && !/\.test\.tsx?$/.test(entry.name) && upstream(rel).includes(`${name}(`)) found.push(rel)
+    }
+  }
+
+  walk('src')
+
+  return found.sort()
+}
+
+test('neither an agent\'s menu nor a session\'s menu offers upstream projects', () => {
+  // Every way into the create-project dialog, plus the store that defines it. A new upstream
+  // entry point fails here until it is hidden too.
+  assert.deepEqual(callers('openPortalCreateProjectDialog'), [
+    'src/app/chat/sidebar/portal/portal-agent-menu.tsx',
+    'src/app/chat/sidebar/session-actions-menu.tsx',
+    'src/store/portal-projects.ts'
+  ])
+
+  const agentMenu = text('src/app/chat/sidebar/portal/portal-agent-menu.tsx')
+
+  assert.match(agentMenu, /\{false && \(\n\s+<kit\.Item onSelect=\{\(\) => openPortalCreateProjectDialog\(/)
+  assert.doesNotMatch(upstream('src/app/chat/sidebar/portal/portal-agent-menu.tsx'), /\{false && \(/)
+
+  // The «Move to project» submenu (classic projects and, in the redesign, «New project…») is
+  // the only door of the session menu into either kind of project.
+  const sessionMenu = text('src/app/chat/sidebar/session-actions-menu.tsx')
+  const open = sessionMenu.indexOf('{false && (\n      <kit.Sub>\n')
+  const trigger = sessionMenu.indexOf('{t.sidebar.projects.moveToProject}')
+  const close = sessionMenu.indexOf('      </kit.Sub>\n      )}\n')
+
+  assert.ok(open > 0 && open < trigger && trigger < close, 'Move to project submenu is not wrapped')
+  assert.ok(sessionMenu.slice(open, close).includes('<PortalMoveToProjectItems'))
+  assert.ok(sessionMenu.slice(open, close).includes('<MoveToProjectItems'))
+  assert.equal(sessionMenu.split('{t.sidebar.projects.moveToProject}').length, 2)
 })
 
 // ── drift: `build.mjs --check` names each of these rules ────────────────────
