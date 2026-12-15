@@ -7,7 +7,8 @@
 // brand: home, AUMID, .exe identity, macOS menu roles (F6-04), P21 Janitor's
 // version in the sidebar / About (brand/app-version.mjs), P22 signed updates
 // of the app itself (brand/app-update.mjs + brand/app-update-patches.mjs, Fase 9),
-// P23 the janitor:// URL scheme (brand/deep-link.mjs).
+// P23 the janitor:// URL scheme (brand/deep-link.mjs), P24 the Webapp's Acceso web
+// card without the public-URL choice (brand/webapp.mjs, F10-48).
 
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -23,6 +24,7 @@ import { STRUCTURAL_PATCHES } from '../brand/patches.mjs'
 import { platformPatches } from '../brand/platforms.mjs'
 import { RELEASE_CHANNEL_PATCHES } from '../brand/release-channel.mjs'
 import { THEME_PATCHES } from '../brand/theme.mjs'
+import { WEBAPP_PATCHES } from '../brand/webapp.mjs'
 
 import { catalogTransform } from './catalog-brand.mjs'
 import { catalogOverridesTransform } from './catalog-overrides.mjs'
@@ -78,6 +80,7 @@ export function allPatches(appDir = DEFAULT_APP_DIR) {
     ...platformPatches(),
     ...APP_VERSION_PATCHES,
     ...APP_UPDATE_PATCHES,
-    ...DEEP_LINK_PATCHES
+    ...DEEP_LINK_PATCHES,
+    ...WEBAPP_PATCHES
   ]
 }
