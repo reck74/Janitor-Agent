@@ -72,6 +72,10 @@ export const APPS = {
     label: 'Honcho',
     description: 'Memoria avanzada: recuerda conversaciones y preferencias entre sesiones.'
   },
+  'janitor-holographic': {
+    label: 'Memoria holographic',
+    description: 'Memoria local opcional, sin Docker ni servidor: instalar, comprobar y deshacer.'
+  },
   'janitor-n8n': {
     label: 'n8n',
     description: 'Automatizaciones: flujos de trabajo entre aplicaciones y servicios.'
@@ -299,9 +303,7 @@ export const SKILLS = {
   'janitor-cleanup': { label: 'Limpieza del equipo', description: 'Libera disco con un plan que apruebas tú; lo borrado va a la papelera.' },
   'janitor-file-organizer': { label: 'Organizar archivos', description: 'Ordena una carpeta por tipo o fecha, y se puede deshacer.' },
   pdf: { label: 'PDF', description: 'Crea, lee, une, rellena y edita PDF, con reconocimiento de texto.' },
-  docx: { label: 'Documentos de Word', description: 'Crea, lee, edita y revisa archivos .docx.' },
-  xlsx: { label: 'Hojas de cálculo', description: 'Crea, lee y edita libros .xlsx y archivos CSV.' },
-  powerpoint: { label: 'Presentaciones', description: 'Crea, lee y edita presentaciones .pptx.' },
+  'microsoft-office': { label: 'Microsoft Office', description: 'Crea, lee y edita documentos de Word, hojas de Excel y presentaciones de PowerPoint.' },
   'document-to-action-items': { label: 'Tareas desde documentos', description: 'Saca obligaciones, plazos y tareas de un documento, citando dónde está cada una.' },
   'weekly-review-planning': { label: 'Revisión semanal', description: 'Repasa compromisos y trabajo parado y arma el plan de la semana.' },
   'grounded-citations': { label: 'Respuestas con fuentes', description: 'Respalda respuestas y documentos con fuentes citadas y comprobables.' },
@@ -319,7 +321,6 @@ export const SKILLS = {
   'test-driven-development': { label: 'Desarrollo guiado por pruebas', description: 'Primero la prueba que falla, luego el código, luego la limpieza.' },
   'google-workspace': { label: 'Google Workspace', description: 'Gmail, Calendar, Drive, Docs y Sheets.' },
   'email-inbox-triage': { label: 'Ordenar el correo', description: 'Prioriza la bandeja de entrada y prepara borradores sin enviar nada solo.' },
-  notion: { label: 'Notion', description: 'Páginas y bases de datos de Notion.' },
   obsidian: { label: 'Obsidian', description: 'Lee, busca, crea y edita notas de tu bóveda de Obsidian.' },
   'computer-use': { label: 'Manejar el escritorio', description: 'Controla aplicaciones del escritorio cuando no hay otra forma.' },
   'apple-notes': { label: 'Notas de Apple', description: 'Crea, busca y edita Notas de Apple.' },
