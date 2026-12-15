@@ -57,6 +57,21 @@ class Overlay:
                 return touchpoint.id
         return None
 
+    def lost_touchpoints(self, changed_paths: Iterable[str]) -> list[tuple[str, str]]:
+        """Declared touchpoint files that do not differ from upstream: ``(id, pattern)``.
+
+        A touchpoint is an edit of an upstream file, so its file must be among the changed
+        paths. One that is not was lost in a merge (upstream's side taken, edit not re-applied)
+        while its declaration kept saying it was there.
+        """
+        changed = list(changed_paths)
+        return [
+            (touchpoint.id, pattern)
+            for touchpoint in self.touchpoints
+            for pattern in touchpoint.files
+            if not any(glob_match(path, pattern) for path in changed)
+        ]
+
     def undeclared(self, changed_paths: Iterable[str]) -> list[str]:
         return sorted(p for p in set(changed_paths) if self.owner_of(p) is None)
 
@@ -149,10 +164,20 @@ def _cmd_check(args: argparse.Namespace) -> int:
         print("  Fetch upstream first: git fetch upstream --tags", file=sys.stderr)
         return 2
     undeclared = overlay.undeclared(paths)
+    lost = overlay.lost_touchpoints(paths)
     print(f"Overlay check against {base}: {len(paths)} changed paths")
+    if lost:
+        print(f"✗ {len(lost)} declared touchpoint file(s) are identical to upstream:")
+        for touchpoint_id, pattern in lost:
+            print(f"  {touchpoint_id}: {pattern}")
+        print(
+            "A merge took upstream's version and the fork's edit was never re-applied "
+            "(`merge: reapply`). Re-apply it, or drop the entry if it is no longer needed."
+        )
     if not undeclared:
-        print("✓ every divergence is fork-owned or a declared touchpoint")
-        return 0
+        if not lost:
+            print("✓ every divergence is fork-owned or a declared touchpoint")
+        return 1 if lost else 0
     print(f"✗ {len(undeclared)} undeclared divergence(s):")
     for path in undeclared:
         print(f"  {path}")

@@ -568,6 +568,60 @@ def _ignore_hangup(gateway_mode: bool) -> Callable[[], None]:
     return restore
 
 
+class _Cancelled(KeyboardInterrupt):
+    """SIGTERM (or SIGHUP outside ``--gateway``): an orderly cancellation, like Ctrl-C."""
+
+
+def _set_handlers(handlers: dict) -> dict:
+    """Install ``{signum: handler}``; returns the previous handlers (empty off the main thread)."""
+    import signal
+
+    previous: dict = {}
+    for signum, handler in handlers.items():
+        try:
+            previous[signum] = signal.signal(signum, handler)
+        except ValueError:  # not the main thread: signals stay as they are
+            break
+    return previous
+
+
+class _CancellationSignals:
+    """While the update runs, SIGTERM (and SIGHUP outside ``--gateway``, where it is ignored)
+    cancel it the way Ctrl-C does, so the rollback and the gateway resume still run."""
+
+    def __init__(self, gateway_mode: bool) -> None:
+        import signal
+
+        def cancel(signum, _frame):
+            raise _Cancelled
+
+        names = ["SIGTERM"] + ([] if gateway_mode else ["SIGHUP"])
+        self._handlers = {getattr(signal, n): cancel for n in names if hasattr(signal, n)}
+        self._previous: dict = {}
+
+    def __enter__(self):
+        self._previous = _set_handlers(self._handlers)
+        return self
+
+    def __exit__(self, *_exc) -> None:
+        _set_handlers(self._previous)
+
+
+class _Shielded:
+    """Cleanup (rollback, gateway resume) runs to the end: a second Ctrl-C or a SIGTERM
+    during it is ignored. Children started meanwhile inherit the ignored disposition."""
+
+    def __enter__(self):
+        import signal
+
+        names = ("SIGINT", "SIGTERM", "SIGHUP")
+        self._previous = _set_handlers({getattr(signal, n): signal.SIG_IGN for n in names if hasattr(signal, n)})
+        return self
+
+    def __exit__(self, *_exc) -> None:
+        _set_handlers(self._previous)
+
+
 # ---------------------------------------------------------------------------
 # Stash
 # ---------------------------------------------------------------------------
@@ -611,22 +665,63 @@ def _drop_stash_refs(root: Path, sha: str) -> None:
             _git(root, "update-ref", "-d", name)
 
 
-def _restore_stash(root: Path, sha: str) -> bool:
-    """Re-apply a stash by its commit; on a conflict it stays saved and the user is told how."""
-    if not _git_ok(root, "cat-file", "-e", f"{sha}^{{commit}}"):
-        print(f" ⚠ No aparece la copia apartada de tus cambios locales ({sha[:10]}). Búscala con `git stash list`.")
+def _tree_is_clean(root: Path) -> bool:
+    status = _git(root, "status", "--porcelain")
+    return status.returncode == 0 and not status.stdout.strip()
+
+
+def _stash_ref_of(root: Path, sha: str) -> Optional[str]:
+    refs = _git_out(root, "for-each-ref", "--format=%(refname) %(objectname)", "refs/janitor/update-stash/") or ""
+    for line in refs.splitlines():
+        name, _, value = line.partition(" ")
+        if value == sha:
+            return name
+    return None
+
+
+def _report_saved_stashes(root: Path, shas: list[str]) -> None:
+    """Where each saved copy of the user's changes is, and how to get it back."""
+    for sha in shas:
+        ref = _stash_ref_of(root, sha)
+        where = f" (guardado en {ref})" if ref else ""
+        print(f"   git stash apply {sha}{where}")
+
+
+def _apply_stashes(root: Path, shas: list[str]) -> bool:
+    """Re-apply the user's saved changes, oldest first, all or nothing.
+
+    Runs only on a clean tree (the caller saved whatever was there in a stash of its own),
+    so undoing a half-applied set never touches an unsaved change. Nothing is dropped from
+    the stash list, nor its ``refs/janitor/update-stash/`` ref deleted, until every stash
+    applied; on any failure the tree goes back to clean and every stash stays saved.
+    """
+    if not shas:
+        return True
+    present = [sha for sha in shas if _git_ok(root, "cat-file", "-e", f"{sha}^{{commit}}")]
+    for sha in shas:
+        if sha not in present:
+            print(f" ⚠ No aparece la copia apartada de tus cambios locales ({sha[:10]}). Búscala con `git stash list`.")
+    if not _tree_is_clean(root):
+        print(" ⚠ El motor tiene cambios sin guardar: no se reaplican tus cambios apartados encima.\n"
+              "   Siguen guardados; recupéralos cuando quieras con:")
+        _report_saved_stashes(root, present)
         return False
     print(" → Reaplicando tus cambios locales...")
-    if not _git_ok(root, "stash", "apply", sha):
-        print(" ⚠ Tus cambios locales chocan con la versión nueva y siguen guardados.\n"
-              f"   Recupéralos con `git stash apply {sha}`.")
-        _git(root, "reset", "--hard", "HEAD")  # leave the tree as the update left it, not half-applied
-        return False
-    selector = _stash_selector(root, sha)
-    if selector:
-        _git(root, "stash", "drop", selector)
-    _drop_stash_refs(root, sha)
-    return True
+    for sha in present:
+        if not _git_ok(root, "stash", "apply", sha):
+            # The tree was clean before the first apply: resetting it drops only what the
+            # applies wrote, and every stash is still saved.
+            _git(root, "reset", "--hard", "HEAD")
+            _git(root, "clean", "-fd")
+            print(" ⚠ Tus cambios locales chocan con esta versión y siguen guardados. Recupéralos con:")
+            _report_saved_stashes(root, present)
+            return False
+    for sha in present:
+        selector = _stash_selector(root, sha)
+        if selector:
+            _git(root, "stash", "drop", selector)
+        _drop_stash_refs(root, sha)
+    return len(present) == len(shas)
 
 
 def _park_stash(sha: str) -> None:
@@ -681,9 +776,9 @@ def _installed_version(project_root: Path) -> Optional[str]:
         return None
     if not isinstance(raw, str) or not raw:
         return None
-    from janitor.version import display_version
-
-    return display_version(raw)
+    # janitor.version.display_version's rule, inline: the parent never imports code the
+    # pull brought (this runs after the commit point).
+    return raw.replace("+", "-", 1)
 
 
 def _validate_janitor_files_syntax(root: Path) -> tuple[bool, Optional[str], Optional[str]]:
@@ -734,6 +829,8 @@ class _Updater:
         self.committed = False
         self.moved = False
         self.contract_before: Optional[int] = None
+        self.rollback_result: Optional[str] = None  # verified | code_only | failed
+        self._stash_count = 0
 
     # -- persistence ---------------------------------------------------------
 
@@ -750,27 +847,66 @@ class _Updater:
             return _run_child(step, self.root, payload, python=self.launch.get("python"), env=self.launch["env"])
         return _run_child(step, self.root, payload)
 
+    def _guard_tree(self, phase: Optional[str] = None) -> Optional[str]:
+        """Save whatever is in the tree (tracked or not) in a stash with a stable ref,
+        recorded in the transaction BEFORE anything destructive (``reset --hard``, a
+        checkout to another commit) runs. Raises CalledProcessError if it cannot save."""
+        assert self.tx is not None
+        ref = _stash_ref_name(self.run_id, self._stash_count)
+        sha = _local_stash(self.root, ref)
+        if sha:
+            self._stash_count += 1
+            changes: dict = {"stashes": [sha, *self.tx.get("stashes", [])]}
+            if phase:
+                changes["phase"] = phase
+            self._save(**changes)
+        return sha
+
     # -- the run -------------------------------------------------------------
 
     def run(self) -> int:
         print("⚕ Actualizando Janitor...")
         print()
         _engine_signal_path().unlink(missing_ok=True)
-        try:
-            resolved = self._resolve_pending()
-            if resolved is not None:
-                return resolved
-            return self._update()
-        except KeyboardInterrupt:
-            print("\n✗ Actualización cancelada.")
-            return self._after_failure(130)
-        except subprocess.CalledProcessError as exc:
-            cmd = " ".join(str(p) for p in exc.cmd) if isinstance(exc.cmd, (list, tuple)) else exc.cmd
-            print(f"\n✗ La actualización falló en un paso interno ({cmd}).")
-            return self._after_failure(1)
-        except OSError as exc:
-            print(f"\n✗ La actualización falló: {exc}")
-            return self._after_failure(1)
+        with _CancellationSignals(self.gateway_mode):
+            try:
+                resolved = self._resolve_pending()
+                if resolved is not None:
+                    return resolved
+                return self._update()
+            except KeyboardInterrupt:
+                print("\n✗ Actualización cancelada.")
+                return self._cleanup(130)
+            except subprocess.CalledProcessError as exc:
+                cmd = " ".join(str(p) for p in exc.cmd) if isinstance(exc.cmd, (list, tuple)) else exc.cmd
+                print(f"\n✗ La actualización falló en un paso interno ({cmd}).")
+                return self._cleanup(1)
+            except Exception as exc:  # health: allow BLE001 -- any failure still rolls back and resumes the gateways
+                print(f"\n✗ La actualización falló: {exc}")
+                return self._cleanup(1)
+            finally:
+                self._ensure_resumed()
+
+    def _cleanup(self, code: int) -> int:
+        """The rollback (or pending record) of a run that stopped half-way, shielded from a
+        second cancellation. If it cannot finish, the transaction stays for the next run."""
+        with _Shielded():
+            try:
+                return self._after_failure(code)
+            except BaseException as exc:  # health: allow BLE001 -- the next `janitor update` resolves what is recorded
+                print(f"  ⚠ No se pudo terminar de deshacer la actualización ({type(exc).__name__}: {exc}).")
+                print("  Queda registrada: el próximo `janitor update` la resuelve antes de nada.")
+                return code
+
+    def _ensure_resumed(self) -> None:
+        """Whatever way the run ends, gateways it paused do not stay paused."""
+        if not self.tx or not self.tx.get("gateway"):
+            return
+        with _Shielded():
+            try:
+                self._resume_paused()
+            except BaseException as exc:  # health: allow BLE001 -- reported; the next run resumes the recorded pause
+                print(f"  ⚠ No se pudieron reanudar los gateways pausados ({exc}): arráncalos con `janitor gateway start`.")
 
     def _after_failure(self, code: int) -> int:
         """An interrupted or crashed run: roll back before the commit point, leave the rest
@@ -838,9 +974,7 @@ class _Updater:
         if moving:
             if not self._prepare(pause=not self.no_restart):
                 return self._roll_back(1)
-            stash = _local_stash(root, _stash_ref_name(self.run_id, len(self.tx["stashes"])))
-            if stash:
-                self._save(phase="stashed", stashes=[stash, *self.tx["stashes"]])
+            self._guard_tree(phase="stashed")
         if _symbolic_head(root) != f"refs/heads/{self.branch}":
             self._attach(head)
         if moving:
@@ -986,6 +1120,7 @@ class _Updater:
             ref = f"refs/janitor/rescue/{self.run_id}-diverged"
             _git(root, "update-ref", ref, head)
             self._save(rescue_refs=[*self.tx["rescue_refs"], ref])
+        self._guard_tree()
         result = _git(root, "reset", "--hard", target)
         if result.returncode == 0:
             return True
@@ -1004,66 +1139,123 @@ class _Updater:
 
     # -- rollback ------------------------------------------------------------
 
+    def _rescue(self, name: str, sha: Optional[str], keep: Optional[str]) -> None:
+        """Save ``sha`` under ``refs/janitor/rescue/`` when moving the branch to ``keep`` would
+        leave it without a ref (not on ``origin/<branch>`` and not behind ``keep``)."""
+        assert self.tx is not None
+        branch = self.tx.get("branch") or self.branch
+        if not sha or sha == keep:
+            return
+        if _git_ok(self.root, "merge-base", "--is-ancestor", sha, f"refs/remotes/origin/{branch}"):
+            return
+        if keep and _git_ok(self.root, "merge-base", "--is-ancestor", sha, keep):
+            return
+        ref = f"refs/janitor/rescue/{self.run_id}-{name}"
+        _git(self.root, "update-ref", ref, sha, check=True)
+        self._save(rescue_refs=[*(self.tx.get("rescue_refs") or []), ref])
+        print(f"  ℹ Commits locales guardados en {ref}.")
+
+    def _back_to_pre(self, pre: str) -> bool:
+        """The channel branch at ``pre``, checked out, whatever HEAD was (detached, another
+        branch, the new commit). The tree is already saved (``_guard_tree``)."""
+        assert self.tx is not None
+        root = self.root
+        branch = self.tx.get("branch") or self.branch
+        head = _head(root)
+        self._rescue("rollback-head", head, pre)
+        self._rescue("rollback-tip", _git_out(root, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}"), pre)
+        if _symbolic_head(root) == f"refs/heads/{branch}":
+            result = _git(root, "reset", "--hard", pre) if head != pre else None
+        else:
+            result = _git(root, "switch", "-C", branch, pre)
+            _git(root, "branch", f"--set-upstream-to=origin/{branch}", branch)
+        if result is not None and result.returncode != 0:
+            print(f"  {_DETAIL_PREFIX}{_first_line(result.stderr)}")
+            return False
+        return _head(root) == pre and _symbolic_head(root) == f"refs/heads/{branch}"
+
+    def _verify_previous(self) -> tuple[list[str], bool]:
+        """Re-select the previous generation and start the previous version. Returns the
+        problems and whether the selection it ran on is the one recorded before the update."""
+        assert self.tx is not None
+        tx = self.tx
+        moved_or_synced = tx.get("phase") in ("moving", "syncing", "rollback_pending")
+        restored = self._child("sync" if moved_or_synced else "state", {}, dependencies=False)
+        if not restored.get("ok"):
+            return [f"no se pudo volver a seleccionar el entorno anterior ({restored.get('error')})"], False
+        self.launch = {"python": restored.get("python"), "env": restored.get("env")}
+        expected = tx.get("selection")
+        if expected is not None and restored.get("selection") != expected:
+            return ["el entorno de dependencias no es el de antes"], True
+        # Unknown before the update: the generation selected now is the one the previous
+        # version gets, and starting on it is the check.
+        probe = self._child("probe", {"selection": restored.get("selection")}, dependencies=True)
+        if not probe.get("ok"):
+            return [f"la versión anterior no arranca ({probe.get('error')})"], expected is not None
+        return [], expected is not None
+
     def _roll_back(self, code: int) -> int:
-        """Back to the previous commit, generation and running gateways; say "como estaba"
-        only when SHA, branch, selection and a start of the previous version are verified."""
+        """Back to the previous commit on the channel branch, the previous generation and the
+        running gateways. "Como estaba" only when SHA, branch, generation, a start of the
+        previous version and the user's changes are all back. Never resets an unsaved change.
+
+        Sets ``rollback_result``: ``verified``, ``code_only`` (the code is back, something
+        else could not be checked) or ``failed`` (the code could not be put back)."""
         tx = self.tx
         assert tx is not None
         root, pre = self.root, tx.get("pre")
-        moved_or_synced = tx.get("phase") in ("moving", "syncing", "rollback_pending")
         print("→ Volviendo a la versión anterior...")
-        git_ok = bool(pre)
-        if pre and _head(root) != pre:
-            result = _git(root, "reset", "--hard", pre)
-            git_ok = result.returncode == 0
-            if not git_ok:
-                print(f"  {_DETAIL_PREFIX}{_first_line(result.stderr)}")
-        on_branch = _symbolic_head(root) == f"refs/heads/{tx.get('branch') or self.branch}"
         problems: list[str] = []
+        known_selection = True
+        try:
+            self._guard_tree()
+            git_ok = bool(pre) and self._back_to_pre(pre)
+        except subprocess.CalledProcessError as exc:
+            print(f"  {_DETAIL_PREFIX}{_first_line(exc.stderr or '') or exc}")
+            print("  No se pudieron apartar tus cambios locales: no se tocó el código.")
+            git_ok = False
         if git_ok:
-            step = "sync" if moved_or_synced else "state"
-            restored = self._child(step, {}, dependencies=False)
-            if restored.get("ok"):
-                self.launch = {"python": restored.get("python"), "env": restored.get("env")}
-                if tx.get("selection") is None:
-                    problems.append("no se sabe qué entorno de dependencias había antes")
-                elif restored.get("selection") != tx["selection"]:
-                    problems.append("el entorno de dependencias no es el de antes")
-                else:
-                    probe = self._child("probe", {"selection": tx["selection"]}, dependencies=True)
-                    if not probe.get("ok"):
-                        problems.append(f"la versión anterior no arranca ({probe.get('error')})")
+            problems, known_selection = self._verify_previous()
+            stashes = list(reversed(tx.get("stashes") or []))
+            if _apply_stashes(root, stashes):
+                self._save(stashes=[])
             else:
-                problems.append(f"no se pudo volver a seleccionar el entorno anterior ({restored.get('error')})")
-            if not on_branch:
-                problems.append(f"el motor no quedó en la rama '{tx.get('branch')}'")
-            for sha in list(tx.get("stashes") or []):
-                if _restore_stash(root, sha):
-                    tx["stashes"].remove(sha)
+                problems.append("tus cambios locales no se pudieron reaplicar (siguen guardados, ver arriba)")
         self._resume_paused()
-        verified = git_ok and not problems
-        if verified:
+        if git_ok and not problems:
+            self.rollback_result = "verified"
             _clear_transaction(root)
             _clear_incomplete_marker()
-            print(_ROLLED_BACK_VERIFIED)
+            if known_selection:
+                print(_ROLLED_BACK_VERIFIED)
+            else:
+                print("✗ No se instaló la versión nueva. Se volvió a la versión anterior y arranca; "
+                      "no se pudo comprobar que su entorno de dependencias sea el de antes de actualizar.")
             if code == 1:
                 print("  Vuelve a ejecutar `janitor update` más tarde.")
             return code
+        self.rollback_result = "code_only" if git_ok else "failed"
         self._save(phase="rollback_pending")
         _write_incomplete_marker("rollback", next(iter(tx.get("stashes") or []), None))
         if git_ok:
             assert pre is not None  # git_ok implies a recorded previous commit
             print(f"✗ No se instaló la versión nueva. El código volvió a la versión anterior "
-                  f"({pre[:10]}), pero {'; '.join(problems)}.")
-            print("  Queda pendiente: el próximo `janitor update` termina de repararlo antes de nada.")
+                  f"({pre[:10]}, rama '{tx.get('branch') or self.branch}'), pero {'; '.join(problems)}.")
+            print("  El próximo `janitor update` lo vuelve a comprobar y sigue con la actualización.")
         else:
-            print("✗ No se pudo volver a la versión anterior. Recupérala con:")
-            print(f"    cd {root} && git reset --hard {pre or '<versión-anterior>'}")
-            print("  Después vuelve a ejecutar `janitor update`.")
+            print("✗ No se pudo volver a la versión anterior.")
+            if tx.get("stashes"):
+                print("  Tus cambios locales están guardados en:")
+                _report_saved_stashes(root, list(reversed(tx["stashes"])))
+            print("  Vuelve a ejecutar `janitor update` cuando lo hayas revisado.")
         return code
 
     def _resolve_pending(self) -> Optional[int]:
-        """Settle the transaction a previous run left before anything else; ``None`` to go on."""
+        """Settle the transaction a previous run left before anything else; ``None`` to go on.
+
+        A rollback that put the code back but could not verify the rest never blocks the
+        update for good: this run goes on towards the new version, carrying what is still
+        saved. Only a rollback whose code could not be put back stops here."""
         tx = _read_transaction(self.root)
         legacy = _read_legacy_marker_stash()
         if tx is None:
@@ -1082,26 +1274,34 @@ class _Updater:
             return None
         self.tx = tx
         rolled = self._roll_back(1)
-        if _read_transaction(self.root) is not None:
+        if self.rollback_result == "failed":
             return rolled
+        if self.rollback_result == "code_only":
+            print("→ Se sigue con la actualización.")
+            self.carried = {"stashes": self.tx.get("stashes") or [], "gateway": self.tx.get("gateway"),
+                            "paused": self.tx.get("paused") or []}
         self.tx = None
         self.launch = None
+        self.rollback_result = None
         print()
         return None
 
     # -- after the commit point ---------------------------------------------
 
     def _settle_stashes(self) -> bool:
-        """Re-apply (or park) every stash this run holds, its own first. True on a conflict."""
+        """Re-apply (or park) the user's saved changes, all or nothing; True when they could
+        not be re-applied (they stay saved, and the user is told where)."""
         assert self.tx is not None  # recorded by _begin (or _resolve_pending) before any step
-        failed = False
-        for sha in list(self.tx.get("stashes") or []):
-            if self.keep_stash:
+        if not self.tx.get("stashes"):
+            return False
+        if self.keep_stash:
+            for sha in reversed(self.tx["stashes"]):
                 _park_stash(sha)
-            elif not _restore_stash(self.root, sha):
-                failed = True
-            self.tx["stashes"].remove(sha)
-            self._save()
+            self._save(stashes=[])
+            return False
+        self._guard_tree()  # edits made while the update ran are saved first, never reset away
+        failed = not _apply_stashes(self.root, list(reversed(self.tx["stashes"])))
+        self._save(stashes=[])
         return failed
 
     def _resume_paused(self) -> None:

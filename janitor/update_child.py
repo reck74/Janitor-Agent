@@ -196,24 +196,33 @@ def step_sync(root: Path, request: dict) -> dict:
 
 def step_prepare(root: Path, request: dict) -> dict:
     """Backup, then pause. A pause that cannot finish is upstream's protection, not a gate:
-    it restarts what it stopped and the update goes on; only a refusal stops the update."""
+    it restarts what it stopped and the update goes on; only a refusal stops the update.
+
+    Once ``arm_pause`` returned a token, the result carries it whatever happens next (an
+    exception in the pause or after it included): the parent records it and resumes what
+    it names; a step that died without it would leave those gateways stopped."""
     result: dict = {"ok": True, "token": None, "backup": None}
-    if request.get("backup_args") is not None:
-        import argparse
+    refused = None
+    try:
+        if request.get("backup_args") is not None:
+            import argparse
 
-        from hermes_cli.update_cmd_maint import _run_pre_update_backup
+            from hermes_cli.update_cmd_maint import _run_pre_update_backup
 
-        result["backup"] = _run_pre_update_backup(argparse.Namespace(**request["backup_args"]))
-    if request.get("pause"):
-        from hermes_cli import update_cmd_posix_pause as posix
-        from hermes_cli.update_cmd_windows import _pause_windows_gateways_for_update
+            result["backup"] = _run_pre_update_backup(argparse.Namespace(**request["backup_args"]))
+        if request.get("pause"):
+            from hermes_cli import update_cmd_posix_pause as posix
+            from hermes_cli.update_cmd_windows import _pause_windows_gateways_for_update
 
-        token = _pause_windows_gateways_for_update() or posix.arm_pause(no_gateway_restart=False)
-        refused = posix.pause_at_commit_point() if token and token.get("platform") == "posix" else None
-        result["token"] = token
-        result["paused"] = _paused_entries(token)
-        if refused:
-            raise StepFailed("gateway_pause", f"no se pudieron pausar los gateways: {refused}")
+            result["token"] = _pause_windows_gateways_for_update() or posix.arm_pause(no_gateway_restart=False)
+            token = result["token"]
+            refused = posix.pause_at_commit_point() if token and token.get("platform") == "posix" else None
+    except Exception as exc:  # health: allow BLE001 -- the token must reach the parent; the failure is reported by name
+        result.update(ok=False, failed_step="prepare", error=f"{type(exc).__name__}: {exc}")
+    finally:
+        result["paused"] = _paused_entries(result.get("token"))  # the pause fills the token in place
+    if refused:
+        result.update(ok=False, failed_step="gateway_pause", error=f"no se pudieron pausar los gateways: {refused}")
     return result
 
 

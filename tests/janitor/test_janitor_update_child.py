@@ -166,10 +166,28 @@ def test_prepare_pauses_and_returns_what_resume_needs(monkeypatch, tmp_path):
 def test_a_refused_pause_stops_the_update_but_returns_the_token(monkeypatch, tmp_path):
     _fake_pause(monkeypatch, refused="no")
 
-    with pytest.raises(uc.StepFailed) as exc:
-        uc.step_prepare(tmp_path, {"pause": True, "backup_args": None})
+    result = uc.step_prepare(tmp_path, {"pause": True, "backup_args": None})
 
-    assert exc.value.failed_step == "gateway_pause"
+    assert result["ok"] is False and result["failed_step"] == "gateway_pause"
+    assert result["token"]["platform"] == "posix" and result["paused"]
+
+
+def test_a_pause_that_raises_after_arming_still_returns_the_token(monkeypatch, tmp_path):
+    """Review F10-52 #8: a stop half done must reach the parent, which resumes it."""
+    _fake_pause(monkeypatch)
+
+    def stop_then_crash():
+        token = sys.modules["hermes_cli.update_cmd_posix_pause"].arm_pause(no_gateway_restart=False)
+        token["posix_units"].append({"pid": 10, "home": "/h2", "unit": "hermes-gateway-2.service"})
+        raise RuntimeError("systemctl desapareció")
+
+    sys.modules["hermes_cli.update_cmd_posix_pause"].pause_at_commit_point = stop_then_crash
+
+    result = uc.step_prepare(tmp_path, {"pause": True, "backup_args": None})
+
+    assert result["ok"] is False and result["failed_step"] != "gateway_pause"
+    assert "systemctl desapareció" in result["error"]
+    assert [entry["pid"] for entry in result["paused"]] == [9, 10]
 
 
 def test_prepare_without_pause_touches_no_gateway(monkeypatch, tmp_path):

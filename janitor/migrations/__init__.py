@@ -40,11 +40,82 @@ def pending(home: Optional[Path] = None) -> bool:
     return read_layout_version(home or janitor_home()) < LAYOUT_VERSION
 
 
+LOCK_NAME = ".layout-migration.lock"
+
+
+class MigrationLock:
+    """Exclusive lock on ``<home>/.layout-migration.lock`` while a migration plans, writes
+    and stamps: the launcher, the app's backend and ``janitor update`` may all start one at
+    once. A kernel lock (``flock`` / ``msvcrt.locking``), released if the holder dies;
+    never waits. ``acquired`` says whether this process holds it."""
+
+    def __init__(self, home: Path) -> None:
+        self.path = Path(home) / LOCK_NAME
+        self.acquired = False
+        self._fd: Optional[int] = None
+
+    def __enter__(self) -> MigrationLock:
+        import os
+
+        try:
+            self._fd = os.open(self.path, os.O_RDWR | os.O_CREAT, 0o600)
+        except OSError:
+            return self
+        try:
+            if sys.platform == "win32":
+                import msvcrt
+
+                msvcrt.locking(self._fd, msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(self._fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            os.close(self._fd)
+            self._fd = None
+            return self
+        self.acquired = True
+        return self
+
+    def __exit__(self, *_exc) -> None:
+        import os
+
+        if self._fd is None:
+            return
+        try:
+            if sys.platform == "win32":
+                import msvcrt
+
+                os.lseek(self._fd, 0, os.SEEK_SET)
+                msvcrt.locking(self._fd, msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(self._fd, fcntl.LOCK_UN)
+        finally:
+            os.close(self._fd)
+            self._fd = None
+            self.acquired = False
+
+
 def run(home: Optional[Path] = None, *, dry_run: bool = False, out: Out = print) -> Optional[Path]:
-    """Bring ``home`` to the current layout. Returns the backup dir, if one was made."""
+    """Bring ``home`` to the current layout. Returns the backup dir, if one was made.
+
+    Under :class:`MigrationLock`: a process that cannot take it (another one is migrating
+    this home) neither writes nor stamps, and says so. A dry run takes no lock."""
+    home = home or janitor_home()
+    if dry_run:
+        return _run(home, dry_run=True, out=out)
+    with MigrationLock(home) as lock:
+        if not lock.acquired:
+            out(f"Otro proceso está poniendo al día {home}: no toco nada.")
+            return None
+        return _run(home, dry_run=False, out=out)
+
+
+def _run(home: Path, *, dry_run: bool, out: Out) -> Optional[Path]:
     from janitor.migrations import backup, v3
 
-    home = home or janitor_home()
     plan = v3.build_plan(home)
     writes = plan.to_write
     current = max(read_layout_version(home), BASELINE)

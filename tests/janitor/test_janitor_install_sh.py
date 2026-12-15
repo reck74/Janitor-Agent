@@ -27,6 +27,7 @@ import pytest
 import hermes_yaml as yaml
 
 from janitor.home import ASSETS_ROOT
+from janitor.seed import COMMAND_MARKER
 from janitor.release_channel import RELEASE_BRANCH
 from tests.janitor.install_sh_harness import (
     INSTALL_SH,
@@ -477,6 +478,7 @@ def _gateway_stage(tmp_path, *extra, status: str = "", install_code: int = 0, la
     if launcher:
         write_fakes(tmp_path / ".local" / "bin", {"janitor": (
             "#!/bin/sh\n"
+            f"{COMMAND_MARKER}\n"  # the command this install published (janitor.seed)
             f'echo "$*" >> "{calls}"\n'
             f'if [ "$2" = service-status ]; then cat "{answer}"; exit 0; fi\n'
             'if [ "$2" = install ] && [ "$3" = --if-missing ]; then echo "Gateway service installed"; '
@@ -630,3 +632,65 @@ def test_failed_stage_reasons_are_spanish(tmp_path):
     frame = stage_frame(sourced.stdout)
     assert frame == {"ok": False, "stage": "venv", "skipped": False,
                      "reason": "la etapa falló (código de salida 3)"}, sourced.stdout + sourced.stderr
+
+
+# ── review F10-52: never someone else's janitor, never ~/.hermes, never backwards ──
+
+
+def test_gateway_stage_never_runs_a_janitor_this_install_did_not_publish(tmp_path):
+    """#10: a foreign ~/.local/bin/janitor fails the stage, in Spanish, and is not executed."""
+    install = engine_checkout(tmp_path)
+    ran = tmp_path / "foreign-ran"
+    write_fakes(tmp_path / ".local" / "bin", {"janitor": f'#!/bin/sh\ntouch "{ran}"\nexit 0\n'})
+
+    result = stage(tmp_path, "gateway", install, tmp_path / ".janitor")
+
+    frame = stage_frame(result.stdout)
+    assert frame["ok"] is False and "no es el comando janitor de esta instalación" in frame["reason"], frame
+    assert not ran.exists()
+
+
+def test_an_inherited_install_dir_is_ignored(tmp_path):
+    """#11: HERMES_INSTALL_DIR (a Hermes user's) never chooses where Janitor installs."""
+    origin = Origin(tmp_path)
+    tip = origin.release("1")
+
+    result = run_sh(tmp_path, "--stage", "repository", "--non-interactive", "--json",
+                    "--hermes-home", str(tmp_path / ".janitor"),
+                    env={"HERMES_REPO_URL": str(origin.bare),
+                         "HERMES_INSTALL_DIR": str(tmp_path / ".hermes" / "hermes-agent")})
+
+    _ok(result, "repository")
+    assert _checkout_state(tmp_path / ".janitor" / "hermes-agent")[0] == tip
+    assert not (tmp_path / ".hermes").exists()
+
+
+@pytest.mark.parametrize("where", ["dir", "home"])
+def test_nothing_is_installed_inside_dot_hermes(tmp_path, where):
+    """#11: neither the engine nor the Janitor home may live in ~/.hermes."""
+    hermes = tmp_path / ".hermes"
+    args = (["--dir", str(hermes / "hermes-agent"), "--hermes-home", str(tmp_path / ".janitor")] if where == "dir"
+            else ["--dir", str(tmp_path / "engine"), "--hermes-home", str(hermes / "janitor")])
+
+    result = run_sh(tmp_path, "--stage", "repository", "--non-interactive", "--json", *args)
+
+    frame = stage_frame(result.stdout)
+    assert frame["ok"] is False and "dentro de ~/.hermes" in frame["reason"], frame
+    assert not hermes.exists()
+
+
+def test_a_rerun_without_a_commit_never_takes_an_engine_ahead_of_stable_back(tmp_path):
+    """#12: a checkout on another branch already past origin/stable keeps its version."""
+    origin = Origin(tmp_path)
+    origin.release("1")
+    _ok(_repository(tmp_path, origin), "repository")
+    install = tmp_path / ".janitor" / "hermes-agent"
+    ahead = origin.unreleased("main only")
+    _git("fetch", "-q", "origin", cwd=install)
+    _git("checkout", "-q", "-b", "main", ahead, cwd=install)
+
+    result = _repository(tmp_path, origin)
+
+    _ok(result, "repository")
+    assert _checkout_state(install) == (ahead, f"refs/heads/{RELEASE_BRANCH}")
+    assert "no se baja de versión" in result.stdout

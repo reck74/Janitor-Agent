@@ -36,6 +36,7 @@ fork_paths:
   - scripts/verify-firecrawl-pgcron.sh
   # Janitor's half of the desktop update hand-off, sourced by posix.sh (plan Fase 9).
   - scripts/desktop-update/janitor-app.sh
+  - scripts/desktop-update/janitor-app.ps1
   # Root name the banner touchpoints import janitor.version by.
   - janitor_version.py
   - janitor-tui.png
@@ -229,22 +230,24 @@ touchpoints:
   - id: desktop-update-windows
     files: [scripts/desktop-update/windows.ps1]
     why: >-
-      The desktop app's Windows update hand-off (F6-06). When the checkout's
-      venv has janitor.exe it runs `python.exe -m janitor.cli update --yes
-      [--gateway] --branch <b> --keep-stash` (janitor/update_core.py,
-      directive 13) instead of upstream's `hermes_cli.main update ... --force`
-      (the strict Janitor parser exits 2 on an unknown flag), waits for
-      janitor.exe instead of hermes.exe to unlock, skips the apps/desktop
-      build verification (the Janitor app is installed from its release, not
-      built in the checkout) and restarts gateways with `-m janitor.cli
-      gateway start --all`. Upstream's lines stay in place, overridden right
-      after (`if ($janitorCheckout)`). Result messages, stage names and the
-      WinForms card are Spanish, with a message of its own for exit 2
-      (another update holds the lock). New text is ASCII (Get-JanitorText).
-      Each changed line carries `# JANITOR:`. A Janitor checkout is recognised
-      by janitor\cli.py (not by its launcher), so upstream's updater never runs
-      on one; without -Branch no --branch is passed (the engine follows its
-      channel); -NoGateway adds --no-gateway-restart.
+      The desktop app's Windows update hand-off dot-sources the fork-only
+      `janitor-app.ps1` and calls into it at a few marked points (same design
+      as posix.sh + janitor-app.sh). A Janitor checkout (janitor\cli.py) runs
+      `janitor update` (directive 13): `%USERPROFILE%\.local\bin\janitor.exe`
+      when the checkout is the one it serves, else the checkout's launcher
+      running janitor.cli (runtime.ps1 `-Module janitor.cli`), never
+      `hermes_cli.main update`; flags `update --yes [--gateway] --keep-stash`,
+      `--branch` only when the app passed -Branch, `--commit` for -TargetCommit
+      (validated, exit 64), `--no-gateway-restart` with -NoGateway, never
+      `--channel`/`--force`; upstream's --help probe, legacy retry and
+      apps/desktop build verification are skipped (the Janitor app is installed
+      from its release) and gateways restart through the same command. Its
+      result is read with the core's contract (`.update_engine_committed`,
+      `.update_exit_code`, only if newer than this run; 2 = another update in
+      progress; a failure after the commit point is an error). Result file,
+      progress window and WinForms card are Spanish (ConvertTo-JanitorText);
+      new text is ASCII (\uXXXX through Get-JanitorText) for PS 5.1. Each
+      changed line carries `# JANITOR:`. Only the engine is updated on Windows.
     verify: test:desktop-update-windows
     merge: reapply
 

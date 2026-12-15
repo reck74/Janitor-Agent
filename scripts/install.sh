@@ -27,7 +27,7 @@ INSTALL_COMMIT=""
 # The update channel to install: stable (the latest published release, the default for the
 # official repository's main line) or main (every commit). An explicit choice is persisted.
 CHANNEL=""  # Janitor: upstream's release channels do not apply; --channel is refused (janitor_preflight)
-INSTALL_DIR="${HERMES_INSTALL_DIR:-}"
+INSTALL_DIR=""  # Janitor: only --dir sets it, never an inherited HERMES_INSTALL_DIR (a Hermes install's)
 HERMES_HOME="$HOME/.janitor"  # Janitor: never an inherited HERMES_HOME (a Hermes install's); --hermes-home sets it
 STAGE=""
 WANT_MANIFEST=false
@@ -873,7 +873,7 @@ stage_repository() {
             run_logged "Fetching origin/$BRANCH" git -C "$INSTALL_DIR" fetch origin "+refs/heads/$BRANCH:refs/remotes/origin/$BRANCH" \
                 || fail "git fetch failed$(native_detail)" git_fetch_failed
         fi
-        if [ -n "$INSTALL_COMMIT" ] && janitor_keep_newer_checkout; then return 0; fi  # Janitor: a repair never goes back
+        if janitor_keep_newer_checkout; then return 0; fi  # Janitor: a repair never goes back
         local stamp
         stamp="$(date -u +%Y%m%d-%H%M%S)"
         # Park local work BEFORE switching branches: checkout refuses a dirty
@@ -1490,7 +1490,28 @@ janitor_legacy_home_message() {
 }
 
 # Refusals that must come before anything is written, in every stage and the whole run.
+# Whether $1 is ~/.hermes or inside it: lexically, and through the real path of the part that exists.
+janitor_inside_hermes_home() {
+    local path="$1" probe real
+    case "$path" in /*) ;; *) path="$PWD/$path" ;; esac
+    case "$path/" in "$HOME/.hermes/"*) return 0 ;; esac
+    probe="$path"
+    while [ ! -d "$probe" ] && [ "$probe" != / ] && [ -n "$probe" ]; do probe="$(dirname "$probe")"; done
+    real="$(CDPATH="" cd "$probe" 2>/dev/null && pwd -P)" || return 1
+    local hermes
+    hermes="$(CDPATH="" cd "$HOME/.hermes" 2>/dev/null && pwd -P)" || hermes="$HOME/.hermes"
+    case "$real/" in "$hermes/"*) return 0 ;; esac
+    return 1
+}
+
 janitor_preflight() {
+    # A Hermes install lives in ~/.hermes: Janitor never installs into it nor keeps its home there.
+    if janitor_inside_hermes_home "$INSTALL_DIR"; then
+        fail "Janitor no se instala dentro de ~/.hermes (es de otra instalación): $INSTALL_DIR. Elige otra carpeta con --dir <ruta>." other
+    fi
+    if janitor_inside_hermes_home "$HERMES_HOME"; then
+        fail "El home de Janitor no puede estar dentro de ~/.hermes (es de otra instalación): $HERMES_HOME. Usa --hermes-home <ruta>." other
+    fi
     if [ -d "$HERMES_HOME/janitor-core" ]; then
         INSTALL_RUN_ID=""  # not even upstream's install receipt goes into the old home
         fail "$(janitor_legacy_home_message)" legacy_home
@@ -1518,18 +1539,25 @@ stage_repository() {
     upstream_stage_repository
 }
 
-# A repair with --commit over a checkout whose HEAD is already past that commit (the engine
-# updated ahead of the app) keeps its version, as `janitor update --commit` does: HEAD stays,
-# the checkout is put on $BRANCH there, and the later stages run as usual. Called from
-# upstream's stage_repository after origin/$BRANCH is fetched; 1 = not ahead, pin as usual.
+# A repair over a checkout whose HEAD is already past what it would install -- the --commit
+# given, or without one origin/$BRANCH (an engine on another branch ahead of the channel) --
+# keeps its version, as `janitor update` does: HEAD stays, the checkout is put on $BRANCH
+# there, and the later stages run as usual. Called from upstream's stage_repository after
+# origin/$BRANCH is fetched; 1 = not ahead, move as usual.
 janitor_keep_newer_checkout() {
-    local head tip rescue
+    local head tip rescue target
     head="$(git -C "$INSTALL_DIR" rev-parse --verify HEAD 2>/dev/null)" || return 1
-    [ "$head" != "$INSTALL_COMMIT" ] || return 1
-    git -C "$INSTALL_DIR" merge-base --is-ancestor "$INSTALL_COMMIT" "origin/$BRANCH" 2>/dev/null \
-        || fail "commit $INSTALL_COMMIT is not on branch $BRANCH" commit_not_on_branch
-    git -C "$INSTALL_DIR" merge-base --is-ancestor "$INSTALL_COMMIT" "$head" 2>/dev/null || return 1
-    log "El motor ya está en una versión igual o más nueva que la pedida (${INSTALL_COMMIT:0:10}): se conserva, no se baja de versión"
+    if [ -n "$INSTALL_COMMIT" ]; then
+        target="$INSTALL_COMMIT"
+        [ "$head" != "$target" ] || return 1
+        git -C "$INSTALL_DIR" merge-base --is-ancestor "$target" "origin/$BRANCH" 2>/dev/null \
+            || fail "commit $target is not on branch $BRANCH" commit_not_on_branch
+    else
+        target="$(git -C "$INSTALL_DIR" rev-parse --verify "origin/$BRANCH" 2>/dev/null)" || return 1
+        [ "$head" != "$target" ] || return 1
+    fi
+    git -C "$INSTALL_DIR" merge-base --is-ancestor "$target" "$head" 2>/dev/null || return 1
+    log "El motor ya está en una versión igual o más nueva que la pedida (${target:0:10}): se conserva, no se baja de versión"
     # Moving $BRANCH to HEAD must not drop commits only its old tip had.
     tip="$(git -C "$INSTALL_DIR" rev-parse --verify --quiet "refs/heads/$BRANCH")" || tip=""
     if [ -n "$tip" ] && [ "$tip" != "$head" ] \
@@ -1612,8 +1640,14 @@ stage_products() {
         fail "No se pudo terminar la instalación del motor${reason:+: $reason}" products_build_failed
     fi
     rm -f "$err"
-    janitor_engine -s -B -X utf8 -m janitor.seed --link-command "$HOME/.local/bin" \
-        || fail "No se pudo publicar el comando janitor en ~/.local/bin" products_build_failed
+    err="$(mktemp 2>/dev/null)" || err=""
+    if ! janitor_engine -s -B -X utf8 -m janitor.seed --link-command "$HOME/.local/bin" 2>"${err:-/dev/null}"; then
+        reason=""
+        [ -z "$err" ] || reason="$(sed -n 's/^✗ //p' "$err" 2>/dev/null | head -n 1)" || reason=""
+        rm -f "$err"
+        fail "No se pudo publicar el comando janitor en ~/.local/bin${reason:+: $reason}" products_build_failed
+    fi
+    rm -f "$err"
     wire_shell_path
     log_success "Comando janitor y TUI listos"
 }
@@ -1634,6 +1668,9 @@ stage_setup() {
 # and the pause/resume of `janitor update` all see it.
 [ -n "$GATEWAY_SERVICE" ] || GATEWAY_SERVICE=install
 
+# janitor/seed.py COMMAND_MARKER: the second line of the `janitor` this install publishes.
+JANITOR_COMMAND_MARKER='# janitor command, published by `python -m janitor.seed --link-command` (do not edit)'
+
 stage_gateway() {
     # Upstream's --install-gateway-service step, through the published `janitor` launcher
     # (never a hermes command). `--if-missing` makes it idempotent and honours a saved
@@ -1642,6 +1679,11 @@ stage_gateway() {
     # the app's first-run offer is not shown once a unit or a choice exists. Best effort,
     # like upstream: a host without a service manager never fails the install.
     local janitor="$HOME/.local/bin/janitor" status=""
+    # Only the command this install published (janitor.seed's marker on its second line) is
+    # ever run here: a `janitor` from somewhere else is a failed stage, and it is not executed.
+    if { [ -e "$janitor" ] || [ -L "$janitor" ]; } && [ "$(sed -n 2p "$janitor" 2>/dev/null)" != "$JANITOR_COMMAND_MARKER" ]; then
+        fail "$janitor no es el comando janitor de esta instalación: no lo ejecuté ni lo toqué. Apártalo y repite la instalación." gateway_failed
+    fi
     if [ ! -x "$janitor" ]; then
         STAGE_REASON="servicio en segundo plano no instalado: falta el comando janitor"
         log_warn "No se configuró el arranque al iniciar sesión: falta el comando janitor (etapa products)"

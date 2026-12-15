@@ -1,0 +1,302 @@
+"""``janitor update`` never loses the user's work and never gets stuck (review F10-52).
+
+Real git, the real core and lock; only the child processes are simulated
+(``tests/janitor/update_harness.py``). The invariant every test here defends: before any
+``reset --hard`` or checkout to another commit the tree is clean or saved in a stash with
+a stable ref recorded in the transaction, and a stash is dropped only once every saved
+change is back on disk. And a pending rollback never blocks the update for good.
+"""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+import textwrap
+
+import pytest
+
+import janitor.update_core as juc
+from tests.janitor.update_harness import BRANCH, git, update
+
+
+def _recoverable(repo, text: str) -> bool:
+    """``text`` is on disk in the checkout, or in a saved stash the user can apply."""
+    for path in repo.root.rglob("*"):
+        if ".git" not in path.parts and path.is_file() and text in path.read_text(encoding="utf-8", errors="replace"):
+            return True
+    shas = set(git(repo.root, "stash", "list", "--format=%H", check=False).split())
+    shas |= set(git(repo.root, "for-each-ref", "--format=%(objectname)", "refs/janitor/update-stash/").split())
+    return any(text in git(repo.root, "stash", "show", "--include-untracked", "-p", sha, check=False) for sha in shas)
+
+
+def _wrap(children, monkeypatch, before):
+    """Run ``before(step)`` ahead of each simulated child."""
+    real = children.__call__
+
+    def wrapped(step, root, payload, **kw):
+        before(step)
+        return real(step, root, payload, **kw)
+
+    monkeypatch.setattr(juc, "_run_child", wrapped)
+
+
+# -- 1: a pending rollback always resolves -----------------------------------------
+
+
+def test_a_detached_engine_cancelled_before_attaching_ends_on_the_branch_and_updates_next(repo, children):
+    git(repo.root, "checkout", "-q", "--detach", "HEAD")
+    new = repo.publish("tracked.txt", "v2\n", "two")
+    children.interrupt_at = "prepare"
+
+    assert update() == 130
+
+    assert repo.transaction() is None
+    assert repo.branch() == f"refs/heads/{BRANCH}" and repo.head() == repo.first
+    assert update() == 0
+    assert repo.head() == new
+
+
+def test_an_engine_on_another_branch_with_a_failed_pause_ends_on_the_channel(repo, children):
+    git(repo.root, "switch", "-q", "-c", "experimento")
+    (repo.root / "exp.txt").write_text("x\n", encoding="utf-8")
+    git(repo.root, "add", ".")
+    git(repo.root, "commit", "-q", "-m", "exp")
+    mine = repo.head()
+    new = repo.publish("tracked.txt", "v2\n", "two")
+    children.fail["prepare"] = True
+
+    assert update() == 1
+
+    assert repo.transaction() is None
+    assert repo.branch() == f"refs/heads/{BRANCH}" and repo.head() == mine
+    children.fail.clear()
+    assert update() == 0
+    assert repo.head() == new
+    rescued = git(repo.root, "for-each-ref", "--format=%(objectname)", "refs/janitor/rescue/").split()
+    assert mine in rescued
+
+
+def test_an_unknown_previous_selection_never_makes_the_rollback_permanent(repo, children, monkeypatch, capsys):
+    real = children.__call__
+
+    def state_unknown(step, root, payload, **kw):
+        result = real(step, root, payload, **kw)
+        if step == "state":
+            return {**result, "selection": None, "selection_error": "registro ilegible"}
+        return result
+
+    monkeypatch.setattr(juc, "_run_child", state_unknown)
+    new = repo.publish("tracked.txt", "v2\n", "two")
+    children.fail["sync"] = True  # no network for PM, not even for the rollback's sync
+
+    assert update() == 1
+    assert repo.transaction()["phase"] == "rollback_pending"
+
+    children.fail.clear()  # the network is back
+    capsys.readouterr()
+    assert update() == 0
+    assert repo.head() == new and repo.transaction() is None
+    assert "no se pudo comprobar que su entorno" in capsys.readouterr().out
+
+
+def test_an_old_version_that_no_longer_starts_does_not_block_the_new_one(repo, children):
+    pre = repo.head()
+    new = repo.publish("tracked.txt", "v2\n", "two")
+    children.fail["probe"] = True
+
+    assert update() == 1
+    assert repo.transaction()["phase"] == "rollback_pending"
+
+    children.fail["probe"] = lambda head: head == pre  # the new version starts now; the old one never will
+    assert update() == 0
+    assert repo.head() == new and repo.transaction() is None
+
+
+# -- 2, 3, 4, 6: the user's changes ------------------------------------------------
+
+
+def test_edits_made_after_a_failed_run_survive_a_conflicting_carried_stash(repo, children):
+    (repo.root / "tracked.txt").write_text("local-1\n", encoding="utf-8")
+    repo.publish("tracked.txt", "v2\n", "two")
+    children.fail["finish"] = True
+    assert update() == 1
+    (repo.root / "tracked.txt").write_text("edicion-valiosa\n", encoding="utf-8")
+    children.fail.clear()
+
+    assert update() == 1  # the carried stash conflicts: kept, reported
+
+    assert _recoverable(repo, "edicion-valiosa")
+    assert _recoverable(repo, "local-1")
+
+
+def test_a_second_stash_that_conflicts_never_loses_the_first(repo, children):
+    (repo.root / "tracked.txt").write_text("local-1\n", encoding="utf-8")
+    repo.publish("other.txt", "o2\n", "add other")
+    repo.publish("tracked.txt", "v2\n", "two")
+    children.fail["finish"] = True
+    assert update() == 1
+    (repo.root / "other.txt").write_text("segunda-edicion\n", encoding="utf-8")
+    repo.publish("tracked.txt", "v3\n", "three")
+    children.fail.clear()
+
+    update()
+
+    assert _recoverable(repo, "segunda-edicion")
+    assert _recoverable(repo, "local-1")
+
+
+def test_edits_after_a_run_killed_mid_move_are_saved_before_the_rollback(repo, children, monkeypatch):
+    repo.publish("tracked.txt", "v2\n", "two")
+
+    class Killed(BaseException):
+        pass
+
+    def die(step):
+        if step == "sync":
+            raise Killed
+
+    real = juc._run_child
+    _wrap(children, monkeypatch, die)
+    with pytest.raises(Killed):
+        update()
+    monkeypatch.setattr(juc, "_run_child", real)
+    assert repo.transaction()["phase"] == "syncing"
+    (repo.root / "tracked.txt").write_text("edicion-tras-el-fallo\n", encoding="utf-8")
+
+    update()
+
+    assert _recoverable(repo, "edicion-tras-el-fallo")
+
+
+def test_a_rollback_that_cannot_reapply_the_changes_does_not_say_as_it_was(repo, children, monkeypatch, capsys):
+    (repo.root / "tracked.txt").write_text("mi-cambio\n", encoding="utf-8")
+    new = repo.publish("tracked.txt", "v2\n", "two")
+
+    def edit_then_fail(step):
+        if step == "sync" and repo.head() == new:
+            (repo.root / "tracked.txt").write_text("cambio-durante\n", encoding="utf-8")
+            children.fail["sync"] = lambda head: head == new
+
+    _wrap(children, monkeypatch, edit_then_fail)
+
+    assert update() == 1
+
+    out = capsys.readouterr().out
+    assert juc._ROLLED_BACK_VERIFIED not in out
+    assert "git stash apply" in out
+    assert _recoverable(repo, "mi-cambio") and _recoverable(repo, "cambio-durante")
+    assert repo.transaction()["phase"] == "rollback_pending"
+
+
+def test_a_clean_rollback_puts_the_users_changes_back(repo, children, capsys):
+    pre = repo.head()
+    (repo.root / "tracked.txt").write_text("mi-cambio\n", encoding="utf-8")
+    (repo.root / "suelto.txt").write_text("nuevo\n", encoding="utf-8")
+    new = repo.publish("tracked.txt", "v2\n", "two")
+    children.fail["sync"] = lambda head: head == new
+
+    assert update() == 1
+
+    assert repo.head() == pre
+    assert (repo.root / "tracked.txt").read_text(encoding="utf-8") == "mi-cambio\n"
+    assert (repo.root / "suelto.txt").exists()
+    assert git(repo.root, "stash", "list") == ""
+    assert juc._ROLLED_BACK_VERIFIED in capsys.readouterr().out
+
+
+# -- 5: the parent never imports what the pull brought ------------------------------
+
+
+def test_the_success_line_reads_the_version_without_importing_new_code(repo, children, monkeypatch, capsys):
+    repo.publish("pyproject.toml", '[project]\nname = "x"\nversion = "1.2.3+janitor.4"\n', "version")
+    monkeypatch.setitem(sys.modules, "janitor.version", None)  # importing it now raises
+
+    assert update() == 0
+
+    assert f"{juc._SUCCESS_LINE} a la versión 1.2.3-janitor.4." in capsys.readouterr().out
+
+
+# -- 7: every way out of the run resumes the gateways --------------------------------
+
+
+def test_an_unexpected_error_rolls_back_and_resumes_the_gateways(repo, children, monkeypatch):
+    pre = repo.head()
+    new = repo.publish("tracked.txt", "v2\n", "two")
+
+    def boom(step):
+        if step == "probe" and repo.head() == new:
+            raise RuntimeError("fallo imprevisto")
+
+    _wrap(children, monkeypatch, boom)
+
+    assert update() == 1
+
+    assert repo.head() == pre and children.gateway_running
+    assert repo.transaction() is None
+
+
+def test_a_second_cancel_during_the_rollback_still_resumes_the_gateways(repo, children, monkeypatch):
+    new = repo.publish("tracked.txt", "v2\n", "two")
+    cancels = {"left": 2}
+
+    def cancel(step):
+        if step == "sync" and cancels["left"]:
+            cancels["left"] -= 1
+            raise KeyboardInterrupt
+
+    _wrap(children, monkeypatch, cancel)
+
+    assert update() == 130
+
+    assert children.gateway_running
+    assert repo.transaction() is not None  # the unfinished rollback stays recorded
+    monkeypatch.setattr(juc, "_run_child", children)
+    assert update() == 0 and repo.head() == new
+
+
+_SIGNAL_RUN = textwrap.dedent("""
+    import os, signal, sys
+    from pathlib import Path
+    import janitor.update_core as juc
+    from tests.janitor.update_harness import FakeChildren, git, update
+
+    class Checkout:
+        root = Path(sys.argv[1])
+        def head(self):
+            return git(self.root, "rev-parse", "HEAD")
+
+    home = Path(sys.argv[2])
+    juc.PROJECT_ROOT = Checkout.root
+    juc.get_hermes_home = lambda: home
+    fake = FakeChildren(Checkout(), home)
+    sent = []
+
+    def child(step, root, payload, **kw):
+        if step == "sync" and not sent:
+            sent.append(step)
+            os.kill(os.getpid(), getattr(signal, sys.argv[3]))
+        return fake(step, root, payload, **kw)
+
+    juc._run_child = child
+    code = update()
+    print("RESULT", code, fake.gateway_running, flush=True)
+""")
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.live_system_guard_bypass  # the child updates the test's throwaway clone, never this checkout
+@pytest.mark.parametrize("signame", ["SIGTERM", "SIGHUP"])
+def test_a_termination_signal_is_an_orderly_cancellation(repo, env, signame):
+    _base, home = env
+    pre = repo.head()
+    repo.publish("tracked.txt", "v2\n", "two")
+
+    result = subprocess.run(
+        [sys.executable, "-c", _SIGNAL_RUN, str(repo.root), str(home), signame],
+        capture_output=True, text=True, timeout=120, check=False, cwd=str(juc.REPO_ROOT),
+        env={**os.environ, "HERMES_HOME": str(home)},
+    )
+
+    assert "RESULT 130 True" in result.stdout, (result.returncode, result.stdout, result.stderr)
+    assert repo.head() == pre and repo.transaction() is None

@@ -40,6 +40,7 @@ def test_unstamped_home_is_stamped_and_nothing_else_changes(tmp_path):
     assert not migrations.pending(home)
     after = _tree(home)
     assert after.pop(LAYOUT_MARKER)
+    assert after.pop(migrations.LOCK_NAME) == hashlib.sha256(b"").hexdigest()  # the migration's empty lock file
     assert after == before
 
 

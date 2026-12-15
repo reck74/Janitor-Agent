@@ -1,12 +1,17 @@
 """The desktop app's Windows update hand-off (touchpoint ``desktop-update-windows``, F6-06).
 
-``scripts/desktop-update/windows.ps1`` must drive ``janitor update`` (directive
-13), never upstream's ``hermes_cli.main update --force``. On the Windows lane of
-``janitor-ci.yml`` (``os-compat``) the real script runs with Windows PowerShell
-5.1 against a fake install whose ``venv\\Scripts\\python.exe`` is a compiled
-recorder: the argv it receives is then parsed by the REAL Janitor parser
+``scripts/desktop-update/windows.ps1`` (with the fork-only ``janitor-app.ps1`` it
+dot-sources) must drive ``janitor update`` (directive 13), never upstream's
+``hermes_cli.main update``. On the Windows lane of ``janitor-ci.yml``
+(``os-compat``) the real script runs with Windows PowerShell 5.1 against a fake
+PM install: ``.hermes\\bin\\hermes.exe`` answers ``--print-runtime-command``
+with a compiled recorder standing in for Python, and the argv that recorder
+receives is parsed by the REAL Janitor parser
 (``janitor.update_core.parse_update_args``), so a flag that parser rejects
-(exit 2) fails here. Nothing is pulled or installed.
+(exit 2) fails here. The recorder leaves the engine's result files the way
+``janitor/update_core.py`` does with ``--gateway``. Nothing is pulled or
+installed. The tests without a platform marker check, on every host, what can
+be checked without PowerShell.
 """
 
 from __future__ import annotations
@@ -32,15 +37,28 @@ using System.IO;
 
 public static class FakePython {
     public static int Main(string[] args) {
+        if (args.Length >= 3 && args[0] == "--print-runtime-command") {
+            // The PM launcher's answer (runtime.ps1): this recorder runs the module.
+            string python = Environment.GetEnvironmentVariable("JANITOR_FAKE_PYTHON").Replace("\\", "\\\\");
+            Console.WriteLine("[\"" + python + "\", \"-m\", \"" + args[2] + "\"]");
+            return 0;
+        }
         File.AppendAllText(Environment.GetEnvironmentVariable("JANITOR_FAKE_PY_LOG"),
             string.Join("\u001f", args) + Environment.NewLine);
         if (Array.IndexOf(args, "--help") >= 0) {
             Console.WriteLine("--keep-stash");
             return 0;
         }
-        string code = (args.Length >= 3 && args[2] == "update")
-            ? Environment.GetEnvironmentVariable("JANITOR_FAKE_UPDATE_EXIT") : null;
-        return string.IsNullOrEmpty(code) ? 0 : int.Parse(code);
+        if (args.Length < 3 || args[2] != "update") return 0;
+        string raw = Environment.GetEnvironmentVariable("JANITOR_FAKE_UPDATE_EXIT");
+        int code = string.IsNullOrEmpty(raw) ? 0 : int.Parse(raw);
+        string home = Environment.GetEnvironmentVariable("JANITOR_FAKE_HOME");
+        bool gateway = Array.IndexOf(args, "--gateway") >= 0;
+        if (gateway && Environment.GetEnvironmentVariable("JANITOR_FAKE_COMMITTED") == "1")
+            File.WriteAllText(Path.Combine(home, ".update_engine_committed"), "{\"commit\": \"x\"}");
+        if (Environment.GetEnvironmentVariable("JANITOR_FAKE_CRASH") == "1") return code;
+        if (gateway && code != 2) File.WriteAllText(Path.Combine(home, ".update_exit_code"), code.ToString());
+        return code;
     }
 }
 '''
@@ -89,26 +107,29 @@ def _compile_fake_python(output: Path) -> None:
 
 
 def run_windows_handoff(
-    tmp_path: Path, *extra: str, update_exit: int = 0, branch: Optional[str] = "stable", launcher: bool = True
+    tmp_path: Path, *extra: str, update_exit: int = 0, branch: Optional[str] = "stable", env_extra: Optional[dict] = None
 ) -> dict:
-    """Run the hand-off on a fake Janitor checkout (``janitor\\cli.py``); return its exit,
-    result file and the argv seen. ``branch=None`` omits -Branch; ``launcher=False``
-    leaves the venv without janitor.exe (an incomplete install)."""
+    """Run the hand-off on a fake Janitor PM checkout (``pm``, ``.hermes\\bin\\hermes.exe``,
+    ``janitor\\cli.py``); return its exit, result file and the argv the engine saw.
+    ``branch=None`` omits -Branch."""
     home = tmp_path / "home"
     checkout = home / "hermes-agent"
-    scripts = checkout / "venv" / "Scripts"
-    scripts.mkdir(parents=True)
+    bin_dir = checkout / ".hermes" / "bin"
+    bin_dir.mkdir(parents=True)
+    (checkout / "pm").mkdir()
     (checkout / "janitor").mkdir()
     (checkout / "janitor" / "cli.py").write_text("", encoding="utf-8")
-    fake = tmp_path / "fake-python.exe"
+    fake = tmp_path / "fake" / "python.exe"
+    fake.parent.mkdir()
     _compile_fake_python(fake)
-    shutil.copyfile(fake, scripts / "python.exe")
-    if launcher:
-        shutil.copyfile(fake, scripts / "janitor.exe")
+    shutil.copyfile(fake, bin_dir / "hermes.exe")
     log = tmp_path / "argv.log"
 
     env = {k: v for k, v in os.environ.items() if not k.startswith("HERMES_")}
-    env.update({"JANITOR_FAKE_PY_LOG": str(log), "JANITOR_FAKE_UPDATE_EXIT": str(update_exit)})
+    env.update({
+        "JANITOR_FAKE_PY_LOG": str(log), "JANITOR_FAKE_UPDATE_EXIT": str(update_exit),
+        "JANITOR_FAKE_PYTHON": str(fake), "JANITOR_FAKE_HOME": str(home), **(env_extra or {}),
+    })
     proc = subprocess.run(
         [_powershell(), "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(WINDOWS_PS1),
          "-InstallRoot", str(checkout), *(["-Branch", branch] if branch else []), "-NoUi", *extra],
@@ -178,9 +199,71 @@ def test_without_branch_the_engine_follows_its_channel(tmp_path):
 
 
 @pytest.mark.platforms("windows")
-def test_incomplete_janitor_install_never_runs_upstreams_updater(tmp_path):
-    """No janitor.exe in the venv is still a Janitor checkout: janitor.cli, never hermes_cli.main --force."""
-    seen = run_windows_handoff(tmp_path, launcher=False)
+def test_a_signed_delivery_pins_the_engine_commit(tmp_path):
+    sha = "a" * 40
+    seen = run_windows_handoff(tmp_path, "-TargetCommit", sha)
     assert seen["code"] == 0, seen["output"]
-    assert not any("hermes_cli.main" in call or "--force" in call for call in seen["calls"]), seen["calls"]
-    assert len(update_calls(seen)) == 1, seen["calls"]
+    (update,) = update_calls(seen)
+    assert parse_update_args(update[3:]).commit == sha, update
+
+
+@pytest.mark.platforms("windows")
+def test_a_malformed_commit_is_refused_before_anything_runs(tmp_path):
+    with pytest.raises(AssertionError):  # exits 64 before it owns a result file
+        run_windows_handoff(tmp_path, "-TargetCommit", "main")
+
+
+@pytest.mark.platforms("windows")
+def test_upstream_channels_never_reach_janitor_update(tmp_path):
+    seen = run_windows_handoff(tmp_path, "-Channel", "stable", branch=None)
+    assert seen["code"] == 0, seen["output"]
+    (update,) = update_calls(seen)
+    assert "--channel" not in update and "--branch" not in update, update
+
+
+@pytest.mark.platforms("windows")
+def test_a_failure_after_the_commit_point_is_an_error_that_names_the_new_version(tmp_path):
+    seen = run_windows_handoff(tmp_path, update_exit=1, env_extra={"JANITOR_FAKE_COMMITTED": "1"})
+    result = seen["result"]
+    assert seen["code"] == 1 and result["ok"] is False, result
+    assert "ya está en la versión nueva" in result["message"] and "janitor update" in result["message"], result
+
+
+@pytest.mark.platforms("windows")
+def test_an_engine_that_dies_before_its_end_is_told_apart_from_a_failure(tmp_path):
+    seen = run_windows_handoff(tmp_path, update_exit=137, env_extra={"JANITOR_FAKE_CRASH": "1"})
+    assert "se cortó antes de terminar" in seen["result"]["message"], seen["result"]
+
+
+# --- every host: what can be checked without PowerShell -----------------------
+
+JANITOR_APP_PS1 = WINDOWS_PS1.with_name("janitor-app.ps1")
+
+
+def test_janitor_app_ps1_is_ascii_crlf_without_bom():
+    """PS 5.1 reads a BOM-less script in the ANSI code page: the fork's file is pure ASCII."""
+    raw = JANITOR_APP_PS1.read_bytes()
+    assert raw.isascii(), "non-ASCII byte in janitor-app.ps1"
+    assert b"\n" not in raw.replace(b"\r\n", b""), "LF without CR in janitor-app.ps1"
+
+
+def test_the_relay_loads_the_janitor_half_and_never_names_upstreams_update():
+    relay = WINDOWS_PS1.read_text(encoding="utf-8")
+    assert ". (Join-Path $PSScriptRoot 'janitor-app.ps1')" in relay
+    code = [line for line in JANITOR_APP_PS1.read_text(encoding="ascii").splitlines() if not line.lstrip().startswith("#")]
+    assert not [line for line in code if "hermes_cli.main" in line or "hermes update" in line], code
+
+
+def test_every_flag_the_janitor_half_can_pass_is_accepted_by_janitor_update():
+    """The flags Get-JanitorUpdateArgs builds, all at once, through the real parser."""
+    import re
+
+    body = JANITOR_APP_PS1.read_text(encoding="ascii").split("function Get-JanitorUpdateArgs", 1)[1]
+    body = body.split("\nfunction ", 1)[0]
+    flags = re.findall(r"'(--[a-z-]+)'", body)
+    assert set(flags) == {"--yes", "--gateway", "--keep-stash", "--branch", "--commit", "--no-gateway-restart"}, flags
+    values = {"--branch": ["stable"], "--commit": ["b" * 40]}
+    argv = [part for flag in flags for part in [flag, *values.get(flag, [])]]
+    args = parse_update_args(argv)
+    assert args.yes and args.gateway and args.keep_stash and args.no_gateway_restart, args
+    assert args.branch == "stable" and args.commit == "b" * 40, args

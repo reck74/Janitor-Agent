@@ -49,10 +49,11 @@ HAND_EDITED = (
 
 
 def _tree(home: Path) -> dict:
+    """Every file of the home, except the empty lock file a migration leaves (it holds nothing)."""
     return {
         p.relative_to(home).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
         for p in sorted(home.rglob("*"))
-        if p.is_file()
+        if p.is_file() and p.name != migrations.LOCK_NAME
     }
 
 
@@ -418,3 +419,39 @@ def test_janitors_plugin_switched_off_by_the_user_stays_off_and_is_reported(home
     plugins = _config(path)["plugins"]
     assert "janitor" not in plugins["enabled"] and "janitor" in plugins["disabled"]
     assert "lo apagaste tú y no lo enciendo" in report
+
+
+# ── review F10-52 #13: one migration at a time per home ──
+
+
+def test_a_process_that_cannot_take_the_migration_lock_neither_writes_nor_stamps(home):
+    import subprocess
+    import sys
+    import textwrap
+
+    (home / "config.yaml").write_text("model:\n  default: x\n", encoding="utf-8")
+    before = (home / "config.yaml").read_bytes()
+    holder = subprocess.Popen(
+        [sys.executable, "-c", textwrap.dedent(f"""
+            import sys
+            from pathlib import Path
+            from janitor import migrations
+            with migrations.MigrationLock(Path({str(home)!r})) as lock:
+                print("held" if lock.acquired else "free", flush=True)
+                sys.stdin.read()
+        """)],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, cwd=str(ASSETS_ROOT.parent.parent),
+    )
+    try:
+        assert holder.stdout.readline().strip() == "held"
+        out = _run(home)
+        migrations.auto_migrate(home)
+    finally:
+        holder.communicate("", timeout=30)
+
+    assert "Otro proceso" in out
+    assert (home / "config.yaml").read_bytes() == before
+    assert read_layout_version(home) == 2
+
+    _run(home)  # free again: this time it migrates
+    assert read_layout_version(home) == LAYOUT_VERSION

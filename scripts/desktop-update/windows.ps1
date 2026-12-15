@@ -69,6 +69,7 @@ param(
     [switch]$NoUi,
     [switch]$NoMarkerCleanup,
     [switch]$NoGateway,
+    [string]$TargetCommit = "",  # JANITOR: the signed release's engine commit (janitor update --commit)
     [int]$ProbeTimeoutSeconds = 60,
     [switch]$SelfTestUi,
     [switch]$SelfTestPipeDrain,
@@ -97,6 +98,7 @@ if (-not $SelfTestUi -and -not $SelfTestPipeDrain -and -not $SelfTestLogConcurre
 }
 
 $ErrorActionPreference = "Continue"
+. (Join-Path $PSScriptRoot 'janitor-app.ps1')  # JANITOR: janitor update + Spanish copy (fork-only file)
 $TempDir = if ($env:TEMP) { $env:TEMP } else { [System.IO.Path]::GetTempPath() }
 $HermesHome = if ($env:HERMES_HOME) { $env:HERMES_HOME } elseif ($InstallRoot) { Split-Path -Parent $InstallRoot } else { $TempDir }
 $env:HERMES_HOME = $HermesHome
@@ -268,7 +270,7 @@ try {
     $OutputEncoding = [System.Text.Encoding]::UTF8
 } catch {}
 $script:Ui = $null
-$script:UiStage = "Hermes will open once done."   # until the first gate; matches ui.html
+$script:UiStage = "Janitor se abre solo al terminar."   # until the first gate; matches ui.html  # JANITOR: Spanish
 $script:UiStopwatch = [System.Diagnostics.Stopwatch]::StartNew()
 
 # ── The shim: repo-owned HTML in a chromeless default-browser app window ───
@@ -490,6 +492,7 @@ function Stop-UiServer([switch]$LeaveWindow) {
 }
 
 function Publish-UiEvent([string]$Status, [string]$Message) {
+    $Message = ConvertTo-JanitorText $Message  # JANITOR: Spanish result
     # A background browser can miss a fixed 900ms delivery window. Retain the
     # terminal event until the page acknowledges applying this exact receipt.
     # Older/headless clients cannot acknowledge, so teardown remains bounded.
@@ -513,10 +516,10 @@ function Publish-UiEvent([string]$Status, [string]$Message) {
 
 function Get-UiElapsedText {
     $elapsed = [Math]::Floor($script:UiStopwatch.Elapsed.TotalSeconds)
-    if ($elapsed -lt 60) { return "${elapsed}s elapsed" }
+    if ($elapsed -lt 60) { return "${elapsed} s transcurridos" }  # JANITOR: Spanish
     $minutes = [Math]::Floor($elapsed / 60)
     $seconds = $elapsed % 60
-    return "${minutes}m ${seconds}s elapsed"
+    return "${minutes} min ${seconds} s transcurridos"  # JANITOR: Spanish
 }
 
 function Get-UiProgressLine {
@@ -524,6 +527,7 @@ function Get-UiProgressLine {
 }
 
 function Publish-UiProgress([string]$Message) {
+    $Message = ConvertTo-JanitorText $Message  # JANITOR: Spanish stages
     # Stages come from the orchestrator's own control flow. Child stdout and
     # stderr remain asynchronously drained in Invoke-HermesStep and are never
     # read or parsed for UI updates.
@@ -602,7 +606,7 @@ function Show-ProgressWindow {
             $mute = [System.Drawing.ColorTranslator]::FromHtml("#A8A8A8")
         }
         $form = New-Object System.Windows.Forms.Form
-        $form.Text = "Hermes"
+        $form.Text = "Janitor"  # JANITOR:
         $form.FormBorderStyle = "FixedSingle"
         $form.MaximizeBox = $false
         $form.MinimizeBox = $false
@@ -616,7 +620,7 @@ function Show-ProgressWindow {
         $bar.MarqueeAnimationSpeed = 30
         $bar.SetBounds(60, 128, 160, 8)
         $title = New-Object System.Windows.Forms.Label
-        $title.Text = "Updating Hermes"
+        $title.Text = "Actualizando Janitor"  # JANITOR:
         $title.Font = New-Object System.Drawing.Font("Segoe UI Semibold", 12)
         $title.ForeColor = $fore
         $title.TextAlign = "MiddleCenter"
@@ -673,10 +677,10 @@ function Show-ErrorFinale([string]$Message) {
         $ui = $script:Ui
         if ($ui.Timer) { $ui.Timer.Stop() }
         $ui.Bar.Visible = $false
-        $ui.Title.Text = "Failed to update"
-        $ui.Sub.Text = "Run `"hermes debug share`" in a terminal to send a report."
+        $ui.Title.Text = "No se pudo actualizar"  # JANITOR:
+        $ui.Sub.Text = "Ejecuta `"janitor debug share`" en un terminal para enviar un informe."  # JANITOR:
         $close = New-Object System.Windows.Forms.Button
-        $close.Text = "Close"
+        $close.Text = "Cerrar"  # JANITOR:
         $close.SetBounds(100, 252, 80, 28)
         $close.FlatStyle = "Flat"
         $close.ForeColor = $ui.Title.ForeColor
@@ -700,6 +704,7 @@ function Show-ErrorFinale([string]$Message) {
 }
 
 function Show-ManualFinale([string]$Message) {
+    $Message = ConvertTo-JanitorText $Message  # JANITOR: Spanish result
     # Update landed but the Desktop did not verifiably come back. Same terse
     # shape as the error finale, success glyph semantics: the shim renders
     # `manual` itself; the WinForms card swaps its copy. Held so the user
@@ -715,10 +720,10 @@ function Show-ManualFinale([string]$Message) {
         $ui = $script:Ui
         if ($ui.Timer) { $ui.Timer.Stop() }
         $ui.Bar.Visible = $false
-        $ui.Title.Text = "Update complete"
+        $ui.Title.Text = (Get-JanitorText "Actualizaci\u00f3n completa")  # JANITOR:
         $ui.Sub.Text = $Message
         $close = New-Object System.Windows.Forms.Button
-        $close.Text = "Close"
+        $close.Text = "Cerrar"  # JANITOR:
         $close.SetBounds(100, 252, 80, 28)
         $close.FlatStyle = "Flat"
         $close.ForeColor = $ui.Title.ForeColor
@@ -772,7 +777,7 @@ function Write-Result([bool]$Ok, [int]$Code, [string]$Message, [bool]$ManualActi
             ok         = $Ok
             exit_code  = $Code
             manual     = $ManualAction
-            message    = $Message
+            message    = (ConvertTo-JanitorText $Message)  # JANITOR: Spanish
             branch     = $Branch
             channel    = $Channel
             run_id     = $script:ResultRunId
@@ -1771,6 +1776,8 @@ try {
     $legacyInstall = -not (Test-Path -LiteralPath (Join-Path $InstallRoot 'pm') -PathType Container)
     try {
         $runtimeCommand = @(Get-HermesRuntimeCommand -InstallRoot $InstallRoot)
+        Select-JanitorEngine $InstallRoot  # JANITOR: a Janitor checkout runs `janitor update` (directive 13)
+        if ($script:JanitorCommand) { $runtimeCommand = $script:JanitorCommand }  # JANITOR:
     } catch {
         $finalCode = 3
         $finalMsg = $_.Exception.Message
@@ -1811,10 +1818,13 @@ try {
     $forceArg = @()
     if ($legacyInstall) { $forceArg = @('--force') }
     $updateArgs = $runtimeArgs + @('update', '--yes') + $gatewayArg + $forceArg + $targetArgs
+    # JANITOR: the flags janitor update's parser accepts: --branch only if the app passed -Branch, never --channel/--force.
+    if ($script:JanitorCommand) { $updateArgs = $runtimeArgs + (Get-JanitorUpdateArgs (-not $NoGateway) ($PSBoundParameters.ContainsKey('Branch')) $Branch $TargetCommit ([bool]$NoGateway)) }  # JANITOR:
     # --keep-stash: never re-apply local source edits after the update (they
     # stay parked in git stash). Probe --help first: the flag ships with newer
     # backends and an unknown flag would abort argparse with exit 2, which
     # collides with the "close all Hermes windows" sentinel.
+    if (-not $script:JanitorCommand) {  # JANITOR: the --help probe is for upstream's update only
     try {
         $helpProbe = Invoke-HermesProbe $pythonExe (@($runtimeArgs) + @('update', '--help'))
         if ($helpProbe.TimedOut) {
@@ -1827,6 +1837,7 @@ try {
     } catch {
         Write-HandoffLog "could not probe update --help; running without --keep-stash"
     }
+    }  # JANITOR: end of the upstream-only probe
     # The update's receipt carries this id (update_receipt._launcher_correlation_id):
     # Get-CommittedReceiptOutcome finds THIS run's receipt by it, and the Desktop's
     # close-holder consent is bound to -HandoffRun. That run id beats an inherited
@@ -1842,7 +1853,7 @@ try {
 
     # Retry only the identified pre-PM update-boundary transition. Current
     # update/build failures propagate and must not trigger another owner.
-    if ($legacyInstall -and $res.Code -ne 0 -and $res.Code -ne 2) {
+    if ($legacyInstall -and $res.Code -ne 0 -and $res.Code -ne 2 -and -not $script:JanitorCommand) {  # JANITOR: the retry would run hermes_cli.main
         Write-HandoffLog "legacy update failed; retrying once from the updated installation"
         Publish-UiProgress "Retrying update"
         $runtimeCommand = @(Get-HermesRuntimeCommand -InstallRoot $InstallRoot)
@@ -1855,6 +1866,8 @@ try {
         $res = Resolve-HermesUpdateOutcome $res
     }
 
+    # JANITOR: janitor update's own result contract (janitor-app.ps1): any non-zero exit is an error.
+    if ($script:JanitorCommand -and $res.Code -ne 0) { $finalCode = $res.Code; $finalMsg = Get-JanitorEngineMessage $res.Code $res.Output (-not $NoGateway); exit $finalCode }  # JANITOR:
     $committedAfterExit = $null
     if ($res.Code -ne 0 -and $res.Code -ne 2) { $committedAfterExit = Get-CommittedReceiptOutcome }
     if ($res.Code -ne 0 -and -not $committedAfterExit) {
@@ -1946,7 +1959,7 @@ try {
     }
 
     # A zero-exit update is not proof that the runtime survived the update.
-    if (-not $desktopBuildFailed) {
+    if (-not $desktopBuildFailed -and -not $script:JanitorCommand) {  # JANITOR: the Janitor app is installed from its release, not built in the checkout
         $verifyFailure = $null
         try {
             $verifyCommand = @(Get-HermesRuntimeCommand -InstallRoot $InstallRoot -Module 'hermes_cli.desktop_update_verify')
@@ -1974,6 +1987,7 @@ try {
             # Resolve again after update: PM may have published a new generation,
             # and its command can include an isolation/bootstrap prefix.
             $gatewayCommand = @(Get-HermesRuntimeCommand -InstallRoot $InstallRoot)
+            if ($script:JanitorCommand) { $gatewayCommand = $script:JanitorCommand }  # JANITOR: gateways through the janitor launcher
             $gatewayArgs = @($gatewayCommand | Select-Object -Skip 1) + @("gateway", "start", "--all")
             $gatewayRestart = Invoke-HermesStep $gatewayCommand[0] $gatewayArgs "gateway restart"
             if ($gatewayRestart.Code -ne 0) { $gatewayFailure = "exit $($gatewayRestart.Code)" }

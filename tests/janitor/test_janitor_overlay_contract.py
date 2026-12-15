@@ -461,6 +461,17 @@ def test_parse_rejects_invalid_touchpoints(bad):
         parse_overlay({"schema": 1, "upstream": {"repo": "r", "base": "b"}, "touchpoints": [tp]})
 
 
+def test_a_declared_touchpoint_identical_to_upstream_is_reported(overlay):
+    """A merge that takes upstream's side of a `reapply` touchpoint and never re-applies the
+    fork's edit leaves the file identical to upstream while the inventory still declares it
+    (it happened to desktop-update-windows in the v1.0.4 sync): the check names it."""
+    every_file = [pattern for touchpoint in overlay.touchpoints for pattern in touchpoint.files]
+    assert overlay.lost_touchpoints(every_file) == []
+    victim = overlay.touchpoints[0]
+    survivors = [path for path in every_file if path != victim.files[0]]
+    assert overlay.lost_touchpoints(survivors) == [(victim.id, victim.files[0])]
+
+
 def test_overlay_check_cli_passes_on_this_tree():
     """The committed tree has no undeclared divergence from the declared base."""
     import subprocess

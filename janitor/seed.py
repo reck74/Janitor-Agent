@@ -144,6 +144,10 @@ def _soul_is_replaceable(path: Path) -> bool:
     return _normalize(text) == _normalize(DEFAULT_SOUL_MD) or is_legacy_template_soul(text)
 
 
+def _has_profile_configs(home: Path) -> bool:
+    return any((home / "profiles").glob("*/config.yaml"))
+
+
 def ensure_home(home: Optional[Path] = None) -> list[str]:
     """Seed ``home`` (default ``~/.janitor``). Returns what changed (empty = no-op)."""
     home = Path(home or janitor_home()).expanduser()
@@ -182,7 +186,10 @@ def ensure_home(home: Optional[Path] = None) -> list[str]:
                 encoding="utf-8",
             )
             changes.append(marker.name)
-        if read_layout_version(home) < LAYOUT_VERSION:
+        # Only a home with nothing older in it is born at the current layout: an existing
+        # home whose root config was missing (or upstream's template) still has profiles
+        # the migration must bring forward, and it does only while the marker is behind.
+        if read_layout_version(home) < LAYOUT_VERSION and not _has_profile_configs(home):
             write_layout_version(LAYOUT_VERSION, home)
             changes.append(f".layout_version={LAYOUT_VERSION}")
 
@@ -409,14 +416,37 @@ def main(argv: Optional[list] = None) -> int:
         metavar="DIR",
         help="only publish the janitor command of this checkout in DIR (see ensure_command_link)",
     )
+    parser.add_argument(
+        "--check-command",
+        type=Path,
+        default=None,
+        metavar="DIR",
+        help="exit 0 if the janitor command in DIR is the one this helper publishes, 1 if it is "
+             "someone else's, 2 if there is none (the installers run it only when it is ours)",
+    )
     args = parser.parse_args(argv)
+
+    if args.check_command is not None:
+        windows = sys.platform == "win32"
+        target = args.check_command.expanduser() / (f"{COMMAND_NAME}.exe" if windows else COMMAND_NAME)
+        if not target.exists() and not target.is_symlink():
+            return 2
+        if _exe_is_ours(target) if windows else (not target.is_symlink() and _is_ours(target)):
+            return 0
+        print(f"✗ {target} no es el comando janitor de esta instalación.", file=sys.stderr)
+        return 1
 
     if args.link_command is not None:
         link_dir = args.link_command.expanduser()
         result = ensure_command_link(link_dir)
-        shown = _LINK_RESULTS.get(result, result.removeprefix("kept: ") + "; no se tocó")
         name = f"{COMMAND_NAME}.exe" if sys.platform == "win32" else COMMAND_NAME
-        print(f"Comando janitor en {link_dir / name}: {shown}")
+        if result.startswith("kept: "):
+            # Not published: whoever asked (the installer) must not go on as if `janitor`
+            # in that folder were this install's, and must never run it.
+            print(f"✗ No se publicó el comando janitor en {link_dir / name}: "
+                  f"{result.removeprefix('kept: ')}; no se tocó.", file=sys.stderr)
+            return 1
+        print(f"Comando janitor en {link_dir / name}: {_LINK_RESULTS.get(result, result)}")
         return 0
 
     home = (args.home or janitor_home()).expanduser()

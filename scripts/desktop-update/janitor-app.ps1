@@ -1,0 +1,144 @@
+# janitor-app.ps1 -- Janitor's half of the Windows desktop update hand-off (fork-only).
+# Dot-sourced by windows.ps1 (touchpoint desktop-update-windows); never run on its own.
+#
+# 1. The engine. A Janitor checkout (it holds janitor\cli.py) updates through
+#    `janitor update` (janitor/update_core.py, AGENTS.md directive 13), never
+#    upstream's `hermes update`. Select-JanitorEngine picks the command:
+#    %USERPROFILE%\.local\bin\janitor.exe when the checkout is the one that
+#    command serves (%USERPROFILE%\.janitor\hermes-agent), else the checkout's
+#    own launcher running janitor.cli (Get-HermesRuntimeCommand -Module
+#    janitor.cli, runtime.ps1: the same thing as
+#    `.hermes\bin\hermes.exe --run-module janitor.cli`). A janitor.exe of
+#    another install is never run for this one.
+# 2. Its result contract (Get-JanitorEngineMessage, same as janitor-app.sh):
+#    exit 0 updated, 1 failed, 2 refused (another update holds the lock),
+#    130 cancelled; with --gateway the engine also leaves
+#    $HermesHome\.update_engine_committed at its commit point and
+#    $HermesHome\.update_exit_code once it ended. Only files written after this
+#    run started count. A committed run that exits non-zero is an error the next
+#    `janitor update` repairs (owner decision 2026-12-14).
+# 3. Spanish (directive 17): ConvertTo-JanitorText turns upstream's English
+#    result and stage lines into what the user reads.
+#
+# Windows PowerShell 5.1 reads a BOM-less .ps1 in the ANSI code page: this file
+# is ASCII. Accents are \uXXXX escapes in templates (Get-JanitorText); values
+# (paths, engine output) go in through -f untouched.
+# The app itself is not updated here: on Windows only the engine is (see the
+# F10-42 report for the NSIS installer task).
+
+$script:JanitorCommand = $null     # the `janitor` command for this checkout, or $null (not a Janitor tree)
+$script:JanitorRunStartedUtc = $null
+
+# -TargetCommit (windows.ps1) is the signed release's engine commit: a full lowercase sha or nothing.
+if ($TargetCommit -and $TargetCommit -cnotmatch '^[0-9a-f]{40}$') {
+    [Console]::Error.WriteLine('-TargetCommit must be a full lowercase commit sha')
+    exit 64
+}
+
+function Get-JanitorText {
+    param([string]$Template, [object[]]$Values = @())
+    return ([regex]::Unescape($Template) -f $Values)
+}
+
+function Get-JanitorFullPath([string]$Path) {
+    return [System.IO.Path]::GetFullPath($Path).TrimEnd('\', '/')
+}
+
+# Sets $script:JanitorCommand (an argv prefix) for a Janitor checkout; leaves it
+# $null otherwise. Throws like Get-HermesRuntimeCommand when the launcher is broken.
+function Select-JanitorEngine([string]$Root) {
+    $script:JanitorCommand = $null
+    if (-not (Test-Path -LiteralPath (Join-Path $Root 'janitor\cli.py') -PathType Leaf)) { return }
+    if ($env:USERPROFILE) {
+        $exe = Join-Path $env:USERPROFILE '.local\bin\janitor.exe'
+        $served = Join-Path $env:USERPROFILE '.janitor\hermes-agent'
+        $same = [string]::Equals((Get-JanitorFullPath $Root), (Get-JanitorFullPath $served), [StringComparison]::OrdinalIgnoreCase)
+        if ($same -and (Test-Path -LiteralPath $exe -PathType Leaf)) {
+            $script:JanitorCommand = @($exe)
+            Write-HandoffLog "JANITOR: the engine updates through $exe"
+            return
+        }
+    }
+    $script:JanitorCommand = @(Get-HermesRuntimeCommand -InstallRoot $Root -Module 'janitor.cli')
+    Write-HandoffLog ("JANITOR: the engine updates through " + ($script:JanitorCommand -join ' '))
+}
+
+# The arguments after the command: `update` with the flags janitor update's
+# parser accepts. --branch only when the app passed -Branch (else the engine
+# follows its release channel); never upstream's --channel or --force. Marks
+# the start of the run: the engine's signal files must be newer.
+function Get-JanitorUpdateArgs([bool]$Gateway, [bool]$BranchGiven, [string]$BranchName, [string]$Commit, [bool]$RemoteServed) {
+    $janitorArgs = @('update', '--yes')
+    if ($Gateway) { $janitorArgs += '--gateway' }
+    $janitorArgs += '--keep-stash'
+    if ($BranchGiven) { $janitorArgs += @('--branch', $BranchName) }
+    if ($Commit) { $janitorArgs += @('--commit', $Commit) }
+    if ($RemoteServed) { $janitorArgs += '--no-gateway-restart' }
+    $script:JanitorRunStartedUtc = [DateTime]::UtcNow
+    return $janitorArgs
+}
+
+function Test-JanitorFresh([string]$Path) {
+    if (-not $script:JanitorRunStartedUtc) { return $false }
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $false }
+    return (Get-Item -LiteralPath $Path).LastWriteTimeUtc -gt $script:JanitorRunStartedUtc
+}
+
+# The Spanish result of a `janitor update` that did not exit 0.
+function Get-JanitorEngineMessage([int]$Code, $Output, [bool]$GatewayMode) {
+    $committed = $false
+    $ended = ''
+    if ($Code -ne 2) {
+        $committed = Test-JanitorFresh (Join-Path $HermesHome '.update_engine_committed')
+        $exitFile = Join-Path $HermesHome '.update_exit_code'
+        if (Test-JanitorFresh $exitFile) {
+            try { $ended = ([System.IO.File]::ReadAllText($exitFile) -replace '[^0-9]', '') } catch { $ended = '' }
+        }
+    }
+    $tail = @((@($Output) -join "`n") -split "`r?`n" | Where-Object { $_.Trim() } | Select-Object -Last 1)
+    $detail = ''
+    if ($tail.Count -gt 0) {
+        $line = $tail[0].Trim()
+        if ($line.Length -gt 300) { $line = $line.Substring(0, 300) }
+        $detail = Get-JanitorText ' \u00daltimo mensaje del motor: {0}' @($line)
+    }
+    Write-HandoffLog "JANITOR: engine exit $Code, committed=$committed, exit file=$ended"
+    if ($Code -eq 2) {
+        return (Get-JanitorText 'No se actualiz\u00f3: ya hay otra actualizaci\u00f3n de Janitor en curso. Espera a que termine y vuelve a intentarlo.')
+    }
+    if ($committed) {
+        return (Get-JanitorText 'El motor ya est\u00e1 en la versi\u00f3n nueva, pero la actualizaci\u00f3n no termin\u00f3 todos sus pasos (salida {0}). Ejecuta janitor update en un terminal: termina lo que falta.{1}' @($Code, $detail))
+    }
+    if ($Code -eq 130) {
+        return (Get-JanitorText 'Actualizaci\u00f3n cancelada (salida 130).{0}' @($detail))
+    }
+    if ($GatewayMode -and -not $ended) {
+        return (Get-JanitorText 'La actualizaci\u00f3n del motor se cort\u00f3 antes de terminar (salida {0}). Vuelve a intentarlo: janitor update resuelve primero lo que qued\u00f3 a medias.{1}' @($Code, $detail))
+    }
+    return (Get-JanitorText 'La actualizaci\u00f3n del motor fall\u00f3 (salida {0}).{1}' @($Code, $detail))
+}
+
+# What the user reads (result file, progress window) is Spanish: upstream's
+# English lines, by shape. Text already Spanish, or unknown, passes unchanged.
+function ConvertTo-JanitorText([string]$Message) {
+    if (-not $Message) { return $Message }
+    switch -Regex -CaseSensitive ($Message) {
+        '^update did not complete$' { return (Get-JanitorText 'La actualizaci\u00f3n no termin\u00f3.') }
+        '^Update complete\.$' { return (Get-JanitorText 'Actualizaci\u00f3n completa.') }
+        '^Update complete\. Reopen Hermes' { return (Get-JanitorText 'Actualizaci\u00f3n completa, pero Janitor no pudo volver a abrirse solo. \u00c1brelo t\u00fa para terminar.') }
+        '^Update aborted: cannot enter the install root' { return (Get-JanitorText 'Actualizaci\u00f3n cancelada: no se puede entrar en la carpeta de instalaci\u00f3n. No se cambi\u00f3 nada.') }
+        '^Update aborted: the Hermes window' { return (Get-JanitorText 'Actualizaci\u00f3n cancelada: la ventana de Janitor no se cerr\u00f3 a tiempo. No se cambi\u00f3 nada. Cierra Janitor del todo y vuelve a intentarlo.') }
+        '^Another Hermes update is already running' { return (Get-JanitorText 'No se actualiz\u00f3: ya hay otra actualizaci\u00f3n de Janitor en curso, o la app abandon\u00f3 este traspaso. No se cambi\u00f3 nada.') }
+        '^(Installation launcher|This older installation)' { return (Get-JanitorText 'Actualizaci\u00f3n cancelada: falta o no responde el lanzador de la instalaci\u00f3n. No se cambi\u00f3 nada. Reinstala Janitor desde su instalador.') }
+        '^Update failed \(exit (-?\d+)\)' { return (Get-JanitorText 'La actualizaci\u00f3n fall\u00f3 (salida {0}). Ejecuta janitor debug share en un terminal para enviar un informe.' @($Matches[1])) }
+        '^Update recovery could not stop' { return (Get-JanitorText 'La recuperaci\u00f3n de la actualizaci\u00f3n no pudo detener todos sus procesos. Janitor no se reinici\u00f3 para no pisar la instalaci\u00f3n en curso. Espera a que termine o reinicia Windows, y vuelve a abrir Janitor.') }
+        '^Hermes was updated, but .*gateway start --all' { return (Get-JanitorText 'Janitor se actualiz\u00f3, pero no pudo reiniciar todos los gateways de mensajer\u00eda. Ejecuta janitor gateway start --all en un terminal.') }
+        '^Hermes was updated, but ' { return (Get-JanitorText 'Janitor se actualiz\u00f3, pero qued\u00f3 alg\u00fan paso pendiente. Ejecuta janitor update en un terminal: termina lo que falta; el registro de la actualizaci\u00f3n tiene el detalle.') }
+        '^Waiting for Hermes to close$' { return 'Esperando a que Janitor se cierre' }
+        '^Updating code and dependencies$' { return (Get-JanitorText 'Actualizando c\u00f3digo y dependencias') }
+        '^Retrying update$' { return (Get-JanitorText 'Reintentando la actualizaci\u00f3n') }
+        '^Rebuilding Desktop$' { return 'Recompilando la app' }
+        '^Opening Hermes$' { return 'Abriendo Janitor' }
+    }
+    return $Message
+}

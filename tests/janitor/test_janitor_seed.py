@@ -550,3 +550,44 @@ def test_launcher_version_seeds_a_fresh_home(tmp_path):
     assert "janitor" in yaml.safe_load((home / "config.yaml").read_text(encoding="utf-8"))["plugins"]["enabled"]
     assert read_layout_version(home) == LAYOUT_VERSION
     assert not (home / ".backup").exists()
+
+
+# ── review F10-52: an existing home is not stamped past its profiles; a foreign command fails ──
+
+
+def test_an_existing_home_without_root_config_still_migrates_its_profiles(home):
+    """#9: seeding a home whose root config.yaml is missing must not stamp the current layout
+    over profiles the v3 step never saw."""
+    profile = home / "profiles" / "investigador"
+    profile.mkdir(parents=True)
+    (profile / "config.yaml").write_text("model:\n  default: y\n", encoding="utf-8")
+
+    seed.ensure_home(home)
+    migrations.auto_migrate(home)
+
+    config = yaml.safe_load((profile / "config.yaml").read_text(encoding="utf-8"))
+    assert config["nous"]["guest"] is False
+    assert read_layout_version(home) == LAYOUT_VERSION
+
+
+def test_link_command_fails_when_it_keeps_someone_elses_janitor(tmp_path, monkeypatch, capsys):
+    """#10: the installer must not go on as if a `janitor` it did not publish were this install's."""
+    monkeypatch.setattr(seed, "ensure_command_link", lambda link_dir: f"kept: {link_dir}/janitor no lo publicó Janitor")
+
+    assert seed.main(["--link-command", str(tmp_path / "bin")]) == 1
+
+    err = capsys.readouterr().err
+    assert "No se publicó el comando janitor" in err and "no se tocó" in err
+
+
+@pytest.mark.platforms("posix")
+def test_check_command_tells_this_installs_janitor_from_anyone_elses(tmp_path, checkout):
+    ours, foreign, empty = tmp_path / "ours", tmp_path / "foreign", tmp_path / "empty"
+    seed.ensure_command_link(ours, checkout, python=Path(sys.executable))
+    foreign.mkdir()
+    (foreign / "janitor").write_text("#!/bin/sh\necho ajeno\n", encoding="utf-8")
+    empty.mkdir()
+
+    assert seed.main(["--check-command", str(ours)]) == 0
+    assert seed.main(["--check-command", str(foreign)]) == 1
+    assert seed.main(["--check-command", str(empty)]) == 2

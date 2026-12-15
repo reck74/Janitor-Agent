@@ -362,6 +362,14 @@ function Initialize-ResolvedPaths {
     if ($storeInside) {
         Fail "HermesHome ($resolvedHome) cannot be the install directory or live inside it ($resolvedDir): the tool store would land inside the checkout. Use a separate -HermesHome, or point HERMES_RUNTIME_DIR outside -InstallDir."
     }
+    # Janitor: a Hermes install lives in ~\.hermes; Janitor never installs into it nor keeps its home there.
+    $hermesRoot = "$(ConvertTo-LongPath "$env:USERPROFILE\.hermes")".TrimEnd('\', '/')
+    foreach ($janitorPath in @($resolvedDir, $resolvedHome)) {
+        $candidate = "$janitorPath".TrimEnd('\', '/')
+        if ($candidate -eq $hermesRoot -or $candidate.StartsWith($hermesRoot + '\', [StringComparison]::OrdinalIgnoreCase)) {
+            Fail (Get-JanitorText "Janitor no se instala dentro de ~\\.hermes (es de otra instalaci\u00f3n): {0}. Elige otra carpeta con -InstallDir o -HermesHome." @($candidate)) other
+        }
+    }
     # The param() variables live in the CALLER's scope, which is the script
     # scope only under -File. Under the documented
     # `& ([scriptblock]::Create((irm ...)))` install they live in the
@@ -2117,7 +2125,20 @@ function Invoke-JanitorGatewayCommand([string[]]$GatewayArgs) {
     return @{ Code = $LASTEXITCODE; Output = "$out" }
 }
 
+# Whether the janitor.exe in the command folder is the one this install publishes (janitor.seed
+# --check-command); a missing one counts as ours (Invoke-JanitorGatewayCommand reports it).
+function Test-JanitorCommandIsOurs {
+    $binDir = Get-JanitorCommandDir
+    if (-not (Test-Path -LiteralPath (Join-Path $binDir 'janitor.exe'))) { return $true }
+    Invoke-JanitorEngine (Get-JanitorText "Comprobando el comando janitor") @('-s', '-B', '-X', 'utf8', '-m', 'janitor.seed', '--check-command', $binDir)
+    return ($LASTEXITCODE -eq 0)
+}
+
 function Stage-Gateway {
+    # Janitor: a janitor.exe that is not this install's is a failed stage, and it is never run.
+    if (-not (Test-JanitorCommandIsOurs)) {
+        Fail (Get-JanitorText "{0} no es el comando janitor de esta instalaci\u00f3n: no lo ejecut\u00e9 ni lo toqu\u00e9. Ap\u00e1rtalo y repite la instalaci\u00f3n." @((Join-Path (Get-JanitorCommandDir) 'janitor.exe'))) gateway_failed
+    }
     # Upstream's -InstallGatewayService step. `--if-missing` makes it idempotent and honours
     # a saved refusal (the Settings switch turns off with `uninstall --decline`): an installed
     # task of the same name -- a reinstall over the same home -- is kept, and the app's
