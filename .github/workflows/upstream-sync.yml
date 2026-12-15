@@ -92,7 +92,10 @@ jobs:
           mkdir -p sync-out
 
           # Workflows the fork keeps; every other upstream workflow is pruned.
-          keep='^\.github/workflows/(tests\.yml|upstream-sync\.yml|janitor-ci\.yml|janitor-desktop-release\.yml)$'
+          # README.md is upstream's, kept unchanged since the v1.0.4 merge:
+          # pruning it would leave an undeclared divergence for
+          # `janitor.overlay check`.
+          keep='^\.github/workflows/(tests\.yml|upstream-sync\.yml|janitor-ci\.yml|janitor-desktop-release\.yml|README\.md)$'
 
           if ! git merge "refs/upstream-tags/${TAG}" --no-edit -m "chore(sync): merge upstream ${TAG}"; then
             # Conflicts the fork always resolves the same way (janitor/overlay.yaml

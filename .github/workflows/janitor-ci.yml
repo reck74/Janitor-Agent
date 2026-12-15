@@ -17,32 +17,9 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  python-tests:
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Set up locked Python and test dependencies
-        # Upstream's setup-pm, as in tests.yml :: test: the Python and uv
-        # pinned in pm/lock.json and the isolated test environment (dev + test
-        # groups), exported as HERMES_PYTHON for scripts/run_tests.sh.
-        uses: ./.github/actions/setup-pm
-        with:
-          extras: '["all"]'
-          test-environment: 'true'
-          prune-python-cache: true
-      - name: Run Python tests
-        # The Janitor suite is the tests/janitor/ directory (AGENTS.md
-        # directive #11); tests.yml :: test runs the same directory plus the
-        # overlay check through scripts/janitor-sync-verify.sh.
-        env:
-          OPENROUTER_API_KEY: ""
-          OPENAI_API_KEY: ""
-          NOUS_API_KEY: ""
-        run: scripts/run_tests.sh tests/janitor/
-
+  # The Janitor suite on Linux runs once per PR, in tests.yml :: test
+  # (scripts/janitor-sync-verify.sh: overlay check + tests/janitor/), not
+  # here (owner decision 2026-12-15, AGENTS.md directive #11).
   react-tests:
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -150,7 +127,8 @@ jobs:
     # Minimal-install smoke on every PR, without network installs: what
     # scripts/install.sh's `config` stage runs (`python -m janitor.seed --home`),
     # on the engine of this commit with the Python pinned in pm/lock.json
-    # (setup-pm's test environment, the same inputs and cache as python-tests),
+    # (setup-pm's test environment, the same inputs and cache as
+    # tests.yml :: test),
     # against a throwaway HOME. It asserts `janitor --version` prints THE
     # JANITOR banner (AGENTS.md directive #12), the seeded home is the minimal
     # one (directive #8), and seeding brings up no opt-in service: no new
@@ -169,7 +147,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up locked Python and test dependencies
-        # Same inputs as python-tests, so both restore one cache entry.
+        # Same inputs as tests.yml :: test, so both restore one cache entry.
         uses: ./.github/actions/setup-pm
         with:
           extras: '["all"]'
@@ -302,6 +280,62 @@ jobs:
           [ "$fail" -eq 0 ] || exit 1
           echo "No new janitor-* Docker resources, no Firecrawl markers, optional-capability state unchanged: OK"
 
+  # Whether os-compat has to run (owner decision 2026-12-15): on a
+  # pull_request that touches the Janitor layer, its tests, the installers,
+  # the test runner, pm or the Python locks (or this workflow); always on
+  # workflow_dispatch; and on the sync tier, a push to main whose commit is a
+  # sync (the same rule as tests.yml :: upstream-sync-verify).
+  os-compat-changes:
+    name: os-compat (needed?)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      run: ${{ steps.decide.outputs.run }}
+    steps:
+      - name: Checkout the PR merge commit (only its parents are needed)
+        if: github.event_name == 'pull_request'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          # refs/pull/N/merge: HEAD^1 is the base tip, so HEAD^1..HEAD is what
+          # the PR changes. Trees only; no working tree beyond .github.
+          fetch-depth: 2
+          filter: blob:none
+          sparse-checkout: .github
+          persist-credentials: false
+      - name: Decide
+        id: decide
+        env:
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          MESSAGE: ${{ github.event.head_commit.message }}
+        run: |
+          set -euo pipefail
+          run=false
+          case "$EVENT" in
+            workflow_dispatch) run=true ;;
+            push)
+              subject="${MESSAGE%%$'\n'*}"
+              if [ "$REF" = refs/heads/main ] && { [[ "$subject" == "chore(sync):"* ]] || [[ "$subject" == "fix(sync):"* ]] || [[ "$MESSAGE" == *upstream-sync-* ]]; }; then
+                run=true
+              else
+                echo "::notice::os-compat skipped: a push to main that is not a sync"
+              fi
+              ;;
+            pull_request)
+              changed="$(git diff --name-only HEAD^1 HEAD)"
+              printf '%s\n' "$changed"
+              if grep -qE '^(janitor/|tests/janitor/|scripts/install\.(sh|ps1)$|scripts/run_tests\.sh$|pm/|pyproject\.toml$|uv\.lock$|\.github/workflows/janitor-ci\.yml$)' <<<"$changed"; then
+                run=true
+              else
+                echo "::notice::os-compat skipped: no Janitor, test, installer, pm or lock file changed"
+              fi
+              ;;
+          esac
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+          echo "run=$run"
+
   os-compat:
     # OS-specific portability smoke for the Janitor suite (tests/janitor/).
     # Same setup as upstream v1.0.4's tests-os.yml: setup-pm with the locked
@@ -317,6 +351,8 @@ jobs:
     # Windows-only ones (install.ps1, janitor.exe, desktop-update/windows.ps1)
     # run only in the Windows lane.
     name: Janitor tests on ${{ matrix.os }}
+    needs: os-compat-changes
+    if: needs.os-compat-changes.outputs.run == 'true'
     runs-on: ${{ matrix.os }}
     # One subprocess per test file; on Windows each PowerShell child of the
     # installer tests is slow to start.
@@ -373,6 +409,27 @@ jobs:
             export PATH="/c/Program Files/Git/bin:$PATH"
           fi
           scripts/run_tests.sh tests/janitor/ -v --tb=short
+
+  # One check with a fixed name for os-compat: a skipped matrix job reports
+  # under its unexpanded name, so a branch rule must require this one. It
+  # passes when os-compat passed or was skipped on purpose, and fails when it
+  # failed, was cancelled or its decision job failed.
+  os-compat-result:
+    name: Janitor tests on macOS and Windows
+    needs: [os-compat-changes, os-compat]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Result
+        env:
+          DECIDE: ${{ needs.os-compat-changes.result }}
+          RUN: ${{ needs.os-compat-changes.outputs.run }}
+          LANES: ${{ needs.os-compat.result }}
+        run: |
+          echo "decision: $DECIDE (run=$RUN), os-compat: $LANES"
+          [ "$DECIDE" = success ] || exit 1
+          if [ "$RUN" = true ]; then [ "$LANES" = success ]; else [ "$LANES" = skipped ]; fi
 
   # F6-10 (docs/janitor/plans/janitor-desktop-app.md, Fase 6): whether
   # install-e2e has to run, and which branch + commit it installs. The
