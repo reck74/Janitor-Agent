@@ -7,8 +7,8 @@
 // brand: home, AUMID, .exe identity, macOS menu roles (F6-04), P21 Janitor's
 // version in the sidebar / About (brand/app-version.mjs), P22 signed updates
 // of the app itself (brand/app-update.mjs + brand/app-update-patches.mjs, Fase 9),
-// P23 the janitor:// URL scheme (brand/deep-link.mjs), P24 the Webapp's Acceso web
-// card without the public-URL choice (brand/webapp.mjs, F10-48).
+// P23 the janitor:// URL scheme (brand/deep-link.mjs), P24 Settings ▸ Acceso web
+// hidden: the app cannot start the Webapp (brand/webapp.mjs, F10-48).
 
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'

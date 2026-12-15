@@ -1,15 +1,16 @@
-// The Webapp as the Janitor build ships it (task F10-48, owner decisions
-// D6b/D6c): its Settings card stays, in Spanish and without «Hermes»; the
-// public-URL choice is gone. The Webapp is the same renderer as the app, so the
-// catalog guard (brand.test.mjs) and the Spanish coverage (spanish.test.mjs)
-// already cover every screen it draws when its bundle is built from the patched
-// tree; this file pins that and checks the Webapp's own keys by name.
+// The Webapp as the Janitor build ships it (task F10-48; owner decision
+// 2026-12-15): the app offers no way to start it — Settings ▸ Acceso web is
+// hidden whole — and it is turned on only with `janitor webapp` from a terminal.
+// Its copy still ships (the Webapp is the same renderer as the app), so its
+// Spanish keys are checked by name here, besides the catalog guard
+// (brand.test.mjs) and the Spanish coverage (spanish.test.mjs).
 // Read-only on apps/desktop.
 
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import { test } from 'node:test'
+import vm from 'node:vm'
 
 import { ENGLISH_FALLBACK } from '../brand/catalog-overrides.mjs'
 import { WEBAPP_PATCHES } from '../brand/webapp.mjs'
@@ -34,41 +35,75 @@ test('P24 patches resolve, are exact literals and add no "Hermes"', () => {
   for (const patch of WEBAPP_PATCHES) {
     assert.ok(patch.id.startsWith('P24-webapp-'), patch.id)
     assert.equal(typeof patch.find, 'string', patch.id)
-    assert.equal(patch.file, FILE, patch.id)
     assert.ok(patch.replace.split(/hermes/i).length <= patch.find.split(/hermes/i).length, patch.id)
   }
 })
 
-test('Acceso web stays in Settings: nav entry, card and its Start/Stop', () => {
+test('Acceso web is never available, on the native app on its own computer either', () => {
+  const hook = built(FILE).match(/export function useWebAccessAvailable\(\): boolean \{\n[^]*?\n\}\n/)?.[0]
+
+  assert.ok(hook, 'useWebAccessAvailable moved: every entry point of Acceso web asks it')
+
+  const js = hook.replace('export ', '').replace('(): boolean', '()')
+
+  for (const mode of ['local', 'remote', undefined]) {
+    const available = vm.runInNewContext(`${js}\n;useWebAccessAvailable()`, {
+      hostHas: () => true,
+      useStore: () => (mode ? { mode } : null),
+      $connection: {}
+    })
+
+    assert.equal(available, false, `connection ${mode}`)
+  }
+})
+
+test('every way into Acceso web goes through useWebAccessAvailable: nav row, deep link, pane, Gateway link', () => {
   const index = built('src/app/settings/index.tsx')
 
-  assert.match(index, /id: 'web-access',/)
-  assert.match(index, /label: t\.settings\.gateway\.webAccess\.title,/)
+  assert.match(index, /const webAccessAvailable = useWebAccessAvailable\(\)\n/)
+  assert.match(index, /if \(activeView === 'web-access' && !webAccessAvailable\) \{\n\s+setActiveView\('gateway'\)/)
+  assert.match(index, /\.\.\.\(webAccessAvailable\n\s+\? \[\n\s+\{\n\s+active: activeView === 'web-access',/)
+  assert.equal(index.split("id: 'web-access'").length, 2, 'a second nav row for web-access')
 
   const card = built(FILE)
 
-  assert.match(card, /export function WebAccessSettings\(\)/)
-  assert.match(card, /startWebAccess\(mode, mode === 'public' \? publicUrl\.trim\(\) : undefined\)/)
-  assert.match(card, /stopWebAccess/)
+  assert.match(card, /const available = useWebAccessAvailable\(\)\n[^]*?if \(!available\) \{\n\s+return null\n\s+\}/)
+
+  const gateway = built('src/app/settings/gateway-settings.tsx')
+
+  assert.equal(gateway.split("requestRoute('/settings?tab=web-access')").length, 2)
+  assert.match(gateway, /\{webAccessAvailable && \(\n\s+<SettingsCard>\n\s+<SettingsLinkRow[^]*?requestRoute\('\/settings\?tab=web-access'\)/)
 })
 
-test('no public-URL choice: no «Mi propia URL», no address field, Start always plans the local network', () => {
-  const card = built(FILE)
+function walk(dir, out = []) {
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (entry.name === 'node_modules' || entry.name.startsWith('.')) continue
+    const full = path.join(dir, entry.name)
 
-  assert.doesNotMatch(card, /id: 'public'/)
-  assert.doesNotMatch(card, /label: w\.modePublic\b/)
-  assert.doesNotMatch(card, /hermes\.example\.com/)
-  assert.doesNotMatch(card, /onPublicUrl\(event/)
-  assert.match(card, /function draftModeOf\(status: WebAccessStatus\): WebAccessMode \{\n {2}return 'lan'\n\}/)
-  // A Webapp served through a URL set by hand (terminal) shows that address and Stop, never the LAN picker.
-  assert.match(card, /\{status\.mode !== 'local' && status\.mode !== 'public' && \(\n\s+<WhereRow/)
-})
+    if (entry.isDirectory()) walk(full, out)
+    else if (/\.(ts|tsx)$/.test(entry.name) && !/\.(test|spec)\.tsx?$/.test(entry.name)) out.push(full)
+  }
 
-test("the multi-account warning keeps its text and drops the link to Hermes' docs", () => {
-  const card = built(FILE)
+  return out
+}
 
-  assert.match(card, /\{w\.multiAccount\(providers\.join\(', '\)\)\}\n/)
-  assert.doesNotMatch(card, /href=\{ONE_OWNER_DOCS_URL\}/)
+test('nothing else in the app starts the Webapp or sets its address', () => {
+  const callers = []
+  const keys = []
+
+  for (const full of walk(path.join(APP_DIR, 'src'))) {
+    const rel = path.relative(APP_DIR, full).split(path.sep).join('/')
+
+    if (rel.startsWith('src/test/')) continue
+    const text = built(rel)
+
+    if (rel !== 'src/api/webapp-access.ts' && /\b(startWebAccess|restartWebAccess)\(/.test(text)) callers.push(rel)
+    // The config pages show curated keys only; none of them may be a webapp.* key.
+    if (/['"]webapp\.(enabled|host|port|public_url)['"]/.test(text)) keys.push(rel)
+  }
+
+  assert.deepEqual(callers, [FILE])
+  assert.deepEqual(keys, [])
 })
 
 // ---- the Webapp's own copy, as the build ships it ----------------------------
