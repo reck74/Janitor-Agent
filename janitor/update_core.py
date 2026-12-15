@@ -919,27 +919,41 @@ def _start_commands(paused: list[dict]) -> list[str]:
     return commands
 
 
-def _git_running_on(root: Path) -> Optional[bool]:
-    """Whether a git process works on ``root`` (its working directory is in the checkout).
-    ``None`` when it cannot be known (no ``/proc``, a git process that cannot be inspected)."""
-    proc = Path("/proc")
+def _git_running_on(root: Path, proc: Path = Path("/proc")) -> Optional[bool]:
+    """Whether a git process works on ``root``: its working directory is in the checkout or
+    in its git directory. ``None`` when that cannot be known (no ``/proc``, or a git process
+    of this user whose directory cannot be read).
+
+    A process that exits while it is being looked at is simply gone, not a doubt: other
+    git commands on the machine start and end all the time. A git of another user cannot
+    be inspected, and is not the one that left this user's ``index.lock``: it is skipped.
+    """
     if not proc.is_dir():
         return None
-    target = root.resolve()
+    places = {root.resolve(), _git_dir(root).resolve()}
+    me = os.getuid() if hasattr(os, "getuid") else None
     for entry in proc.iterdir():
         if not entry.name.isdigit() or int(entry.name) == os.getpid():
             continue
         try:
             name = (entry / "comm").read_text(encoding="utf-8", errors="replace").strip()
         except OSError:
-            continue
+            continue  # exited, or not readable: not a git we can tell anything about
         if not name.startswith("git"):
             continue
         try:
             cwd = Path(os.readlink(entry / "cwd")).resolve()
+        except FileNotFoundError:
+            continue  # it exited between the two reads
         except OSError:
+            try:
+                owner = entry.stat().st_uid
+            except OSError:
+                continue  # exited
+            if me is not None and owner != me:
+                continue
             return None
-        if cwd == target or target in cwd.parents:
+        if any(cwd == place or place in cwd.parents for place in places):
             return True
     return False
 

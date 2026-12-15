@@ -543,3 +543,36 @@ def test_a_hangup_with_the_terminal_gone_still_rolls_back(repo, env, tmp_path):
     assert result.read_text(encoding="utf-8") == "130 True"
     assert repo.head() == pre and repo.transaction() is None
     assert "Actualización cancelada" in (home / "logs" / "janitor-update.log").read_text(encoding="utf-8")
+
+
+def _fake_proc(base, processes: dict) -> object:
+    """A ``/proc`` stand-in: ``{pid: (comm, cwd or None)}``; a None cwd is a process that
+    exited between reading its name and its directory (its ``cwd`` link is gone)."""
+    proc = base / "proc"
+    for pid, (comm, cwd) in processes.items():
+        entry = proc / str(pid)
+        entry.mkdir(parents=True)
+        (entry / "comm").write_text(comm + "\n", encoding="utf-8")
+        if cwd is not None:
+            (entry / "cwd").symlink_to(cwd)
+    return proc
+
+
+@pytest.mark.platforms("posix")
+def test_a_git_of_another_repository_that_exits_mid_scan_is_not_a_doubt(repo, tmp_path):
+    """The stale-lock check must not turn every git that ends while it looks (another
+    repository, another program) into "cannot know": it would keep the lock for ever."""
+    elsewhere = tmp_path / "otro-repo"
+    elsewhere.mkdir()
+    proc = _fake_proc(tmp_path, {10: ("git", elsewhere), 11: ("git", None), 12: ("bash", repo.root)})
+
+    assert juc._git_running_on(repo.root, proc) is False
+
+
+@pytest.mark.platforms("posix")
+def test_a_git_working_in_the_checkout_or_its_git_dir_is_seen(repo, tmp_path):
+    proc = _fake_proc(tmp_path / "a", {20: ("git", repo.root / "sub")})
+    (repo.root / "sub").mkdir()
+    assert juc._git_running_on(repo.root, proc) is True
+    proc = _fake_proc(tmp_path / "b", {21: ("git-remote-ht", repo.root / ".git")})
+    assert juc._git_running_on(repo.root, proc) is True
