@@ -467,9 +467,9 @@ def test_a_declared_touchpoint_identical_to_upstream_is_reported(overlay):
     (it happened to desktop-update-windows in the v1.0.4 sync): the check names it."""
     every_file = [pattern for touchpoint in overlay.touchpoints for pattern in touchpoint.files]
     assert overlay.lost_touchpoints(every_file) == []
-    victim = overlay.touchpoints[0]
-    survivors = [path for path in every_file if path != victim.files[0]]
-    assert overlay.lost_touchpoints(survivors) == [(victim.id, victim.files[0])]
+    gone = overlay.touchpoints[0].files[0]
+    lost = overlay.lost_touchpoints([path for path in every_file if path != gone])
+    assert lost == [(t.id, gone) for t in overlay.touchpoints if gone in t.files]
 
 
 def test_overlay_check_cli_passes_on_this_tree():
