@@ -994,7 +994,7 @@ def test_las_skills_de_proyecto_no_entran_en_el_indice_del_prompt_ni_dentro_ni_f
                     available_tools=herramientas, available_toolsets={"skills"} if herramientas else None)
                 assert servido not in indice, (cwd, herramientas)
             assert (_nombre(ruta, "alfa") in s.seccion()) is (cwd != tmp_path)
-            assert any(servido in x["name"] for x in json.loads(skills_list())["skills"])
+            assert any(servido in x["name"] for x in json.loads(skills_list())["skills"])  # el motor, sin filtro
     with _sesion(raiz, "default", ruta / "src", monkeypatch) as s:
         assert "ALFA v1" in s.contenido(_nombre(ruta, "alfa"))
 
@@ -1065,3 +1065,65 @@ def test_la_copia_de_un_proyecto_no_genera_orden_de_barra_y_una_skill_normal_si(
                 normal.dispose()
     with _sesion(raiz, "default", ruta / "src", monkeypatch) as s:
         assert "ALFA v1" in s.contenido(_nombre(ruta, "alfa"))
+
+
+# ── Nombres de las copias en los resultados (auditoría F10-52, ronda 2) ─────
+
+
+def _herramienta(s: _Sesion, nombre: str, args: dict) -> str:
+    from model_tools import handle_function_call
+
+    return handle_function_call(nombre, args, task_id=s.id, session_id=s.id)
+
+
+def test_skills_list_solo_nombra_las_copias_que_esta_sesion_puede_cargar(raiz, carpeta, monkeypatch, tmp_path):
+    ruta = _proyecto(carpeta)
+    _repo_con_skills(ruta, "v1")
+    _adoptar("tienda", [("default", "principal"), ("inv", "investigador")])
+    _aprobar("tienda")
+    servido = f"{skills.identificador(str(ruta))}--"
+    for agente in ("default", "inv"):
+        with _sesion(raiz, agente, tmp_path, monkeypatch) as s:
+            for args in ({}, {"category": "plugin"}):
+                lista = json.loads(_herramienta(s, "skills_list", args))
+                assert servido not in json.dumps(lista), (agente, args)
+                assert lista.get("count", len(lista["skills"])) == len(lista["skills"])
+        with _sesion(raiz, agente, ruta / "src", monkeypatch) as s:  # la sección remite a skills_list
+            nombres = {x["name"] for x in json.loads(_herramienta(s, "skills_list", {}))["skills"]}
+            assert {_nombre(ruta, "alfa"), _nombre(ruta, "beta")} <= nombres, agente
+
+
+@pytest.mark.parametrize("nombre", ["janitor:nada", "plugin:janitor:nada", "JANITOR:nada", "janitor:"])
+def test_un_nombre_del_espacio_janitor_que_no_existe_no_enumera_las_copias(raiz, carpeta, monkeypatch, tmp_path, nombre):
+    """El error del motor para una skill que no existe en un plugin lista las que sí (``available_skills``)."""
+    ruta = _proyecto(carpeta)
+    _repo_con_skills(ruta, "v1")
+    _adoptar("tienda")
+    _aprobar("tienda")
+    servido = f"{skills.identificador(str(ruta))}--"
+    for cwd in (tmp_path, ruta / "src"):
+        with _sesion(raiz, "default", cwd, monkeypatch) as s:
+            r = s.ver(nombre)
+            assert servido not in json.dumps(r), (cwd, r)
+            assert proyectos_skills.BLOQUEO in json.dumps(r, ensure_ascii=False), (cwd, r)
+
+
+def test_la_cabecera_de_hermanas_no_nombra_las_de_otro_proyecto(raiz, carpeta, monkeypatch):
+    """Al cargar una skill de plugin el motor nombra sus «Sibling skills»: todas las del plugin, también las
+    del otro proyecto de un agente que está en los dos equipos."""
+    a = _proyecto(carpeta, "tienda")
+    _repo_con_skills(a, "v1")
+    _adoptar("tienda")
+    _aprobar("tienda")
+    b = _proyecto(carpeta, "banco")
+    _repo_con_skills(b, "v1")
+    _adoptar("banco")
+    _aprobar("banco")
+    del_otro = f"{skills.identificador(str(b))}--"
+    with _sesion(raiz, "default", a / "src", monkeypatch) as s:
+        contenido = s.contenido(_nombre(a, "alfa"))
+        assert "ALFA v1" in contenido and del_otro not in contenido
+        hermana = _nombre(a, "beta")
+        assert f"Sibling skills: {hermana.split(':', 1)[1]}.\n" in contenido
+        assert f"(e.g. {hermana})" in contenido
+        assert del_otro not in s.seccion()

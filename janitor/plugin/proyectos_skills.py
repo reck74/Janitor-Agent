@@ -32,6 +32,13 @@ copia, nunca desde el repositorio.
   tablero y el trabajo programado las precargan más tarde sin pasar por esta guardia. Un
   trabajo con ``workdir`` en el proyecto sigue pudiendo cargarlas con ``skill_view``.
 
+- **Nombres.** ``transform_tool_result`` quita de lo que devuelven ``skills_list`` y
+  ``skill_view`` (la lista, los ``available_skills`` de un error y la cabecera «Sibling
+  skills» del motor) las copias que esta sesión no puede cargar: fuera de su proyecto no
+  sale ninguna, y en un proyecto no salen las de otro. Y cualquier nombre del espacio
+  ``janitor:`` que no llegue a una copia permitida se bloquea antes de llegar al motor, cuyo
+  error enumeraría las que existen.
+
 Lo que la guardia **no** cubre (límites declarados): dos vías del motor cargan una skill
 registrada sin pasar por ``pre_tool_call`` — las skills precargadas de una sesión
 (``--skills``, que elige quien la abre) y la skill automática de un canal del gateway
@@ -50,6 +57,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import threading
 from pathlib import Path
 from typing import Any, Mapping
@@ -123,6 +131,7 @@ def registrar(ctx) -> None:
         logger.warning("Janitor no pudo registrar las skills de proyecto: %s", exc)
     ctx.register_system_prompt_section(SECCION, seccion, max_chars=PRESUPUESTO)
     ctx.register_hook("pre_tool_call", guardia)
+    ctx.register_hook("transform_tool_result", filtrar_resultado)
 
 
 def sincronizar() -> None:
@@ -241,7 +250,9 @@ def _puede_ser_de_un_proyecto(nombre: str) -> bool:
 
 
 def _con_nombre_de_proyecto(nombre: str) -> bool:
-    return _PREFIJO in nombre.casefold() and "--" in nombre
+    """Cualquier nombre del espacio ``janitor:``: este plugin solo registra ahí copias de proyecto, y
+    el error del motor para uno que no existe enumera las que sí (``available_skills``)."""
+    return _PREFIJO in nombre.casefold()
 
 
 def _guardia_skill_view(nombre: str) -> dict | None:
@@ -299,3 +310,65 @@ def guardia(tool_name: str = "", args: Any = None, **_contexto: Any) -> dict | N
         nombres = [n for n in nombres if isinstance(n, str)]
         return _guardia_precarga(nombres, _BLOQUEOS_PRECARGA[tool_name]) if nombres else None
     return None
+
+
+# ── Nombres en los resultados del motor ─────────────────────────────────────
+
+# La cabecera que ``tools/skills_tool_plugin.py::_serve_plugin_skill`` pone a una skill de plugin.
+_CABECERA_PLUGIN = re.compile(
+    r"\[Bundle context: This skill is part of the '([^'\n]+)' plugin\."
+    r"(?:\nSibling skills: ([^\n]*)\.\nUse qualified form to invoke siblings \(e\.g\. [^)\n]*\)\.)?\]"
+)
+
+
+def _sin_ajenas(nombres: list, permitidas: set[str], *, sueltos: bool = False) -> list:
+    """Sin las copias de proyecto (``janitor:<id>--<nombre>``, o sin el espacio si ``sueltos``) que esta
+    sesión no puede cargar; lo demás, tal cual."""
+    def de_proyecto(n) -> bool:
+        return isinstance(n, str) and "--" in n and (n.startswith(_PREFIJO) or (sueltos and ":" not in n))
+    return [n for n in nombres if not de_proyecto(n) or n.removeprefix(_PREFIJO) in permitidas]
+
+
+def _sin_hermanas_ajenas(texto: str, permitidas: set[str]) -> str:
+    """La cabecera «Sibling skills» del motor nombra todas las skills del plugin: solo las de esta sesión."""
+    def rehacer(m: re.Match) -> str:
+        espacio, hermanas = m.group(1), m.group(2)
+        if hermanas is None or espacio != skills.ESPACIO:
+            return m.group(0)
+        quedan = _sin_ajenas([n.strip() for n in hermanas.split(",")], permitidas, sueltos=True)
+        cola = (f"\nSibling skills: {', '.join(quedan)}.\nUse qualified form to invoke siblings "
+                f"(e.g. {espacio}:{quedan[0]}).") if quedan else ""
+        return f"[Bundle context: This skill is part of the '{espacio}' plugin.{cola}]"
+    return _CABECERA_PLUGIN.sub(rehacer, texto, count=1)
+
+
+def filtrar_resultado(tool_name: str = "", result: Any = None, **_contexto: Any) -> str | None:
+    """``transform_tool_result``: ``skills_list``, ``skill_view`` y sus errores no nombran copias de
+    proyecto que esta sesión no puede cargar (otra carpeta, otro proyecto del mismo agente)."""
+    if tool_name not in ("skills_list", "skill_view") or not isinstance(result, str) or "--" not in result:
+        return None
+    try:
+        datos = json.loads(result)
+        if not isinstance(datos, dict):
+            return None
+        agente = _agente_actual()
+        permitidas = {s.servido for s in skills.servibles_en(_cwd_de_la_sesion(), agente)} if agente else set()
+        nuevo = dict(datos)
+        if isinstance(datos.get("skills"), list):
+            nuevo["skills"] = [x for x in datos["skills"] if not isinstance(x, dict)
+                               or _sin_ajenas([x.get("name")], permitidas)]
+            if "count" in datos:
+                nuevo["count"] = len(nuevo["skills"])
+            if isinstance(datos.get("categories"), list):
+                nuevo["categories"] = sorted({str(c) for x in nuevo["skills"] if isinstance(x, dict)
+                                              and (c := x.get("category"))})
+        if isinstance(datos.get("available_skills"), list):
+            nuevo["available_skills"] = _sin_ajenas(datos["available_skills"], permitidas)
+            if datos.get("hint"):
+                nuevo["hint"] = f"The '{skills.ESPACIO}' plugin provides {len(nuevo['available_skills'])} skill(s)."
+        if isinstance(datos.get("content"), str):
+            nuevo["content"] = _sin_hermanas_ajenas(datos["content"], permitidas)
+        return None if nuevo == datos else json.dumps(nuevo, ensure_ascii=False)
+    except Exception:  # health: allow BLE001 -- un resultado que no se entiende se deja como está
+        logger.warning("Janitor no pudo filtrar el resultado de %s", tool_name, exc_info=True)
+        return None

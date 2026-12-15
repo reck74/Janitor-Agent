@@ -358,13 +358,16 @@ Sin verificar todavía:
      Retirar la aprobación o la adopción quita las skills de las sesiones nuevas (y de la guardia al
      momento) y manda la copia a la papelera; adoptar de nuevo no resucita la aprobación.
    - Límites: un script de una skill puede llamar a archivos vivos del repositorio (la app lo avisa);
-     el contenido de las skills viaja al proveedor de IA (la app lo avisa); `skills_list` y la cabecera
-     de `skill_view` del motor enseñan los **nombres** de las skills aprobadas de los proyectos del
-     equipo a cualquier sesión de ese agente (no su contenido); un home creado antes de esta semilla
-     tiene la vía nativa encendida y Janitor se niega a aprobar hasta que se apague a mano (el dueño
-     decidió el 2026-12-12 que la app ofrezca un botón para apagarla: F8-27, pendiente). Que un
-     escaneo «dangerous» rechace la aprobación entera, y que esos nombres se vean fuera del
-     proyecto, quedan aceptados por el dueño el 2026-12-12.
+     el contenido de las skills viaja al proveedor de IA (la app lo avisa); un home creado antes de
+     esta semilla tiene la vía nativa encendida y Janitor se niega a aprobar hasta que se apague a
+     mano (el dueño decidió el 2026-12-12 que la app ofrezca un botón para apagarla: F8-27,
+     pendiente). Que un escaneo «dangerous» rechace la aprobación entera queda aceptado por el dueño
+     el 2026-12-12. Los **nombres** de las copias tampoco salen fuera de su proyecto (aceptado el
+     2026-12-12, cerrado igualmente en la auditoría F10-52): un hook `transform_tool_result` los quita
+     de `skills_list`, de los `available_skills` de un error de `skill_view` y de la cabecera
+     «Sibling skills» del motor cuando esta sesión no puede cargarlas (otra carpeta u otro proyecto
+     del mismo agente), y la guardia bloquea cualquier nombre del espacio `janitor:` que no llegue a
+     una copia permitida antes de que el motor responda.
 4. **Agente a medida (opcional; F8-17).** «Crear agente para este proyecto» crea un especialista de
    la plantilla `constructor` y lo añade al equipo con su rol, tras enseñar el plan. Nace con la
    memoria vacía y sin ninguna clave del principal: por lista blanca solo los nombres del modelo y
