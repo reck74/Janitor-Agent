@@ -17,10 +17,23 @@ from janitor.overlay import glob_match, load_overlay, parse_overlay
 
 
 def check_version():
-    import hermes_cli
+    """A checkout with no install stamp reports the version pyproject.toml declares, not one
+    derived from the fork's own release tags (upstream derives its version from git since v1.0)."""
+    from unittest import mock
 
-    assert re.search(r"\+janitor\.\d+$", hermes_cli.__version__), hermes_cli.__version__
-    assert importlib.metadata.version("hermes-agent") == hermes_cli.__version__
+    from hermes_cli import version_info
+
+    with (
+        mock.patch.object(version_info, "_resolve_stamp_file", lambda: None),
+        mock.patch.object(version_info, "_resolve_repo_dir", lambda: REPO_ROOT),
+    ):
+        version_info._reset_version_info_cache()
+        try:
+            info = version_info.get_version_info()
+        finally:
+            version_info._reset_version_info_cache()
+    assert re.fullmatch(r"\d+\.\d+\.\d+\+janitor\.\d+", info.base_version), info.base_version
+    assert info.derived_version == info.base_version
 
 
 def check_packaging():
