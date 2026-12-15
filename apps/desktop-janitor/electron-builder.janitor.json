@@ -13,7 +13,12 @@
   },
   "mac": {
     "icon": "assets/janitor-icon.icns",
-    "identity": "-",
+    "sign": {
+      "identity": "-",
+      "hardenedRuntime": true,
+      "entitlements": "electron/entitlements.mac.plist",
+      "entitlementsInherit": "electron/entitlements.mac.inherit.plist"
+    },
     "target": [{ "target": "dmg", "arch": ["arm64"] }],
     "publish": null,
     "extendInfo": {
@@ -44,7 +49,7 @@
     "executableName": "Janitor",
     "icon": "assets/icon.ico",
     "legalTrademarks": "Janitor",
-    "signAndEditExecutable": false,
+    "sign": false,
     "target": [{ "target": "nsis", "arch": ["x64"] }]
   },
   "linux": {

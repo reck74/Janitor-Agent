@@ -83,10 +83,11 @@ test('overrides deep-merge into the upstream config without dropping keys', () =
     assert.equal(merged[hook], upstream[hook], hook)
   }
 
-  // upstream's signer (hardened runtime + entitlements) is a function: kept as
-  // is (each evaluation of the config makes a new one, so compare its code).
-  assert.equal(typeof merged.mac.sign, 'function')
-  assert.equal(merged.mac.sign.toString(), upstream.mac.sign.toString())
+  // upstream signs with a function, which under electron-builder 27 finds no
+  // identity on a host without certificates and leaves the app unsigned; Janitor
+  // replaces it with the options object that signs ad hoc (platforms.test.mjs F6-03).
+  assert.equal(typeof upstream.mac.sign, 'function')
+  assert.deepEqual(merged.mac.sign, janitorBuilderOverrides().mac.sign)
 
   // Every upstream Info.plist key survives; the ones macOS shows (bundle name,
   // permission prompts) are Janitor's, in Spanish (F6-03).
@@ -250,7 +251,7 @@ test('during a build electron-builder.config.cjs is the Janitor wrapper; restore
     "'use strict'\nconst id = require('./identity.cjs')\n" +
     'module.exports = { appId: id.appId, productName: id.name, files: ["dist/**"], publish: [{ provider: "github" }],\n' +
     '  mac: { target: ["dmg", "zip"], sign: function sign() {}, extendInfo: { CFBundleName: id.name, LSRequiresNativeExecution: true } },\n' +
-    '  extraMetadata: { name: id.name, desktopName: id.appId } }\n'
+    '  extraMetadata: { name: id.name, desktopName: id.appId }, artifactBuildCompleted: function hook() {} }\n'
 
   fs.writeFileSync(path.join(appDir, 'identity.cjs'), "module.exports = { appId: 'com.nousresearch.hermes', name: 'Hermes' }\n")
   fs.writeFileSync(path.join(appDir, 'package.json'), '{"name":"hermes"}\n')
@@ -268,7 +269,10 @@ test('during a build electron-builder.config.cjs is the Janitor wrapper; restore
     assert.equal(merged.publish, null)
     assert.deepEqual(merged.files, ['dist/**'])
     assert.deepEqual(merged.mac.target, [{ target: 'dmg', arch: ['arm64'] }])
-    assert.equal(typeof merged.mac.sign, 'function')
+    // An upstream function Janitor does not override survives the wrapper; one it
+    // overrides (mac.sign) is replaced whole by Janitor's options object.
+    assert.equal(typeof merged.artifactBuildCompleted, 'function')
+    assert.deepEqual(merged.mac.sign, overrides.mac.sign)
     assert.equal(merged.mac.extendInfo.CFBundleName, 'Janitor')
     assert.equal(merged.mac.extendInfo.LSRequiresNativeExecution, true)
     assert.equal(merged.extraMetadata.version, janitorAppVersion())
@@ -295,7 +299,7 @@ test('the wrapper over the real upstream config yields exactly janitorBuilderCon
   )
 
   assert.equal(printableConfig(module.exports), printableConfig(janitorBuilderConfig()))
-  assert.equal(module.exports.mac.sign, upstream.mac.sign)
+  assert.deepEqual(module.exports.mac.sign, janitorBuilderOverrides().mac.sign)
 })
 
 test('applyOverlay refuses to wrap a builder config upstream no longer ships', () => {

@@ -137,7 +137,7 @@ export function compatGateSource(contract) {
     "    return fs.readFileSync(path.join(resolveUpdateRoot(), 'janitor', 'desktop-compat.json'), 'utf8')",
     '  } catch (error) {',
     '    // Absent: an engine older than the contract (compatible). Any other error reads as unreadable.',
-    "    return error?.code === 'ENOENT' ? null : ''",
+    "    return (error as NodeJS.ErrnoException | null)?.code === 'ENOENT' ? null : ''",
     '  }',
     '}',
     '',

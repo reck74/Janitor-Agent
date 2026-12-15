@@ -147,8 +147,10 @@ export function builderConfigWrapper(overrides) {
     `// restored afterwards; upstream's config is ${UPSTREAM_BUILDER_CONFIG} meanwhile.`,
     "'use strict'",
     '',
+    '/** @param {unknown} value @returns {value is Record<string, any>} */',
     `const isPlainObject = ${isPlainObject.toString()}`,
     '',
+    '/** @param {Record<string, any>} base @param {Record<string, any>} overrides @returns {Record<string, any>} */',
     mergeBuilderConfig.toString(),
     '',
     `module.exports = mergeBuilderConfig(require('./${UPSTREAM_BUILDER_CONFIG}'), ${JSON.stringify(overrides, null, 2)})`,
@@ -329,10 +331,11 @@ const node = (script, args, options) => run(process.execPath, [script, ...args],
 async function packageNsis(builderArgs, env) {
   const desktop = path.join(APP_DIR, 'scripts')
   const { builderNodeOptions } = await import(pathToFileURL(path.join(desktop, 'run-electron-builder.mjs')).href)
+  // electron-builder 27 does not export ./package.json: upstream's lookup walks up from its entry.
+  const { pinnedPackageRoot } = await import(pathToFileURL(path.join(desktop, 'prepare-packaging-tools.mjs')).href)
   const native = path.join(APP_DIR, 'build', 'native-deps-win32-x64')
-  const require = createRequire(path.join(APP_DIR, 'package.json'))
-  const builderPkg = require.resolve('electron-builder/package.json')
-  const cli = path.join(path.dirname(builderPkg), JSON.parse(fs.readFileSync(builderPkg, 'utf8')).bin['electron-builder'])
+  const builderRoot = pinnedPackageRoot(REPO_ROOT, 'electron-builder')
+  const cli = path.join(builderRoot, readJson(path.join(builderRoot, 'package.json')).bin['electron-builder'])
 
   // `--publish never` once: electron-builder reads a repeated flag as a list.
   const args = builderArgs.filter((arg, i) => !['--publish', '-p'].includes(arg) && !['--publish', '-p'].includes(builderArgs[i - 1]))
@@ -373,6 +376,11 @@ async function main(argv) {
   log(`packaging: ${plan.builderArgs.join(' ')} (${plan.route})`)
 
   if (plan.install) run('pnpm', ['install', '--frozen-lockfile'], { cwd: REPO_ROOT, env })
+
+  // Since Electron 42 `pnpm install` leaves node_modules/electron/dist empty and
+  // upstream's packaging refuses a lazy download; this explicit step unpacks the
+  // lock-pinned binary (a no-op when it is already there), as `just electron-runtime` does.
+  node(path.join(REPO_ROOT, 'scripts', 'build', 'electron-runtime.mjs'), ['--source', REPO_ROOT], { cwd: REPO_ROOT, env })
 
   const restore = applyOverlay(APP_DIR, OVERLAY_DIR, { patches: allPatches(), builderOverrides: janitorBuilderOverrides(), log })
 

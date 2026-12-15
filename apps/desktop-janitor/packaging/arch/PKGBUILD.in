@@ -70,7 +70,8 @@ package() {
   cp -a squashfs-root/. "$appdir/"
   # The AppImage's own launcher, desktop entry and icons: the package installs its own.
   rm -rf "$appdir/AppRun" "$appdir/.DirIcon" "$appdir/usr"
-  find "$appdir" -maxdepth 1 -type f \( -name '*.desktop' -o -name '*.png' \) -delete
+  # Links too: electron-builder 27 ships <name>.png as a link into usr/, removed above.
+  find "$appdir" -maxdepth 1 \( -type f -o -type l \) \( -name '*.desktop' -o -name '*.png' \) -delete
   # The AppImage's squashfs carries 0700 directories: make the tree readable by everyone.
   chmod -R u=rwX,go=rX "$appdir"
   chmod 4755 "$appdir/chrome-sandbox"

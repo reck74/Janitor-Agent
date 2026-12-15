@@ -107,7 +107,8 @@ export const HIDDEN_SURFACE_PATCHES = [
     find: "export const SIDEBAR_GROUPING_ORDER = ['date', 'project', 'status', 'profile'] as const\n",
     replace:
       "export const SIDEBAR_GROUPING_ORDER = (['date', 'project', 'status', 'profile'] as const).filter(\n" +
-      "  id => id !== 'project' // Janitor build: the only «Proyectos» is Janitor's tab\n" +
+      // `: boolean` keeps 'project' in SidebarGrouping: a stored or upstream-sent value still typechecks.
+      "  (id): boolean => id !== 'project' // Janitor build: the only «Proyectos» is Janitor's tab\n" +
       ')\n',
     count: 1
   },

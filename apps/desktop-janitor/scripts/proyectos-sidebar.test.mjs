@@ -78,7 +78,9 @@ async function helpers() {
   const lib = path.join(APP_DIR, 'src', 'lib')
 
   return {
-    nanostores: await import('nanostores'),
+    // The copy src/lib resolves (apps/desktop's): pnpm hoists nothing to the
+    // repo root, and a second copy would be another store registry.
+    nanostores: await import(pathToFileURL(module.createRequire(path.join(APP_DIR, 'package.json')).resolve('nanostores')).href),
     persisted: await import(pathToFileURL(path.join(lib, 'persisted.ts')).href),
     persistStoreLib: await import(pathToFileURL(path.join(lib, 'persist-store.ts')).href),
     storageLib: await import(pathToFileURL(path.join(lib, 'storage.ts')).href)

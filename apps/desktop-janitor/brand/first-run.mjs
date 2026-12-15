@@ -163,7 +163,8 @@ export const FIRST_RUN_PATCHES = [
     find: '  if ($setupGuideOnboarding.get()) {\n    return false\n  }\n',
     replace:
       '  // Janitor build: no guided setup chat in either shell (decision D6, task F10-44).\n' +
-      '  if (true || $setupGuideOnboarding.get()) {\n' +
+      // `as boolean`: a literal `true` would make TypeScript read the rest as unreachable.
+      '  if ((true as boolean) || $setupGuideOnboarding.get()) {\n' +
       '    return false\n' +
       '  }\n',
     count: 1

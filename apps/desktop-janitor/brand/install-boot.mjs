@@ -101,13 +101,27 @@ export const RECONNECT_TIMEOUT_ES = 'Se agotó el tiempo de espera al reconectar
  * janitorAwaitBackend(arm, …) re-arms upstream's own bounded wait (`arm`, the
  * withPausableTimeout call over the same dial) while an install keeps it open.
  */
+/**
+ * `fn`'s source with TypeScript parameter types, for a .ts/.tsx target: the
+ * helpers stay plain JS here (the tests call them), the injected copy typechecks.
+ */
+export function typedSource(fn, signature, extra = []) {
+  const source = fn.toString()
+  const header = source.slice(0, source.indexOf(')') + 1)
+  let typed = source.replace(header, `function ${fn.name}${signature}`)
+
+  for (const [from, to] of extra) typed = typed.replace(from, to)
+
+  return typed
+}
+
 export function bootWaitSource() {
   return [
     '// Janitor build (F1-26a): the cold-boot wait outlasts a first-launch install',
     '// (apps/desktop-janitor/brand/install-boot.mjs).',
-    janitorBootWaitVerdict.toString(),
+    typedSource(janitorBootWaitVerdict, '(bootstrap: any, now: number, budgetMs: number): { wait: boolean; reason: string }'),
     '',
-    janitorRetryBootAfterInstall.toString(),
+    typedSource(janitorRetryBootAfterInstall, '(eventType: string, state: any): boolean'),
     '',
     'async function janitorAwaitBackend<T>(arm: () => Promise<T>, budgetMs: number, message: string): Promise<T> {',
     '  for (;;) {',
@@ -333,7 +347,7 @@ export const INSTALL_BOOT_PATCHES = [
     find: "function formatStageName(name: string): string {\n  // 'system-packages' -> 'System packages'; 'uv' stays 'uv'\n",
     replace:
       '// Janitor build (F1-26d): Spanish stage labels (apps/desktop-janitor/brand/install-boot.mjs).\n' +
-      `${janitorStageLabel.toString()}\n\n` +
+      `${typedSource(janitorStageLabel, '(name: string): string | null', [['const labels = {', 'const labels: Record<string, string> = {']])}\n\n` +
       'function formatStageName(name: string): string {\n' +
       '  const janitorLabel = janitorStageLabel(name)\n' +
       '\n' +

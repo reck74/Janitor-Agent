@@ -50,7 +50,7 @@ test('first run never opens the guided setup chat, in either shell', () => {
   const start = run.slice(run.indexOf('export async function startOnboarding('))
 
   // The first statement after the generation capture returns before anything is shown.
-  assert.match(start, /^[^]*?const currentMode = modeGeneration\n\n {2}\/\/ [^\n]*\n {2}if \(true \|\| \$setupGuideOnboarding\.get\(\)\) \{\n {4}return false\n {2}\}/)
+  assert.match(start, /^[^]*?const currentMode = modeGeneration\n\n {2}\/\/ [^\n]*\n {2}if \(\(true as boolean\) \|\| \$setupGuideOnboarding\.get\(\)\) \{\n {4}return false\n {2}\}/)
   assert.ok(start.indexOf('return false') < start.indexOf("$onboardingPhase.set('shown')"))
 })
 

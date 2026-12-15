@@ -29,27 +29,38 @@ function pinnedBuilderModule(name, subpath) {
   const pinned = readJson(path.join(APP_DIR, 'package.json')).devDependencies['electron-builder']
   let builderPkg
 
+  // electron-builder 27 does not export ./package.json: walk up from its entry.
   try {
-    builderPkg = require.resolve('electron-builder/package.json')
+    builderPkg = path.dirname(require.resolve('electron-builder'))
   } catch {
     return { skip: `electron-builder ${pinned} not installed (pnpm install --frozen-lockfile)` }
   }
+
+  while (!fs.existsSync(path.join(builderPkg, 'package.json'))) builderPkg = path.dirname(builderPkg)
+  builderPkg = path.join(builderPkg, 'package.json')
 
   const installed = readJson(builderPkg).version
 
   if (installed !== pinned) return { skip: `electron-builder ${installed} installed, apps/desktop pins ${pinned}` }
 
   // electron-builder 26 ships out/, 27 dist/ (prepare-packaging-tools.mjs loads dist/).
+  // 27 exports only its entry points, so an internal module is loaded by file.
   const lib = module.createRequire(builderPkg)
   const tried = []
 
+  if (!subpath) return { module: lib(name) }
+
+  let root = path.dirname(lib.resolve(name))
+
+  while (!fs.existsSync(path.join(root, 'package.json'))) root = path.dirname(root)
+
   for (const dir of ['dist', 'out']) {
-    const id = subpath ? `${name}/${dir}/${subpath}` : name
+    const file = path.join(root, dir, `${subpath}.js`)
 
     try {
-      return { module: lib(id) }
+      return { module: lib(file) }
     } catch (error) {
-      tried.push(`${id}: ${error.code ?? error.message}`)
+      tried.push(`${name}/${dir}/${subpath}: ${error.code ?? error.message}`)
     }
   }
 
@@ -190,17 +201,27 @@ test('F6-03: macOS is an ad-hoc signed Apple Silicon dmg whose hardened runtime 
   const base = upstream()
 
   // "-" signs ad hoc; null would skip signing and arm64 would refuse the app as damaged.
-  assert.equal(merged.mac.identity, '-')
+  // electron-builder 27 reads the identity only from a `sign` options object: with
+  // upstream's signer function (mac.sign = createMacSigner) and no certificate it
+  // finds no identity and leaves the app unsigned. So Janitor's mac.sign is the
+  // options object, with the hardened runtime and upstream's entitlement files.
+  assert.equal(merged.mac.identity, undefined, 'electron-builder 27 rejects mac.identity')
+  assert.equal(merged.mac.sign.identity, '-')
+  assert.equal(merged.mac.sign.hardenedRuntime, true)
+  assert.equal(typeof base.mac.sign, 'function', 'upstream still signs with its own function')
+
+  for (const key of ['entitlements', 'entitlementsInherit']) {
+    assert.ok(fs.existsSync(path.join(APP_DIR, merged.mac.sign[key])), `${key}: ${merged.mac.sign[key]}`)
+  }
+
   // D4: Apple Silicon only; Janitor updates itself, so no zip for electron-updater.
   assert.deepEqual(merged.mac.target, [{ target: 'dmg', arch: ['arm64'] }])
-  // upstream's signer carries the hardened runtime and electron/entitlements.mac.plist.
-  assert.equal(merged.mac.sign.toString(), base.mac.sign.toString())
   assert.equal(merged.afterSign, base.afterSign, 'notarize.mjs stays; it skips itself without Apple credentials')
   assert.match(fs.readFileSync(path.join(APP_DIR, 'electron-builder.config.cjs'), 'utf8'), /entitlements: path\.join\(__dirname, 'electron\/entitlements\.mac\.plist'\)/)
 
   // An ad-hoc signature has no Team ID: under the hardened runtime Electron's
   // frameworks only load with library validation disabled.
-  const entitlements = fs.readFileSync(path.join(APP_DIR, 'electron/entitlements.mac.plist'), 'utf8')
+  const entitlements = fs.readFileSync(path.join(APP_DIR, merged.mac.sign.entitlements), 'utf8')
 
   assert.match(entitlements, /<key>com\.apple\.security\.cs\.disable-library-validation<\/key>\s*<true\/>/)
   assert.doesNotMatch(merged.dmg.title, /Hermes/)
@@ -230,9 +251,11 @@ test('F6-03: Windows is a per-user, assisted NSIS installer for x64 only, in Spa
 
   assert.deepEqual(merged.win.target, [{ target: 'nsis', arch: ['x64'] }])
   assert.equal(merged.win.executableName, 'Janitor')
-  // The exe is stamped by rcedit in afterExtract (set-exe-identity.mjs); with
-  // this on, electron-builder would also fetch winCodeSign to sign it.
-  assert.equal(merged.win.signAndEditExecutable, false)
+  // The exe is stamped by rcedit in afterExtract (set-exe-identity.mjs) and is not
+  // signed. electron-builder 27 dropped signAndEditExecutable (it rejects the key):
+  // `sign: false` turns signing off; its own resource editing always runs now.
+  assert.equal(merged.win.signAndEditExecutable, undefined, 'electron-builder 27 rejects win.signAndEditExecutable')
+  assert.equal(merged.win.sign, false)
   assert.equal(merged.afterExtract, upstream().afterExtract)
   assert.equal(merged.nsis.oneClick, false)
   assert.equal(merged.nsis.perMachine, false)
