@@ -95,8 +95,9 @@ scripts/run_tests.sh tests/janitor/
 
 if [ "$RUN_DESKTOP" -eq 1 ]; then
     step "Desktop build overlay"
+    # Every overlay test, as Janitor CI's desktop-overlay job runs them;
     # palette.test.mjs reads the engine's slash registry with `$PYTHON -I`.
-    PYTHON="$PYTHON" node --test apps/desktop-janitor/scripts/build.test.mjs
+    PYTHON="$PYTHON" node --test apps/desktop-janitor/scripts/*.test.mjs
     step "Desktop brand patches resolve against apps/desktop"
     node apps/desktop-janitor/scripts/build.mjs --check
 fi

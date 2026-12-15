@@ -5,16 +5,17 @@ name: 🔄 Upstream Sync (NousResearch/hermes-agent)
 # points janitor/overlay.yaml at it, runs scripts/janitor-sync-verify.sh and
 # opens a PR that carries the verify result.
 #
-# Two jobs on purpose. `merge` runs the freshly merged upstream code (uv sync,
+# Two jobs on purpose. `merge` runs the freshly merged upstream code (setup-pm,
 # the verify script) and so holds no write credential: read-only
 # GITHUB_TOKEN, nothing persisted in .git/config, no PAT. It hands the merged
 # branch over as a git bundle uploaded BEFORE any upstream code runs.
 # `publish` holds PAT_WORKFLOW (pushing a branch that changes workflows needs
 # it) and only runs git/gh on the fork's own main plus that bundle.
 
+# The weekly schedule is paused while the fork jumps to upstream v1.x (plan
+# docs/janitor/plans/sincronizacion-upstream-v1.md, task F10-01): until that
+# lands every run ends in the same conflict issue. F10-60 restores it.
 on:
-  schedule:
-    - cron: '0 0 * * 1'
   workflow_dispatch:
 
 permissions:
@@ -145,17 +146,22 @@ jobs:
           path: sync-out/
           retention-days: 7
 
-      - name: Install uv
+      - name: Set up locked Python and test dependencies
+        # Upstream's setup-pm, as tests.yml :: test, from the MERGED tree (the
+        # new release's pm/lock.json and uv.lock): Python and uv through PM and
+        # the isolated test environment, exported as HERMES_PYTHON for
+        # janitor-sync-verify.sh. Since Hermes v1.0 there is no .venv to sync.
+        # No cache at all: this job runs code that is not yet reviewed, and a
+        # cache saved here (main's scope) would be restored by later runs on
+        # main.
         if: steps.tag.outputs.skip == 'false' && steps.merge.outputs.conflict == 'false'
-        uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9  # v9.0.0
+        uses: ./.github/actions/setup-pm
         with:
-          # No cache: this job runs code that is not yet reviewed, and a cache
-          # saved here (main's scope) would be restored by later runs on main.
-          enable-cache: false
-
-      - name: Install dependencies
-        if: steps.tag.outputs.skip == 'false' && steps.merge.outputs.conflict == 'false'
-        run: uv python install 3.11 && uv sync --locked --python 3.11 --extra all --extra dev
+          extras: '["all"]'
+          test-environment: 'true'
+          cache: 'false'
+          cache-python: 'false'
+          cache-node: 'false'
 
       - name: Verify (scripts/janitor-sync-verify.sh)
         id: verify
@@ -167,7 +173,8 @@ jobs:
         run: |
           set -uo pipefail
           # The TUI and desktop-overlay gates run on the PR itself
-          # (Janitor CI / react-tests, desktop-overlay), which sets up Node.
+          # (Janitor CI / react-tests, desktop-overlay), which installs the
+          # pnpm workspace.
           scripts/janitor-sync-verify.sh --skip-tui --skip-desktop 2>&1 | tee verify.log
           echo "status=${PIPESTATUS[0]}" >> "$GITHUB_OUTPUT"
 

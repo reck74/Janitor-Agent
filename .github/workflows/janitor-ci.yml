@@ -101,7 +101,10 @@ jobs:
         with:
           command: pnpm install --frozen-lockfile --filter "{./apps/desktop}..." --ignore-scripts
       - name: apps/desktop-janitor overlay tests
-        run: PYTHON="$HERMES_PYTHON" node --test apps/desktop-janitor/scripts/build.test.mjs
+        # Every *.test.mjs of the overlay (brand, platforms, update, plugins,
+        # smoke helpers...), not only build.test.mjs.
+        shell: bash
+        run: PYTHON="$HERMES_PYTHON" node --test apps/desktop-janitor/scripts/*.test.mjs
       - name: Brand patches resolve against apps/desktop (drift detector)
         # Fails with the patch id when an upstream sync moves a patch anchor,
         # and when a patched file no longer transpiles.
@@ -144,415 +147,160 @@ jobs:
           test -n "$(find hermes_cli/web_dist/assets -type f -print -quit)"
 
   installer-e2e:
-    # Minimal-install smoke for the checked-out Janitor branch. Adapted from
-    # upstream tag v2026.8.13's install-e2e.yml — the upstream "install from
-    # N prior releases" matrix is dropped (Janitor releases are installed by
-    # the desktop app, see janitor-desktop-release.yml). We instead point at
-    # the current branch, assert janitor --version
-    # prints THE JANITOR banner (per AGENTS.md directive #12), seed a Janitor
-    # home with `python -m janitor.seed` (what scripts/install.sh's config
-    # stage runs for the desktop app) against an isolated HOME scratch dir,
-    # and verify the base home does NOT bring up any opt-in service containers
-    # (Honcho local, Firecrawl, Browser, Computer Use, voice/wake) — see
-    # AGENTS.md directive #9 (OPTIONAL SKILLS ARE EXPLICIT) and directive #5
-    # (janitor- prefix for every container / network / volume / service
-    # Janitor owns). Any Docker resource the seed creates here must carry the
-    # janitor- prefix and must appear in a snapshot diff to fail the job.
+    # Minimal-install smoke on every PR, without network installs: what
+    # scripts/install.sh's `config` stage runs (`python -m janitor.seed --home`),
+    # on the engine of this commit with the Python pinned in pm/lock.json
+    # (setup-pm's test environment, the same inputs and cache as python-tests),
+    # against a throwaway HOME. It asserts `janitor --version` prints THE
+    # JANITOR banner (AGENTS.md directive #12), the seeded home is the minimal
+    # one (directive #8), and seeding brings up no opt-in service: no new
+    # janitor-* Docker resource (directives #5 and #9), no Firecrawl deploy
+    # markers, no browser (Chromium / Playwright) and no computer-use driver
+    # (cua-driver), and no optional voice/browser package change.
+    # The real installer (clone, pm, launcher, PATH, gateway stage) runs in
+    # install-e2e below, on Linux, macOS and Windows.
     name: Janitor minimal-install smoke
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Install uv
-        uses: astral-sh/setup-uv@fac544c07dec837d0ccb6301d7b5580bf5edae39  # v8.2.0
+      - name: Set up locked Python and test dependencies
+        # Same inputs as python-tests, so both restore one cache entry.
+        uses: ./.github/actions/setup-pm
         with:
-          # Pinned for the same reason as upstream tests-os.yml: unpinned,
-          # setup-uv resolves "latest" by fetching a manifest on every job
-          # and a transient fetch failure fails the whole job.
-          version: "0.9.28"
-          enable-cache: true
-          cache-dependency-glob: |
-            pyproject.toml
-            uv.lock
+          extras: '["all"]'
+          test-environment: 'true'
+          prune-python-cache: true
 
-      - name: Set up Python 3.11
-        uses: ./.github/actions/retry
-        with:
-          command: uv python install 3.11
-
-      - name: Install dependencies
-        # Same extras as upstream tests-os.yml so the version of the agent
-        # code paths exercised here matches the one Janitor users run.
-        uses: ./.github/actions/retry
-        with:
-          command: uv sync --locked --python 3.11 --extra all --extra dev --extra anthropic --extra mistral --extra fal --extra modal --extra daytona --extra parallel-web
-
-      - name: Minimize uv cache
-        run: uv cache prune --ci
-
-      - name: Assert janitor --version prints the Janitor banner
-        # Per AGENTS.md directive #12 (TEST ASSERTION BRANDING) the version
-        # banner must say THE JANITOR, not Hermes Agent.
+      - name: Write the state capture
+        # One script for the before and after snapshots. Fail-closed: a broken
+        # Docker, interpreter or find is an error, never an empty snapshot.
         run: |
           set -euo pipefail
-          out="$(uv run janitor --version)"
+          E2E_HOME="$RUNNER_TEMP/janitor-e2e-home"
+          E2E_ART="$RUNNER_TEMP/janitor-e2e-art"
+          mkdir -p "$E2E_HOME" "$E2E_ART"
+          { echo "E2E_HOME=$E2E_HOME"; echo "E2E_ART=$E2E_ART"; } >> "$GITHUB_ENV"
+          cat > "$E2E_ART/capture.sh" <<'CAPTURE'
+          #!/usr/bin/env bash
+          # capture.sh <before|after>: every state seeding must leave unchanged.
+          set -euo pipefail
+          when="$1"
+          art="$E2E_ART"
+          home="$E2E_HOME"
+          # janitor-* Docker resources (directive #5). Docker CLI and daemon are
+          # required: without them an opt-in container could slip through.
+          command -v docker >/dev/null 2>&1 || { echo "::error::docker CLI not found"; exit 1; }
+          docker info >/dev/null 2>&1 || { echo "::error::docker daemon not reachable on this runner"; exit 1; }
+          docker ps -a --filter name=janitor- --format '{{.Names}}' | LC_ALL=C sort -u > "$art/docker-containers.$when.txt"
+          docker volume ls --filter name=janitor- --format '{{.Name}}' | LC_ALL=C sort -u > "$art/docker-volumes.$when.txt"
+          docker network ls --filter name=janitor- --format '{{.Name}}' | LC_ALL=C sort -u > "$art/docker-networks.$when.txt"
+          # Optional voice/browser packages in the engine's environment: present
+          # with its version, or absent. Only PackageNotFoundError means absent;
+          # any other failure propagates.
+          for pkg in playwright browser-use faster-whisper openwakeword; do
+            "$HERMES_PYTHON" -I -c '
+          import importlib.metadata as m, sys
+          try:
+              version = m.version(sys.argv[1])
+          except m.PackageNotFoundError:
+              print("STATUS=ABSENT")
+          else:
+              print("STATUS=PRESENT"); print("Version:", version)
+          ' "$pkg" > "$art/pkg-$pkg.$when.txt"
+          done
+          # Browser and computer-use files: the Playwright cache, the old
+          # cua-driver home, and pm's store (tools/chromium-*, tools/cua-driver-*)
+          # under the Janitor home. Every entry type, sorted; ABSENT is distinct
+          # from present-but-empty.
+          listing() {
+            local name="$1"; shift
+            local out="$art/fs-$name.$when.txt" err="$art/fs-$name.$when.err" found=0 dir
+            : > "$out.body"
+            for dir in "$@"; do
+              [ -e "$dir" ] || continue
+              found=1
+              find "$dir" -printf '%y %p\n' >> "$out.body" 2> "$err"
+              if [ -s "$err" ]; then echo "::error::find emitted errors for $dir"; cat "$err"; exit 1; fi
+            done
+            if [ "$found" -eq 1 ]; then { echo STATUS=PRESENT; LC_ALL=C sort -k2 "$out.body"; } > "$out"; else echo STATUS=ABSENT > "$out"; fi
+            rm -f "$out.body" "$err"
+          }
+          shopt -s nullglob
+          listing ms-playwright "$home/.cache/ms-playwright"
+          listing cua-driver "$home/.cua-driver"
+          listing pm-browser-tools "$home"/.janitor/tools/chromium-* "$home"/.janitor/tools/cua-driver-* "$home"/seeded/tools/chromium-* "$home"/seeded/tools/cua-driver-*
+          CAPTURE
+          chmod +x "$E2E_ART/capture.sh"
+          bash -n "$E2E_ART/capture.sh"
+
+      - name: Snapshot state (before)
+        run: bash "$E2E_ART/capture.sh" before
+
+      - name: Assert janitor --version prints the Janitor banner
+        # Directive #12: THE JANITOR, never Hermes Agent. HOME is the
+        # throwaway one: the launcher always works on ~/.janitor.
+        run: |
+          set -euo pipefail
+          out="$(env -u HERMES_HOME HOME="$E2E_HOME" "$HERMES_PYTHON" -m janitor.cli --version)"
           echo "$out"
           echo "$out" | grep -qE '^THE JANITOR v'
 
-      - name: Snapshot janitor-* Docker + optional-capability state (before install)
-        # Per AGENTS.md directive #5 every container / volume / network Janitor
-        # creates must carry the janitor- prefix. The Docker CLI and a
-        # reachable daemon are REQUIRED — fail-closed here, not fail-open:
-        # if Docker is not available, this job fails, because missing the
-        # verification would silently allow an opt-in service container to
-        # slip through.
-        #
-        # AGENTS.md directive #9 (OPTIONAL SKILLS ARE EXPLICIT): we also
-        # snapshot the state of optional-capability surfaces (Playwright /
-        # Computer Use / voice / wake Python packages and their filesystem
-        # markers). The CI step "Install dependencies" above pulls the full
-        # `[all]` extras; none of these optional packages are in `[all]`
-        # today, but we intentionally compare BEFORE/AFTER state (not
-        # "package absent") so this gate stays valid if a future extras
-        # change adds any of them.
-        env:
-          HOME: ${{ runner.temp }}/janitor-e2e-home
-        run: |
-          set -euo pipefail
-          ART="${RUNNER_TEMP}/janitor-e2e"
-          mkdir -p "$ART"
-          # Docker CLI + daemon: required (fail-closed)
-          command -v docker >/dev/null 2>&1 || { echo "::error::docker CLI not found"; exit 1; }
-          docker info >/dev/null 2>&1 || { echo "::error::docker daemon not reachable on this runner"; exit 1; }
-          # janitor-* Docker resources (sorted; no || true)
-          docker ps -a --filter name=janitor- --format '{{.Names}}' \
-            | LC_ALL=C sort -u > "$ART/docker-containers.before.txt"
-          docker volume ls --filter name=janitor- --format '{{.Name}}' \
-            | LC_ALL=C sort -u > "$ART/docker-volumes.before.txt"
-          docker network ls --filter name=janitor- --format '{{.Name}}' \
-            | LC_ALL=C sort -u > "$ART/docker-networks.before.txt"
-          # Optional-capability Python packages. capture_pkg_state writes
-          # STATUS=PRESENT + sorted Name/Version lines when uv pip show
-          # succeeds, STATUS=ABSENT only when uv pip show returns the
-          # "warning: Package(s) not found" sentinel (confirmed absence).
-          # Any other uv/grep/parse failure is operational and propagates
-          # via set -e — it must NOT collapse to an empty file (which
-          # would mask a broken venv or broken uv).
-          capture_pkg_state() {
-            local pkg="$1" file="$2"
-            local err="${file}.err" body="${file}.body"
-            : > "$err"; : > "$body"
-            # uv pip show exits non-zero for both "package absent" and
-            # "uv broken / env broken". ONLY the package-specific
-            # absence sentinel — stderr is EXACTLY
-            # "warning: Package(s) not found for: <pkg>" after command
-            # substitution strips the trailing newline (no extra error
-            # lines, no different warning wording, no
-            # "for: <other-pkg>" mismatch) — is allowed to produce
-            # STATUS=ABSENT. Anything else (different package name in
-            # stderr, mixed warning + error, broken PATH, broken venv,
-            # parse error) is an OPERATIONAL failure that must
-            # propagate under set -e — we do NOT collapse it to
-            # STATUS=ABSENT, because that would silently hide a CI
-            # environment problem or a legitimate
-            # warning-on-top-of-error condition.
-            #
-            # On the success branch, uv pip show stdout must contain
-            # EXACTLY ONE "Name: <name>" line AND EXACTLY ONE
-            # "Version: <version>" line. Anything else (missing Name,
-            # missing Version, duplicate Name, duplicate Version, or
-            # other malformed fields) fails closed under set -e.
-            if uv pip show "$pkg" > "$body" 2> "$err"; then
-              local name_count version_count state
-              name_count=$(grep -cE '^Name:' "$body") || name_count=0
-              version_count=$(grep -cE '^Version:' "$body") || version_count=0
-              if [ "$name_count" -ne 1 ] || [ "$version_count" -ne 1 ]; then
-                echo "::error::uv pip show $pkg output must contain exactly one Name and one Version line (got Name=$name_count Version=$version_count):" >&2
-                cat "$body" >&2
-                rm -f "$body" "$err"; exit 1
-              fi
-              if ! state=$(grep -E '^(Name|Version):' "$body" | LC_ALL=C sort -k1,1); then
-                echo "::error::failed to extract Name/Version from uv pip show $pkg output:" >&2
-                cat "$body" >&2
-                rm -f "$body" "$err"; exit 1
-              fi
-              {
-                printf 'STATUS=PRESENT\n'
-                printf '%s\n' "$state"
-              } > "$file"
-              rm -f "$body" "$err"
-            else
-              local actual expected
-              actual="$(cat "$err")"
-              expected="warning: Package(s) not found for: $pkg"
-              if [ "$expected" = "$actual" ]; then
-                # Confirmed absent — only this exact stderr shape (one
-                # line, package-specific, no extras) writes
-                # STATUS=ABSENT. Command substitution's trailing-newline
-                # stripping gives a clean equality test against the
-                # expected diagnostic; any second stderr line keeps
-                # actual != expected and routes to the operational-error
-                # branch below.
-                printf 'STATUS=ABSENT\n' > "$file"
-                rm -f "$body" "$err"
-              else
-                # Operational error: different pkg in stderr, extra
-                # stderr lines (mixed warning + error), broken uv,
-                # broken env, parse failure, etc.
-                echo "::error::uv pip show $pkg stderr does not match package-specific absence sentinel (treating as operational error):" >&2
-                echo "  expected: '$expected'" >&2
-                echo "  actual:   '$actual'" >&2
-                rm -f "$body" "$err"; exit 1
-              fi
-            fi
-          }
-          capture_pkg_state playwright      "$ART/pkg-playwright.before.txt"
-          capture_pkg_state faster-whisper  "$ART/pkg-faster-whisper.before.txt"
-          capture_pkg_state openwakeword    "$ART/pkg-openwakeword.before.txt"
-          # Filesystem markers for Browser (Playwright cache) and Computer
-          # Use (cua-driver home — see hermes_cli/tools_config.py:1142).
-          # capture_dir_listing writes STATUS=PRESENT + sorted listing of
-          # EVERY entry type (file, dir, symlink, etc.) when the directory
-          # exists, or STATUS=ABSENT when it does not. find errors and
-          # partial captures (non-empty stderr) propagate as fail-closed.
-          capture_dir_listing() {
-            local dir="$1" file="$2"
-            if [ -d "$dir" ]; then
-              # PRESENT — capture every entry (file, directory, symlink,
-              # block, char, fifo, socket, etc.), not just regular files.
-              # -mindepth 1 skips the root itself; -printf '%y %p\n' tags
-              # each entry with its type ('f'/'d'/'l'/etc) so a directory-
-              # only or symlink-only tree still produces a deterministic
-              # listing (a present-but-empty directory becomes
-              # "STATUS=PRESENT\n" with an empty body, distinct from
-              # "STATUS=ABSENT"). find errors propagate under set -e
-              # (no 2>/dev/null suppression); we also fail closed if find
-              # emits any stderr output, since a partial capture would
-              # produce a misleading diff downstream.
-              local err="${file}.err" body="${file}.body"
-              : > "$err"; : > "$body"
-              if ! find "$dir" -mindepth 1 -printf '%y %p\n' > "$body" 2> "$err"; then
-                echo "::error::find exited non-zero for $dir:" >&2
-                cat "$err" >&2
-                rm -f "$body" "$err"; exit 1
-              fi
-              if [ -s "$err" ]; then
-                echo "::error::find emitted errors for $dir (partial capture, fail-closed):" >&2
-                cat "$err" >&2
-                rm -f "$body" "$err"; exit 1
-              fi
-              {
-                printf 'STATUS=PRESENT\n'
-                LC_ALL=C sort -k2 "$body"
-              } > "$file"
-              rm -f "$body" "$err"
-            else
-              # ABSENT — directory does not exist (or is not a directory).
-              # Sentinel distinguishes from a present-but-empty directory.
-              printf 'STATUS=ABSENT\n' > "$file"
-            fi
-          }
-          capture_dir_listing "$HOME/.cache/ms-playwright" "$ART/fs-ms-playwright.before.txt"
-          capture_dir_listing "$HOME/.cua-driver"          "$ART/fs-cua-driver.before.txt"
-
       - name: Seed a minimal Janitor home
-        # HOME / HERMES_HOME are redirected to an isolated scratch dir under
-        # ${RUNNER_TEMP}, so nothing lands in the runner's real $HOME. The
-        # seed needs no provider key and never deploys an optional service
-        # (directives #8 and #9). Any failure propagates (no `|| true`).
-        env:
-          HOME: ${{ runner.temp }}/janitor-e2e-home
-          HERMES_HOME: ${{ runner.temp }}/janitor-e2e
+        # The seed needs no provider key and never deploys an optional service
+        # (directives #8 and #9). Any failure propagates.
         run: |
           set -euo pipefail
-          mkdir -p "$HOME"
-          uv run python -m janitor.seed --home "${{ runner.temp }}/janitor-e2e"
+          env -u HERMES_HOME HOME="$E2E_HOME" "$HERMES_PYTHON" -m janitor.seed --home "$E2E_HOME/seeded"
 
       - name: Assert minimal base artifacts were deployed
         run: |
           set -euo pipefail
-          JH="${{ runner.temp }}/janitor-e2e"
+          JH="$E2E_HOME/seeded"
           test -f "$JH/config.yaml"
           test -f "$JH/SOUL.md"
+          cmp "$JH/SOUL.md" assets/janitor/SOUL.md
           test -f "$JH/skins/sentry-janitor.yaml"
           test -f "$JH/.no-bundled-skills"
           test -f "$JH/.layout_version"
           test ! -e "$JH/.env"
+          # Nothing for a Hermes install: no ~/.hermes under the throwaway HOME.
+          test ! -e "$E2E_HOME/.hermes"
           echo "Minimal install artifacts: OK"
 
-      - name: Snapshot state (after install) and assert no new Docker resource and no optional-capability state change
-        # Re-runs the same captures the "before" step wrote, then computes the
-        # diff against the before snapshot files. Any new janitor-*
-        # container / volume / network OR any change in optional-capability
-        # state is a policy violation. `comm` runs under set -euo pipefail
-        # and its non-zero exit (e.g. missing input file) propagates; we do
-        # NOT use `|| true` or `set +e` in this enforcement path.
-        env:
-          HOME: ${{ runner.temp }}/janitor-e2e-home
+      - name: Snapshot state (after) and compare
         run: |
           set -euo pipefail
-          ART="${RUNNER_TEMP}/janitor-e2e"
-          docker ps -a --filter name=janitor- --format '{{.Names}}' \
-            | LC_ALL=C sort -u > "$ART/docker-containers.after.txt"
-          docker volume ls --filter name=janitor- --format '{{.Name}}' \
-            | LC_ALL=C sort -u > "$ART/docker-volumes.after.txt"
-          docker network ls --filter name=janitor- --format '{{.Name}}' \
-            | LC_ALL=C sort -u > "$ART/docker-networks.after.txt"
-          capture_pkg_state() {
-            local pkg="$1" file="$2"
-            local err="${file}.err" body="${file}.body"
-            : > "$err"; : > "$body"
-            # uv pip show exits non-zero for both "package absent" and
-            # "uv broken / env broken". ONLY the package-specific
-            # absence sentinel — stderr is EXACTLY
-            # "warning: Package(s) not found for: <pkg>" after command
-            # substitution strips the trailing newline (no extra error
-            # lines, no different warning wording, no
-            # "for: <other-pkg>" mismatch) — is allowed to produce
-            # STATUS=ABSENT. Anything else (different package name in
-            # stderr, mixed warning + error, broken PATH, broken venv,
-            # parse error) is an OPERATIONAL failure that must
-            # propagate under set -e — we do NOT collapse it to
-            # STATUS=ABSENT, because that would silently hide a CI
-            # environment problem or a legitimate
-            # warning-on-top-of-error condition.
-            #
-            # On the success branch, uv pip show stdout must contain
-            # EXACTLY ONE "Name: <name>" line AND EXACTLY ONE
-            # "Version: <version>" line. Anything else (missing Name,
-            # missing Version, duplicate Name, duplicate Version, or
-            # other malformed fields) fails closed under set -e.
-            if uv pip show "$pkg" > "$body" 2> "$err"; then
-              local name_count version_count state
-              name_count=$(grep -cE '^Name:' "$body") || name_count=0
-              version_count=$(grep -cE '^Version:' "$body") || version_count=0
-              if [ "$name_count" -ne 1 ] || [ "$version_count" -ne 1 ]; then
-                echo "::error::uv pip show $pkg output must contain exactly one Name and one Version line (got Name=$name_count Version=$version_count):" >&2
-                cat "$body" >&2
-                rm -f "$body" "$err"; exit 1
-              fi
-              if ! state=$(grep -E '^(Name|Version):' "$body" | LC_ALL=C sort -k1,1); then
-                echo "::error::failed to extract Name/Version from uv pip show $pkg output:" >&2
-                cat "$body" >&2
-                rm -f "$body" "$err"; exit 1
-              fi
-              {
-                printf 'STATUS=PRESENT\n'
-                printf '%s\n' "$state"
-              } > "$file"
-              rm -f "$body" "$err"
-            else
-              local actual expected
-              actual="$(cat "$err")"
-              expected="warning: Package(s) not found for: $pkg"
-              if [ "$expected" = "$actual" ]; then
-                # Confirmed absent — only this exact stderr shape (one
-                # line, package-specific, no extras) writes
-                # STATUS=ABSENT. Command substitution's trailing-newline
-                # stripping gives a clean equality test against the
-                # expected diagnostic; any second stderr line keeps
-                # actual != expected and routes to the operational-error
-                # branch below.
-                printf 'STATUS=ABSENT\n' > "$file"
-                rm -f "$body" "$err"
-              else
-                # Operational error: different pkg in stderr, extra
-                # stderr lines (mixed warning + error), broken uv,
-                # broken env, parse failure, etc.
-                echo "::error::uv pip show $pkg stderr does not match package-specific absence sentinel (treating as operational error):" >&2
-                echo "  expected: '$expected'" >&2
-                echo "  actual:   '$actual'" >&2
-                rm -f "$body" "$err"; exit 1
-              fi
-            fi
-          }
-          capture_pkg_state playwright      "$ART/pkg-playwright.after.txt"
-          capture_pkg_state faster-whisper  "$ART/pkg-faster-whisper.after.txt"
-          capture_pkg_state openwakeword    "$ART/pkg-openwakeword.after.txt"
-          capture_dir_listing() {
-            local dir="$1" file="$2"
-            if [ -d "$dir" ]; then
-              # PRESENT — capture every entry (file, directory, symlink,
-              # block, char, fifo, socket, etc.), not just regular files.
-              # -mindepth 1 skips the root itself; -printf '%y %p\n' tags
-              # each entry with its type ('f'/'d'/'l'/etc) so a directory-
-              # only or symlink-only tree still produces a deterministic
-              # listing (a present-but-empty directory becomes
-              # "STATUS=PRESENT\n" with an empty body, distinct from
-              # "STATUS=ABSENT"). find errors propagate under set -e
-              # (no 2>/dev/null suppression); we also fail closed if find
-              # emits any stderr output, since a partial capture would
-              # produce a misleading diff downstream.
-              local err="${file}.err" body="${file}.body"
-              : > "$err"; : > "$body"
-              if ! find "$dir" -mindepth 1 -printf '%y %p\n' > "$body" 2> "$err"; then
-                echo "::error::find exited non-zero for $dir:" >&2
-                cat "$err" >&2
-                rm -f "$body" "$err"; exit 1
-              fi
-              if [ -s "$err" ]; then
-                echo "::error::find emitted errors for $dir (partial capture, fail-closed):" >&2
-                cat "$err" >&2
-                rm -f "$body" "$err"; exit 1
-              fi
-              {
-                printf 'STATUS=PRESENT\n'
-                LC_ALL=C sort -k2 "$body"
-              } > "$file"
-              rm -f "$body" "$err"
-            else
-              # ABSENT — directory does not exist (or is not a directory).
-              # Sentinel distinguishes from a present-but-empty directory.
-              printf 'STATUS=ABSENT\n' > "$file"
-            fi
-          }
-          capture_dir_listing "$HOME/.cache/ms-playwright" "$ART/fs-ms-playwright.after.txt"
-          capture_dir_listing "$HOME/.cua-driver"          "$ART/fs-cua-driver.after.txt"
-          # Compute new Docker resources (no || true, no set +e)
-          comm -13 "$ART/docker-containers.before.txt" "$ART/docker-containers.after.txt" \
-            > "$ART/new-containers.txt"
-          comm -13 "$ART/docker-volumes.before.txt" "$ART/docker-volumes.after.txt" \
-            > "$ART/new-volumes.txt"
-          comm -13 "$ART/docker-networks.before.txt" "$ART/docker-networks.after.txt" \
-            > "$ART/new-networks.txt"
-          # Firecrawl deploy-script markers in $JH (per janitor/skills/services/janitor-firecrawl/scripts/deploy.sh)
-          JH="${{ runner.temp }}/janitor-e2e"
+          bash "$E2E_ART/capture.sh" after
+          cd "$E2E_ART"
           fail=0
-          if [ -s "$ART/new-containers.txt" ] || [ -s "$ART/new-volumes.txt" ] || [ -s "$ART/new-networks.txt" ]; then
-            echo "::error::New janitor-* Docker resources appeared after seeding the minimal home:"
-            echo "  new_containers: $(tr '\n' ' ' < "$ART/new-containers.txt" 2>/dev/null)none"
-            echo "  new_volumes:    $(tr '\n' ' ' < "$ART/new-volumes.txt" 2>/dev/null)none"
-            echo "  new_networks:   $(tr '\n' ' ' < "$ART/new-networks.txt" 2>/dev/null)none"
-            fail=1
-          fi
-          if [ -f "$JH/docker/firecrawl.env" ] || [ -f "$JH/docker/firecrawl-compose.yml" ]; then
-            echo "::error::Firecrawl deploy.sh markers present in $JH/docker/"
-            ls -la "$JH/docker/" 2>/dev/null || true
-            fail=1
-          fi
-          # Optional-capability surfaces must be UNCHANGED. diff returns 1
-          # when files differ — that is the expected failure we want to
-          # detect, so we wrap it in `if ! ...; then`.
-          for surface in \
-            pkg-playwright \
-            pkg-faster-whisper \
-            pkg-openwakeword \
-            fs-ms-playwright \
-            fs-cua-driver; do
-            if ! diff -q "${ART}/${surface}.before.txt" "${ART}/${surface}.after.txt" >/dev/null 2>&1; then
-              echo "::error::Optional-capability state changed: ${surface}"
-              diff "${ART}/${surface}.before.txt" "${ART}/${surface}.after.txt" || true
+          for kind in containers volumes networks; do
+            comm -13 "docker-$kind.before.txt" "docker-$kind.after.txt" > "new-$kind.txt"
+            if [ -s "new-$kind.txt" ]; then
+              echo "::error::New janitor-* Docker $kind after seeding: $(tr '\n' ' ' < "new-$kind.txt")"
+              fail=1
+            fi
+          done
+          for marker in docker/firecrawl.env docker/firecrawl-compose.yml; do
+            if [ -e "$E2E_HOME/seeded/$marker" ]; then
+              echo "::error::Firecrawl deploy marker present: $marker"
+              fail=1
+            fi
+          done
+          for before in pkg-*.before.txt fs-*.before.txt; do
+            after="${before%.before.txt}.after.txt"
+            if ! cmp -s "$before" "$after"; then
+              echo "::error::Optional-capability state changed: ${before%.before.txt}"
+              diff "$before" "$after" || true
               fail=1
             fi
           done
           [ "$fail" -eq 0 ] || exit 1
-          echo "No new janitor-* Docker resources: OK"
-          echo "No Firecrawl deploy markers in \$JH: OK"
-          echo "Optional-capability state unchanged: OK"
+          echo "No new janitor-* Docker resources, no Firecrawl markers, optional-capability state unchanged: OK"
 
   os-compat:
     # OS-specific portability smoke for the Janitor suite (tests/janitor/).
@@ -564,11 +312,15 @@ jobs:
     # scripts/ci/list_os_marked_tests.py lists and runs `-m platforms`;
     # Janitor's tests are mostly platform-agnostic Python, so the whole
     # tests/janitor/ directory runs on every host (AGENTS.md directive #11).
-    # Tests marked @pytest.mark.platforms("linux") are skipped off Linux by
-    # tests/conftest.py.
+    # tests/conftest.py runs a test marked @pytest.mark.platforms(...) only on
+    # the systems it names: the Linux-only ones are skipped here, and the
+    # Windows-only ones (install.ps1, janitor.exe, desktop-update/windows.ps1)
+    # run only in the Windows lane.
     name: Janitor tests on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    # One subprocess per test file; on Windows each PowerShell child of the
+    # installer tests is slow to start.
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -624,8 +376,8 @@ jobs:
 
   # F6-10 (docs/janitor/plans/janitor-desktop-app.md, Fase 6): whether
   # install-e2e has to run, and which branch + commit it installs. The
-  # installers clone reck74/Janitor-Agent (REPO_URL_* in scripts/install.sh,
-  # $RepoUrl* in scripts/install.ps1) with `--branch`, then pin `--commit`, so
+  # installers clone reck74/Janitor-Agent (REPO_URL in scripts/install.sh,
+  # $RepoUrl in scripts/install.ps1) with `--branch`, then pin `--commit`, so
   # the branch must exist there: a PR from another repository, a run in a
   # copy of this repository and a plain push are skipped (a push of these
   # paths was already covered by its PR). Runs on workflow_dispatch, and on a
@@ -681,7 +433,11 @@ jobs:
                 else
                   changed="$(git diff --name-only HEAD^1 HEAD)"
                   printf '%s\n' "$changed"
-                  if grep -qE '^(scripts/install\.(sh|ps1)$|scripts/desktop-update/|janitor/|assets/janitor/|pyproject\.toml$|uv\.lock$|\.github/workflows/janitor-ci\.yml$)' <<<"$changed"; then
+                  # The installers, the Janitor layer, and what the installer's
+                  # pm, finish and gateway steps run: pm/, the lockfiles, the
+                  # engine's launcher / product-build / install-stamp / service
+                  # modules.
+                  if grep -qE '^(scripts/install\.(sh|ps1)$|scripts/desktop-update/|janitor/|assets/janitor/|pm/|pyproject\.toml$|uv\.lock$|pnpm-lock\.yaml$|pnpm-workspace\.yaml$|package\.json$|hermes_bootstrap\.py$|hermes_constants\.py$|hermes_cli/(_launchers|source_build|source_stamp|venv_sync|update_lock|gateway_setup_service)\.py$|\.github/workflows/janitor-ci\.yml$)' <<<"$changed"; then
                     run=true
                   else
                     echo "::notice::install-e2e skipped: no installer, engine or seed file changed"
@@ -704,22 +460,37 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           echo "run=$run branch=$branch commit=$commit"
 
-  # F6-10: the REAL engine install on Windows and macOS, driven exactly like
-  # the desktop app's first run (apps/desktop/electron/bootstrap-runner.ts):
-  # the platform installer is asked for its stage manifest and every stage runs
-  # in its own process with the non-interactive + JSON flags and the pin args
-  # (branch, and the commit only on a fresh install), each stage judged by its
-  # JSON result frame. The home is a temporary ~/.janitor: HOME (macOS) and
-  # USERPROFILE (Windows) point at $RUNNER_TEMP/home, because the `janitor`
-  # launcher always runs on ~/.janitor (janitor/home.py) and nothing here may
-  # touch the runner's real home. HERMES_HOME is never inherited: the drivers
-  # set it the way the app does (spawnBash / spawnPowerShell) and the checks
-  # unset it. Afterwards: venv + launcher + `janitor --version` (THE JANITOR,
-  # directive #12), the seeded home (directive #8), no Playwright browser
-  # (decision 2.10), `janitor update --check`, and a second installer pass that
-  # must leave config.yaml and SOUL.md byte-identical. Windows runs everything
-  # under Windows PowerShell 5.1 (what the app spawns) with PYTHONUTF8 unset, so
-  # encoding bugs surface instead of being masked as in os-compat.
+  # F6-10, F10-30/F10-31: the REAL engine install on Linux, macOS and Windows,
+  # driven exactly like the desktop app's first run
+  # (apps/desktop/electron/bootstrap-runner.ts): the platform installer is
+  # asked for its stage manifest and every stage runs in its own process with
+  # the non-interactive + JSON flags and the pin args (branch, and the commit
+  # only on a fresh install), each stage judged by its JSON result frame. The
+  # home is a temporary ~/.janitor: HOME (Linux, macOS) and USERPROFILE
+  # (Windows) point at $RUNNER_TEMP/home, because the installers and the
+  # `janitor` launcher always use ~/.janitor and nothing here may touch the
+  # runner's real home. HERMES_HOME is never inherited: the drivers set it the
+  # way the app does (spawnBash / spawnPowerShell) and the checks unset it.
+  #
+  # The installer contract checked afterwards (plan Fase 10, D2): the engine
+  # is a checkout of this fork ON the requested branch (never a detached HEAD)
+  # at the requested commit, with no in-tree venv and pm's environment under
+  # the Janitor home; the `janitor` launcher is ~/.local/bin/janitor
+  # (%USERPROFILE%\.local\bin\janitor.exe) and prints THE JANITOR (directive
+  # #12); no `hermes*` command is reachable through the user's PATH; no
+  # ~/.hermes or %LOCALAPPDATA%\hermes appears; no Chromium, Playwright cache
+  # or cua-driver (decision 2.10, D2); the seeded home (directive #8);
+  # `janitor update --check`; and a second installer pass (the app's repair)
+  # that leaves config.yaml and SOUL.md byte-identical.
+  #
+  # Gateway service (D5: on by default, also for the app): macOS and Windows
+  # pass --no-gateway-service / -NoGatewayService, as a user can, and check the
+  # refusal is recorded with nothing installed. Linux runs the default, the
+  # app's path, as the dedicated case: on an ephemeral runner with the unit
+  # under the throwaway HOME it is harmless, and a host without a user
+  # service manager must still install (the stage is best effort).
+  # Windows runs everything under Windows PowerShell 5.1 (what the app
+  # spawns) with PYTHONUTF8 unset, so encoding bugs surface.
   install-e2e:
     name: install-e2e (${{ matrix.os }})
     needs: install-e2e-changes
@@ -731,12 +502,17 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os:
-          - windows-latest
-          - macos-latest
+        include:
+          - os: ubuntu-latest
+            gateway: default
+          - os: macos-latest
+            gateway: decline
+          - os: windows-latest
+            gateway: decline
     env:
       E2E_BRANCH: ${{ needs.install-e2e-changes.outputs.branch }}
       E2E_COMMIT: ${{ needs.install-e2e-changes.outputs.commit }}
+      E2E_GATEWAY: ${{ matrix.gateway }}
     steps:
       - name: Checkout the commit under test
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -789,7 +565,7 @@ jobs:
           mkdir -p "$d" "$rt/home" "$rt/install-e2e-logs"
           # POSIX: what bootstrap-runner.ts runs for install.sh. Usage:
           #   install-like-app.sh <pass> [--commit SHA]
-          cat > "$d/install-like-app.sh" <<'EOF'
+          cat > "$d/install-like-app.sh" <<'EOF_SH'
           #!/usr/bin/env bash
           set -euo pipefail
           pass="$1"; shift
@@ -800,6 +576,8 @@ jobs:
           mkdir -p "$logs"
           # buildPosixPinArgs: --dir, --hermes-home, --branch, then --commit on a fresh install.
           pin=(--dir "$JH/hermes-agent" --hermes-home "$JH" --branch "$E2E_BRANCH" "$@")
+          # The app passes no gateway flag (D5: the service is on by default).
+          [ "$E2E_GATEWAY" != decline ] || pin+=(--no-gateway-service)
           installer="$GITHUB_WORKSPACE/scripts/install.sh"
           command -v jq >/dev/null || { echo "::error::jq is not installed on this runner"; exit 1; }
           if ! HERMES_HOME="$JH" bash "$installer" --manifest "${pin[@]}" </dev/null > "$logs/$pass-manifest.log" 2>&1; then
@@ -835,13 +613,15 @@ jobs:
             fi
             if [ "$(jq -r '.skipped' <<<"$frame")" = "true" ]; then
               echo "::notice::$pass: stage $stage skipped: $(jq -r '.reason // "no reason"' <<<"$frame")"
+            elif [ -n "$(jq -r '.reason // empty' <<<"$frame")" ]; then
+              echo "::notice::$pass: stage $stage: $(jq -r '.reason' <<<"$frame")"
             fi
           done
           echo "$pass: every stage succeeded"
-          EOF
+          EOF_SH
           # Windows: what bootstrap-runner.ts runs for install.ps1, from Windows
           # PowerShell 5.1. Usage: install-like-app.ps1 -Pass <pass> [-Commit SHA]
-          cat > "$d/install-like-app.ps1" <<'EOF'
+          cat > "$d/install-like-app.ps1" <<'EOF_PS'
           param([Parameter(Mandatory = $true)][string]$Pass, [string]$Commit = '')
           $ErrorActionPreference = 'Continue'
           $homeDir = Join-Path $env:RUNNER_TEMP 'home'
@@ -860,6 +640,8 @@ jobs:
           $pin = @()
           if ($Commit) { $pin += @('-Commit', $Commit) }
           $pin += @('-Branch', $env:E2E_BRANCH)
+          # The app passes no gateway switch (D5: the service is on by default).
+          if ($env:E2E_GATEWAY -eq 'decline') { $pin += '-NoGatewayService' }
           $env:HERMES_HOME = $jh
 
           function Invoke-Installer([string]$Label, [string[]]$InstallerArgs) {
@@ -905,50 +687,59 @@ jobs:
             }
             if ($frame.skipped -eq $true) {
               Write-Host "::notice::${Pass}: stage $name skipped: $($frame.reason)"
+            } elseif ($frame.reason) {
+              Write-Host "::notice::${Pass}: stage ${name}: $($frame.reason)"
             }
           }
           Write-Host "${Pass}: every stage succeeded"
           exit 0
-          EOF
+          EOF_PS
           ls -la "$d"
 
-      - name: Snapshot the Playwright browser caches (before)
+      - name: Snapshot the runner's own state (before)
+        # What a stray install would touch OUTSIDE the temporary home: the
+        # runner's real Playwright cache, ~/.hermes and, on Windows,
+        # %LOCALAPPDATA%\hermes (upstream's default home there), and the
+        # janitor-* Docker resources on Linux (directive #5).
         shell: bash
         run: |
           set -euo pipefail
           rt="$RUNNER_TEMP"
           [ "$RUNNER_OS" != "Windows" ] || rt="$(cygpath -u "$RUNNER_TEMP")"
           logs="$rt/install-e2e-logs"
-          # The runner's real Playwright cache (this step does not move HOME):
-          # a browser download that ignored the temporary home would land here.
-          if [ "$RUNNER_OS" = "Windows" ]; then
-            real="$(cygpath -u "$LOCALAPPDATA")/ms-playwright"
-          else
-            real="$HOME/Library/Caches/ms-playwright"
+          case "$RUNNER_OS" in
+            Windows) real_pw="$(cygpath -u "$LOCALAPPDATA")/ms-playwright"; real_hermes="$(cygpath -u "$LOCALAPPDATA")/hermes" ;;
+            macOS) real_pw="$HOME/Library/Caches/ms-playwright"; real_hermes="$HOME/.hermes" ;;
+            *) real_pw="$HOME/.cache/ms-playwright"; real_hermes="$HOME/.hermes" ;;
+          esac
+          printf '%s\n%s\n' "$real_pw" "$real_hermes" > "$logs/real-paths.txt"
+          for p in "$real_pw" "$real_hermes"; do
+            if [ -d "$p" ]; then (cd "$p" && find . -maxdepth 1 | LC_ALL=C sort); else echo ABSENT; fi
+          done > "$logs/real-state.before"
+          if [ "$RUNNER_OS" = Linux ]; then
+            { docker ps -a --filter name=janitor- --format '{{.Names}}'
+              docker volume ls --filter name=janitor- --format '{{.Name}}'
+              docker network ls --filter name=janitor- --format '{{.Name}}'; } | LC_ALL=C sort -u >> "$logs/real-state.before"
           fi
-          echo "$real" > "$logs/playwright-real-cache.path"
-          if [ -d "$real" ]; then
-            (cd "$real" && find . -maxdepth 1 | LC_ALL=C sort) > "$logs/playwright-real-cache.before"
-          else
-            echo ABSENT > "$logs/playwright-real-cache.before"
-          fi
-          cat "$logs/playwright-real-cache.before"
+          cat "$logs/real-state.before"
 
-      - name: Install the engine like the app (macOS, install.sh by stages)
-        if: runner.os == 'macOS'
+      - name: Install the engine like the app (Linux and macOS, install.sh by stages)
+        if: runner.os != 'Windows'
         shell: bash
+        timeout-minutes: 45
         run: bash "$RUNNER_TEMP/e2e/install-like-app.sh" first --commit "$E2E_COMMIT"
 
       - name: Install the engine like the app (Windows, install.ps1 by stages)
         if: runner.os == 'Windows'
         shell: powershell
+        timeout-minutes: 45
         run: |
           $ps = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
           & $ps -NoProfile -ExecutionPolicy Bypass -File (Join-Path $env:RUNNER_TEMP 'e2e\install-like-app.ps1') -Pass first -Commit $env:E2E_COMMIT
           exit $LASTEXITCODE
 
-      - name: Check the installation (macOS)
-        if: runner.os == 'macOS'
+      - name: Check the installation (Linux and macOS)
+        if: runner.os != 'Windows'
         shell: bash
         run: |
           set -euo pipefail
@@ -959,24 +750,92 @@ jobs:
           logs="$RUNNER_TEMP/install-e2e-logs"
           fail=0
           err() { echo "::error::$*"; fail=1; }
+          shopt -s nullglob
+
+          # The checkout: this fork, on the branch, at the commit (F10-12: the
+          # update probe follows the checked-out branch).
           head_sha="$(git -C "$ROOT" rev-parse HEAD)"
           echo "installed commit: $head_sha"
-          [ "$head_sha" = "$E2E_COMMIT" ] || echo "::warning::installed $head_sha, expected $E2E_COMMIT (the branch moved during the run?)"
-          [ -x "$ROOT/venv/bin/python" ] || err "no venv at $ROOT/venv"
-          [ -x "$ROOT/venv/bin/janitor" ] || err "no venv/bin/janitor"
+          [ "$head_sha" = "$E2E_COMMIT" ] || err "installed $head_sha, expected $E2E_COMMIT"
+          head_ref="$(git -C "$ROOT" symbolic-ref -q HEAD || echo detached)"
+          [ "$head_ref" = "refs/heads/$E2E_BRANCH" ] || err "HEAD is $head_ref, expected refs/heads/$E2E_BRANCH"
+          echo "origin: $(git -C "$ROOT" remote get-url origin)"
+
+          # pm, not a venv: nothing in the tree, the environment under the Janitor home.
+          for venv in "$ROOT/venv" "$ROOT/.venv"; do [ ! -e "$venv" ] || err "in-tree environment at $venv"; done
+          facts=("$JH"/installs/*/facts.json)
+          [ ${#facts[@]} -gt 0 ] || err "pm committed no environment under $JH/installs"
+
           launcher="$HOME/.local/bin/janitor"
-          [ -x "$launcher" ] || { err "the path stage left no launcher at $launcher"; launcher="$ROOT/venv/bin/janitor"; }
+          if [ -x "$launcher" ]; then
+            grep -q 'janitor command, published by' "$launcher" || err "$launcher is not the launcher janitor.seed publishes"
+          else
+            err "the products stage left no launcher at $launcher"
+          fi
           out="$("$launcher" --version 2>&1)" || err "janitor --version exited $?"
           printf '%s\n' "$out" | tee "$logs/janitor-version.txt"
           grep -qE '^THE JANITOR v' <<<"$out" || err "janitor --version does not print THE JANITOR v"
+
+          # The seeded home (directive #8).
           [ -f "$JH/config.yaml" ] || err "no $JH/config.yaml"
           [ -f "$JH/.no-bundled-skills" ] || err "no $JH/.no-bundled-skills"
+          [ -f "$JH/.layout_version" ] || err "no $JH/.layout_version"
+          [ ! -e "$JH/.env" ] || err "the install wrote $JH/.env"
           if [ ! -f "$JH/SOUL.md" ]; then
             err "no $JH/SOUL.md"
           elif ! cmp -s "$JH/SOUL.md" "$GITHUB_WORKSPACE/assets/janitor/SOUL.md"; then
             err "SOUL.md is not assets/janitor/SOUL.md"
-            diff "$GITHUB_WORKSPACE/assets/janitor/SOUL.md" "$JH/SOUL.md" | head -20 || true
           fi
+
+          # Nothing of a Hermes install, no browser, no computer-use driver.
+          [ ! -e "$HOME/.hermes" ] || err "the install created $HOME/.hermes"
+          for tool in "$JH"/tools/chromium-* "$JH"/tools/cua-driver-*; do err "pm installed $tool"; done
+          [ ! -e "$HOME/.cua-driver" ] || err "the install created $HOME/.cua-driver"
+          found="$(find "$HOME" -path '*/node_modules' -prune -o -type d -name ms-playwright -print)"
+          [ -z "$found" ] || err "Playwright browser cache under the temporary home: $found"
+
+          # No hermes* through the user's PATH: the home started empty, so the
+          # shell startup files hold only what the installer wrote. They must
+          # name no Hermes path, put ~/.local/bin on the PATH, and no directory
+          # of the PATH they build may hold a hermes* command.
+          rcs=()
+          for rc in .profile .bashrc .bash_profile .bash_login .zshrc .zprofile .zshenv .config/fish/config.fish; do
+            if [ -f "$HOME/$rc" ]; then rcs+=("$HOME/$rc"); fi
+          done
+          if [ ${#rcs[@]} -gt 0 ]; then
+            if grep -nHi 'hermes' "${rcs[@]}"; then err "shell startup files name Hermes"; fi
+          fi
+          user_path="$(env -i HOME="$HOME" PATH=/usr/bin:/bin bash -c '
+            for f in .profile .bashrc .bash_profile .bash_login .zshrc .zprofile .zshenv; do
+              [ -f "$HOME/$f" ] && . "$HOME/$f" >/dev/null 2>&1
+            done
+            printf %s "$PATH"')"
+          echo "user PATH: $user_path"
+          case ":$user_path:" in *":$HOME/.local/bin:"*) ;; *) err "the installer did not put ~/.local/bin on the PATH" ;; esac
+          IFS=: read -r -a dirs <<<"$user_path"
+          for dir in "${dirs[@]}"; do
+            for cmd in "$dir"/hermes*; do
+              if [ -x "$cmd" ]; then err "hermes command reachable through the PATH: $cmd"; fi
+            done
+          done
+
+          # The gateway service (D5).
+          set +e
+          status="$("$launcher" gateway service-status --json 2>>"$logs/gateway-status.err")"
+          code=$?
+          set -e
+          printf '%s\n' "$status" | tee "$logs/gateway-status.json"
+          if [ "$E2E_GATEWAY" = decline ]; then
+            [ "$(jq -r '.installed' <<<"$status")" = false ] || err "--no-gateway-service installed a service: $status"
+            if [ "$code" -eq 0 ]; then
+              [ "$(jq -r '.choice' <<<"$status")" = decline ] || err "--no-gateway-service did not record the refusal: $status"
+            else
+              echo "::warning::gateway service-status exited $code; the recorded choice was not checked"
+            fi
+          else
+            echo "::notice::gateway service on this runner (default, best effort): $status"
+          fi
+
           set +e
           out="$("$launcher" update --check 2>&1)"
           code=$?
@@ -1005,19 +864,43 @@ jobs:
           # modifiers on a plain variable are easy to get wrong.
           $failures = New-Object System.Collections.ArrayList
           function Fail([string]$Message) { Write-Host "::error::$Message"; [void]$failures.Add($Message) }
+          function Same-Dir([string]$A, [string]$B) {
+            return ([Environment]::ExpandEnvironmentVariables($A).TrimEnd('\') -ieq $B.TrimEnd('\'))
+          }
 
+          # The checkout: this fork, on the branch, at the commit.
           $headSha = (& git -C $root rev-parse HEAD 2>$null | Out-String).Trim()
           Write-Host "installed commit: $headSha"
-          if ($headSha -ne $env:E2E_COMMIT) { Write-Host "::warning::installed $headSha, expected $($env:E2E_COMMIT) (the branch moved during the run?)" }
-          if (-not (Test-Path -LiteralPath (Join-Path $root 'venv\Scripts\python.exe'))) { Fail "no venv at $root\venv" }
-          if (-not (Test-Path -LiteralPath (Join-Path $root 'venv\Scripts\janitor.exe'))) { Fail 'no venv\Scripts\janitor.exe' }
-          # Set-PathVariable stages the launcher in $HermesHome\bin (.exe, or .cmd for a relocatable venv).
-          $launcher = @('janitor.exe', 'janitor.cmd') | ForEach-Object { Join-Path $jh "bin\$_" } | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
-          if (-not $launcher) {
-            Fail "the path stage left no launcher in $jh\bin"
-            $launcher = Join-Path $root 'venv\Scripts\janitor.exe'
+          if ($headSha -ne $env:E2E_COMMIT) { Fail "installed $headSha, expected $($env:E2E_COMMIT)" }
+          $headRef = (& git -C $root symbolic-ref -q HEAD 2>$null | Out-String).Trim()
+          if ($headRef -ne "refs/heads/$($env:E2E_BRANCH)") { Fail "HEAD is '$headRef', expected refs/heads/$($env:E2E_BRANCH)" }
+
+          # pm, not a venv.
+          foreach ($venv in @('venv', '.venv')) {
+            if (Test-Path -LiteralPath (Join-Path $root $venv)) { Fail "in-tree environment at $root\$venv" }
           }
+          if (-not (Get-ChildItem -Path (Join-Path $jh 'installs\*\facts.json') -ErrorAction SilentlyContinue)) { Fail "pm committed no environment under $jh\installs" }
+
+          # janitor.exe in %USERPROFILE%\.local\bin, which is on the User PATH;
+          # $HermesHome\bin (upstream's own hermes*.exe) is not.
+          $binDir = Join-Path $homeDir '.local\bin'
+          $launcher = Join-Path $binDir 'janitor.exe'
+          if (-not (Test-Path -LiteralPath $launcher)) { Fail "the products stage left no $launcher" }
           Write-Host "launcher: $launcher"
+          $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+          $machinePath = [Environment]::GetEnvironmentVariable('Path', 'Machine')
+          Write-Host "User PATH: $userPath"
+          $userDirs = @("$userPath" -split ';' | Where-Object { $_ })
+          if (-not ($userDirs | Where-Object { Same-Dir $_ $binDir })) { Fail "$binDir is not on the User PATH" }
+          if ($userDirs | Where-Object { Same-Dir $_ (Join-Path $jh 'bin') }) { Fail "$jh\bin is on the User PATH" }
+          # No hermes* command in any directory of the User or Machine PATH.
+          $pathDirs = @(("$userPath;$machinePath" -split ';') | Where-Object { $_ } | ForEach-Object { [Environment]::ExpandEnvironmentVariables($_) } | Select-Object -Unique)
+          foreach ($dir in $pathDirs) {
+            if (-not (Test-Path -LiteralPath $dir -PathType Container)) { continue }
+            Get-ChildItem -LiteralPath $dir -Filter 'hermes*' -File -ErrorAction SilentlyContinue |
+              Where-Object { @('.exe', '.cmd', '.bat', '.ps1', '.com', '') -contains $_.Extension.ToLowerInvariant() } |
+              ForEach-Object { Fail "hermes command reachable through the PATH: $($_.FullName)" }
+          }
 
           $out = @(& $launcher --version 2>&1 | ForEach-Object { "$_" })
           $code = $LASTEXITCODE
@@ -1027,8 +910,11 @@ jobs:
           if ($code -ne 0) { Fail "janitor --version exited $code" }
           if ($text -notmatch '(?m)^THE JANITOR v') { Fail 'janitor --version does not print THE JANITOR v' }
 
-          if (-not (Test-Path -LiteralPath (Join-Path $jh 'config.yaml'))) { Fail "no $jh\config.yaml" }
-          if (-not (Test-Path -LiteralPath (Join-Path $jh '.no-bundled-skills'))) { Fail "no $jh\.no-bundled-skills" }
+          # The seeded home (directive #8).
+          foreach ($f in @('config.yaml', '.no-bundled-skills', '.layout_version')) {
+            if (-not (Test-Path -LiteralPath (Join-Path $jh $f))) { Fail "no $jh\$f" }
+          }
+          if (Test-Path -LiteralPath (Join-Path $jh '.env')) { Fail "the install wrote $jh\.env" }
           $soul = Join-Path $jh 'SOUL.md'
           if (-not (Test-Path -LiteralPath $soul)) {
             Fail "no $soul"
@@ -1036,6 +922,33 @@ jobs:
             $expected = [System.IO.File]::ReadAllBytes((Join-Path $env:GITHUB_WORKSPACE 'assets\janitor\SOUL.md'))
             $actual = [System.IO.File]::ReadAllBytes($soul)
             if ([Convert]::ToBase64String($expected) -ne [Convert]::ToBase64String($actual)) { Fail 'SOUL.md is not assets/janitor/SOUL.md' }
+          }
+
+          # Nothing of a Hermes install under the temporary profile, no browser,
+          # no computer-use driver (the runner's own %LOCALAPPDATA% is compared
+          # in the next step).
+          foreach ($p in @((Join-Path $homeDir '.hermes'), (Join-Path $homeDir 'AppData\Local\hermes'))) {
+            if (Test-Path -LiteralPath $p) { Fail "the install created $p" }
+          }
+          Get-ChildItem -Path (Join-Path $jh 'tools') -Directory -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -like 'chromium-*' -or $_.Name -like 'cua-driver-*' } |
+            ForEach-Object { Fail "pm installed $($_.FullName)" }
+
+          # The gateway service: -NoGatewayService records the refusal, installs nothing.
+          $out = @(& $launcher gateway service-status --json 2>$null | ForEach-Object { "$_" })
+          $code = $LASTEXITCODE
+          $line = ($out | Where-Object { $_.Trim().StartsWith('{') } | Select-Object -Last 1)
+          Write-Host "gateway service-status (exit $code): $line"
+          [System.IO.File]::WriteAllText((Join-Path $logs 'gateway-status.json'), "$line")
+          $status = $null
+          try { $status = $line | ConvertFrom-Json -ErrorAction Stop } catch { Fail "gateway service-status printed no JSON: $line" }
+          if ($status -and $env:E2E_GATEWAY -eq 'decline') {
+            if ($status.installed -ne $false) { Fail "-NoGatewayService installed a service: $line" }
+            if ($code -eq 0) {
+              if ($status.choice -ne 'decline') { Fail "-NoGatewayService did not record the refusal: $line" }
+            } else {
+              Write-Host "::warning::gateway service-status exited $code; the recorded choice was not checked"
+            }
           }
 
           $out = @(& $launcher update --check 2>&1 | ForEach-Object { "$_" })
@@ -1049,52 +962,53 @@ jobs:
           if ($failures.Count -gt 0) { exit 1 }
           exit 0
 
-      - name: No Playwright browser was installed
-        # Decision 2.10 / F1-29: the base install ships no browser. Nothing
-        # named ms-playwright under the temporary home (node_modules aside: a
-        # package may carry the name, a browser download never lands there),
-        # and the runner's real cache unchanged.
+      - name: The runner's own state is unchanged
+        # Decision 2.10 / D2: no browser download that ignored the temporary
+        # home, no ~/.hermes or %LOCALAPPDATA%\hermes, no janitor-* Docker
+        # resource (Linux).
         shell: bash
         run: |
           set -euo pipefail
           rt="$RUNNER_TEMP"
           [ "$RUNNER_OS" != "Windows" ] || rt="$(cygpath -u "$RUNNER_TEMP")"
           logs="$rt/install-e2e-logs"
-          fail=0
-          found="$(find "$rt/home" -path '*/node_modules' -prune -o -type d -name ms-playwright -print)"
-          if [ -n "$found" ]; then
-            echo "::error::ms-playwright directories under the temporary home: $found"
-            fail=1
+          paths=()
+          while IFS= read -r p; do paths+=("$p"); done < "$logs/real-paths.txt"
+          for p in "${paths[@]}"; do
+            if [ -d "$p" ]; then (cd "$p" && find . -maxdepth 1 | LC_ALL=C sort); else echo ABSENT; fi
+          done > "$logs/real-state.after"
+          if [ "$RUNNER_OS" = Linux ]; then
+            { docker ps -a --filter name=janitor- --format '{{.Names}}'
+              docker volume ls --filter name=janitor- --format '{{.Name}}'
+              docker network ls --filter name=janitor- --format '{{.Name}}'; } | LC_ALL=C sort -u >> "$logs/real-state.after"
           fi
-          real="$(cat "$logs/playwright-real-cache.path")"
-          if [ -d "$real" ]; then
-            (cd "$real" && find . -maxdepth 1 | LC_ALL=C sort) > "$logs/playwright-real-cache.after"
-          else
-            echo ABSENT > "$logs/playwright-real-cache.after"
+          if ! cmp -s "$logs/real-state.before" "$logs/real-state.after"; then
+            echo "::error::the install changed the runner's own state (${paths[*]}, janitor-* Docker resources):"
+            diff "$logs/real-state.before" "$logs/real-state.after" || true
+            exit 1
           fi
-          if ! cmp -s "$logs/playwright-real-cache.before" "$logs/playwright-real-cache.after"; then
-            echo "::error::the runner's Playwright cache changed: $real"
-            diff "$logs/playwright-real-cache.before" "$logs/playwright-real-cache.after" || true
-            fail=1
-          fi
-          exit "$fail"
+          echo "unchanged: ${paths[*]}"
 
-      - name: Second installer pass on the installed home (idempotency, macOS)
-        if: runner.os == 'macOS'
+      - name: Second installer pass on the installed home (idempotency, Linux and macOS)
+        if: runner.os != 'Windows'
         shell: bash
+        timeout-minutes: 30
         run: |
           set -euo pipefail
           JH="$RUNNER_TEMP/home/.janitor"
-          before="$(shasum -a 256 "$JH/config.yaml" "$JH/SOUL.md")"
+          sum() { if command -v sha256sum >/dev/null; then sha256sum "$@"; else shasum -a 256 "$@"; fi; }
+          before="$(sum "$JH/config.yaml" "$JH/SOUL.md")"
           # An existing checkout: the app no longer passes --commit (pinCommit=false).
           bash "$RUNNER_TEMP/e2e/install-like-app.sh" second
-          after="$(shasum -a 256 "$JH/config.yaml" "$JH/SOUL.md")"
+          after="$(sum "$JH/config.yaml" "$JH/SOUL.md")"
           printf 'before:\n%s\nafter:\n%s\n' "$before" "$after"
           if [ "$before" != "$after" ]; then
             echo "::error::the second install pass changed config.yaml or SOUL.md"
             exit 1
           fi
           [ -f "$JH/.no-bundled-skills" ] || { echo "::error::.no-bundled-skills disappeared"; exit 1; }
+          head_ref="$(git -C "$JH/hermes-agent" symbolic-ref -q HEAD || echo detached)"
+          [ "$head_ref" = "refs/heads/$E2E_BRANCH" ] || { echo "::error::after the repair HEAD is $head_ref"; exit 1; }
           version="$(env -u HERMES_HOME HOME="$RUNNER_TEMP/home" "$RUNNER_TEMP/home/.local/bin/janitor" --version 2>&1)"
           printf '%s\n' "$version"
           grep -qE '^THE JANITOR v' <<<"$version" || { echo "::error::janitor --version broke after the second pass"; exit 1; }
@@ -1102,6 +1016,7 @@ jobs:
       - name: Second installer pass on the installed home (idempotency, Windows)
         if: runner.os == 'Windows'
         shell: powershell
+        timeout-minutes: 30
         run: |
           $ErrorActionPreference = 'Continue'
           $jh = Join-Path $env:RUNNER_TEMP 'home\.janitor'
@@ -1120,6 +1035,11 @@ jobs:
           }
           if (-not (Test-Path -LiteralPath (Join-Path $jh '.no-bundled-skills'))) {
             Write-Host '::error::.no-bundled-skills disappeared'
+            exit 1
+          }
+          $headRef = (& git -C (Join-Path $jh 'hermes-agent') symbolic-ref -q HEAD 2>$null | Out-String).Trim()
+          if ($headRef -ne "refs/heads/$($env:E2E_BRANCH)") {
+            Write-Host "::error::after the repair HEAD is '$headRef'"
             exit 1
           }
           exit 0
