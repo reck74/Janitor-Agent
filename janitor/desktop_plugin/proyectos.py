@@ -420,10 +420,10 @@ _FALLOS_AL_CREAR = {
     "existe": (409, "Ya hay un agente con ese nombre y no se toca: elige otro o añade el existente en «Equipo»."),
     "nombre_invalido": (400, _NOMBRE_DE_AGENTE_INVALIDO),
     "tiempo_agotado": (504, "Crear el agente tardó demasiado. El equipo no se ha tocado; mira en la pantalla "
-                            "Agentes si llegó a crearse antes de reintentar."),
+                            "Plantillas si llegó a crearse antes de reintentar."),
 }
 _FALLO_AL_CREAR = (500, "No se pudo crear el agente y el equipo no se ha tocado. Si quedó algo a medias, lo verás "
-                        "en la pantalla Agentes: Janitor no borra nada.")
+                        "en la pantalla Plantillas: Janitor no borra nada.")
 
 
 def agente_para_proyecto(nombre: str, cuerpo: dict) -> dict:
@@ -473,6 +473,6 @@ def agente_para_proyecto(nombre: str, cuerpo: dict) -> dict:
         if error is None:
             raise
         raise ErrorDeProyectos(error.codigo, f"El agente «{agente}» se creó, pero no entró en el equipo: "
-                                             f"{error.mensaje.rstrip('.')}. Sigue en la pantalla Agentes (Janitor no "
+                                             f"{error.mensaje.rstrip('.')}. Sigue en la pantalla Plantillas (Janitor no "
                                              "borra nada); añádelo en «Equipo» cuando se pueda.") from None
     return {**plan, "creado": True, "agente_creado": creado["agente"], "detalle": detalle(nombre)}

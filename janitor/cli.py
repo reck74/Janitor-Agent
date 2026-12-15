@@ -187,8 +187,13 @@ import hermes_cli.main
 # selection up to the catalog before ``cli`` loads the config. A no-op rewrite
 # is skipped, a config without ``janitor.skills`` is untouched, and a broken
 # catalog/config only warns.
+# The layout migration goes first: it edits ``config.yaml`` in place, keeping the
+# user's comments, and the catalog rewrite below would otherwise reach a pre-v3
+# selection (retired skill ids) before the migration could map it.
 from janitor.catalog import apply_quietly
+from janitor.migrations import auto_migrate
 
+auto_migrate()
 apply_quietly(Path(os.environ["HERMES_HOME"]))
 
 import cli
@@ -545,12 +550,6 @@ def main():
     We do NOT run HermesCLI here directly — we configure the environment
     first so that when HermesCLI initializes, it picks up the Janitor identity.
     """
-    # Before Hermes starts: a future layout step may need the home as the
-    # previous release left it (directive #10).
-    from janitor.migrations import auto_migrate
-
-    auto_migrate()
-
     _ensure_janitor_skin_file()
 
     try:

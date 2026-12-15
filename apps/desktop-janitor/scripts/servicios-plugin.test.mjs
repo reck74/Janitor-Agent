@@ -95,7 +95,7 @@ test('the plugin registers each page with its sidebar entry and palette command 
   const navs = contributions.filter(c => c.area === sdk.SIDEBAR_NAV_AREA)
   const palette = contributions.filter(c => c.area === sdk.PALETTE_AREA)
 
-  assert.deepEqual(navs.map(n => n.data.label), ['Servicios', 'Skills', 'Agentes', 'Obreros'])
+  assert.deepEqual(navs.map(n => n.data.label), ['Servicios', 'Skills', 'Plantillas', 'Obreros'])
   // Every route has its own path; the ones without a sidebar entry (a project's page) are reached from elsewhere.
   assert.equal(new Set(routes.map(r => r.data.path)).size, routes.length)
 

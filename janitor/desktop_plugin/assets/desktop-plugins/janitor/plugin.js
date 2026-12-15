@@ -1127,7 +1127,7 @@ function makeAgentsPage(ctx) {
       children: jsxs('div', {
         style: S.page,
         children: [
-          jsx('h1', { style: S.title, children: 'Agentes' }),
+          jsx('h1', { style: S.title, children: 'Plantillas' }),
           jsx('p', {
             style: S.lead,
             children:
@@ -2356,7 +2356,7 @@ function ProjectTeam({ ctx, detail, name, profiles, agentsState, onSaved }) {
         children:
           'Los agentes del equipo reciben la ficha de este proyecto con su rol, y son los que puedes elegir al ' +
           'abrir una sesión aquí. Un agente que no está en el equipo trabaja sin la ficha. Los agentes se crean ' +
-          'en la pantalla Agentes o aquí, con «Crear agente para este proyecto».'
+          'en la pantalla Plantillas o aquí, con «Crear agente para este proyecto».'
       }),
       suggested.length > 0
         ? jsx('p', { style: S.meta, children: `La ficha sugiere estos roles: ${suggested.join(', ')}.` })
@@ -5030,7 +5030,7 @@ function makeObrerosPage(ctx) {
 export default {
   id: PLUGIN_ID,
   name: 'Janitor',
-  description: 'Pantallas Servicios, Skills, Agentes, Obreros y Proyectos de Janitor.',
+  description: 'Pantallas Servicios, Skills, Plantillas, Obreros y Proyectos de Janitor.',
   register(ctx) {
     const ServiciosPage = makeServiciosPage(ctx)
     const SkillsPage = makeSkillsPage(ctx)
@@ -5123,14 +5123,14 @@ export default {
         id: 'agentes-nav',
         area: SIDEBAR_NAV_AREA,
         order: 62,
-        data: { codicon: 'organization', label: 'Agentes', path: AGENTS_PATH }
+        data: { codicon: 'organization', label: 'Plantillas', path: AGENTS_PATH }
       },
       {
         id: 'agentes-open',
         area: PALETTE_AREA,
         data: {
           id: 'janitor.agentes.open',
-          label: 'Abrir Agentes',
+          label: 'Abrir Plantillas',
           keywords: ['agentes', 'plantillas', 'especialista', 'investigador', 'perfil'],
           run: () => host.navigate(AGENTS_PATH)
         }

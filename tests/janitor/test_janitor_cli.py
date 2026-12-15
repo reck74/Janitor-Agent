@@ -494,6 +494,12 @@ class TestLauncherProfiles:
         assert self._resolved(tmp_path, tmp_path / ".hermes", "serve")[0] == str(root)
 
 
+def _stamp_current_layout(home: Path) -> None:
+    from janitor.home import LAYOUT_MARKER, LAYOUT_VERSION
+
+    (home / LAYOUT_MARKER).write_text(f"{LAYOUT_VERSION}\n", encoding="utf-8")
+
+
 class TestLauncherCatalog:
     """Every start reconciles the served home's skills with the catalog (F2-01)."""
 
@@ -549,6 +555,7 @@ class TestLauncherCatalog:
         legacy = ("# mine\nplugins:\n  enabled: [janitor]\nskills:\n"
                   "  external_dirs:\n  - ${JANITOR_SKILLS_ROOT}\n")
         (root / "config.yaml").write_text(legacy, encoding="utf-8")
+        _stamp_current_layout(root)  # the layout migration is another test's subject
 
         self._run(tmp_path, "serve")
 
@@ -559,6 +566,7 @@ class TestLauncherCatalog:
         root.mkdir()
         broken = "janitor:\n  template: main\n  skills: {not: a-list}\n"
         (root / "config.yaml").write_text(broken, encoding="utf-8")
+        _stamp_current_layout(root)  # the layout migration is another test's subject
 
         self._run(tmp_path, "serve")  # returncode 0 asserted inside
 

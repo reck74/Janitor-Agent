@@ -439,19 +439,114 @@ def test_each_optional_tool_is_installed_only_on_request(tmp_path, flag, kept):
 # ── products and setup: only `janitor`, nothing of upstream's tail ────────
 
 
-def test_setup_and_gateway_stages_touch_nothing(tmp_path):
-    """No upstream wizard; the login service (D5) waits for F10-49 and installs nothing."""
+def test_setup_stage_touches_nothing(tmp_path):
+    """No upstream wizard: the provider is picked in the app."""
     install = engine_checkout(tmp_path)
     home = tmp_path / ".janitor"
     before = tree_snapshot(tmp_path)
 
     skipped = stage(tmp_path, "setup", install, home)
-    asked = stage(tmp_path, "gateway", install, home, "--install-gateway-service")
 
     assert stage_frame(skipped.stdout)["skipped"] is True
-    frame = stage_frame(asked.stdout)
-    assert frame["ok"] is True and "no instalado" in frame["reason"], frame
     assert tree_snapshot(tmp_path) == before
+
+
+# ── gateway: the login service on by default (D5, F10-49) ─────────────────
+#
+# Only stand-ins run: a fake `janitor` in ~/.local/bin records its arguments and answers
+# `service-status --json` from a file; fake service managers on the PATH record any call
+# (none may happen), and the user bus points nowhere.
+
+_SERVICE_MANAGERS = ("systemctl", "loginctl", "launchctl", "journalctl", "hermes")
+_INSTALL = "gateway install --if-missing --start-on-login --no-start-now"
+_STATUS = "gateway service-status --json"
+
+
+def _status(enabled: bool, choice) -> str:
+    return json.dumps({"available": True, "backend": "systemd", "choice": choice, "enabled": enabled,
+                       "installed": enabled, "managed": False, "reason": None},
+                      separators=(",", ":"), sort_keys=True)
+
+
+def _gateway_stage(tmp_path, *extra, status: str = "", install_code: int = 0, launcher: bool = True):
+    install = engine_checkout(tmp_path)
+    calls = tmp_path / "janitor-calls.log"
+    managers = tmp_path / "service-managers.log"
+    answer = tmp_path / "status.json"
+    answer.write_text(status, encoding="utf-8")
+    if launcher:
+        write_fakes(tmp_path / ".local" / "bin", {"janitor": (
+            "#!/bin/sh\n"
+            f'echo "$*" >> "{calls}"\n'
+            f'if [ "$2" = service-status ]; then cat "{answer}"; exit 0; fi\n'
+            'if [ "$2" = install ] && [ "$3" = --if-missing ]; then echo "Gateway service installed"; '
+            f'exit {install_code}; fi\n'
+            "exit 0\n"
+        )})
+    write_fakes(tmp_path / "fakebin", {
+        name: f'#!/bin/sh\necho "{name} $*" >> "{managers}"\nexit 1\n' for name in _SERVICE_MANAGERS
+    })
+    result = stage(tmp_path, "gateway", install, tmp_path / ".janitor", *extra, env={
+        "PATH": f"{tmp_path / 'fakebin'}:/usr/bin:/bin",
+        "XDG_RUNTIME_DIR": str(tmp_path / "no-runtime-dir"),
+        "DBUS_SESSION_BUS_ADDRESS": f"unix:path={tmp_path / 'no-bus'}",
+    })
+    assert not managers.exists(), managers.read_text(encoding="utf-8")
+    lines = calls.read_text(encoding="utf-8").splitlines() if calls.exists() else []
+    return result, stage_frame(result.stdout), lines
+
+
+def test_gateway_stage_installs_the_login_service_by_default_even_for_the_app(tmp_path):
+    """The app runs every stage with --non-interactive and no service flag (bootstrap-runner.ts)."""
+    result, frame, calls = _gateway_stage(tmp_path, status=_status(True, "install"))
+
+    assert frame == {"ok": True, "stage": "gateway", "skipped": False}, result.stdout + result.stderr
+    assert calls == [_INSTALL, _STATUS]
+    assert "al iniciar sesión" in result.stdout
+    _assert_spanish(result)
+
+
+def test_gateway_stage_records_a_refusal_and_installs_nothing(tmp_path):
+    result, frame, calls = _gateway_stage(tmp_path, "--no-gateway-service")
+
+    assert frame == {"ok": True, "stage": "gateway", "skipped": False}, result.stdout + result.stderr
+    assert calls == ["gateway install --decline"]
+    _assert_spanish(result)
+
+
+def test_gateway_stage_honours_a_refusal_saved_earlier(tmp_path):
+    """`--if-missing` installs nothing after a saved decline (the Settings switch turned off)."""
+    result, frame, calls = _gateway_stage(tmp_path, status=_status(False, "decline"))
+
+    assert frame == {"ok": True, "stage": "gateway", "skipped": False}, result.stdout + result.stderr
+    assert calls == [_INSTALL, _STATUS]
+    assert "rechazado" in result.stdout
+
+
+@pytest.mark.parametrize("install_code", [0, 1])
+def test_a_service_that_does_not_turn_on_is_a_warning_not_a_failed_install(tmp_path, install_code):
+    result, frame, calls = _gateway_stage(tmp_path, status=_status(False, None), install_code=install_code)
+
+    assert result.returncode == 0 and frame["ok"] is True, result.stdout + result.stderr
+    assert frame["reason"] == "servicio en segundo plano no activado", frame
+    assert calls == ([_INSTALL, _STATUS] if install_code == 0 else [_INSTALL])
+    _assert_spanish(result)
+
+
+def test_gateway_stage_without_the_janitor_command_warns_and_runs_nothing(tmp_path):
+    result, frame, calls = _gateway_stage(tmp_path, launcher=False)
+
+    assert result.returncode == 0 and frame["ok"] is True, result.stdout + result.stderr
+    assert "falta el comando janitor" in frame["reason"], frame
+    assert calls == []
+
+
+def test_manifest_does_not_mark_the_gateway_stage_as_needing_input(tmp_path):
+    result = run_sh(tmp_path, "--manifest", "--dir", str(tmp_path / "install"),
+                    "--hermes-home", str(tmp_path / ".janitor"))
+
+    stages = {s["name"]: s for s in json.loads(result.stdout.strip().splitlines()[-1])["stages"]}
+    assert stages["gateway"]["needs_user_input"] is False, stages["gateway"]
 
 
 def test_the_desktop_stage_is_refused(tmp_path):

@@ -151,7 +151,12 @@ touchpoints:
       before hermes_bootstrap), puts only that folder on the User PATH and takes <home>\bin
       off it (upstream re-stages hermes.exe / hermes-acp.exe there at every engine start and
       registers it only for the home new consoles resolve, which a Janitor install never
-      stores); setup runs no wizard; gateway is the D5 hook, off until F10-49; desktop is
+      stores); setup runs no wizard; gateway installs the login service by default (D5,
+      F10-49), also under -NonInteractive (manifest needs_user_input false), with
+      `janitor.exe gateway install --if-missing --start-on-login --no-start-now` (idempotent,
+      honours a saved refusal) checked by `gateway service-status --json`; -NoGatewayService
+      saves `--decline`; a service that does not turn on is a warning, never a failed
+      install; the task keeps upstream's name (owner's exception to directive #5); desktop is
       refused. Visible text is Spanish without Hermes (ConvertTo-JanitorText); the code
       stays ASCII and the JSON frames escape accents as \uXXXX. A -Commit repair over a checkout whose HEAD already contains the pin keeps HEAD. Upstream's -Ensure is gone.
     verify: test:install-ps1
@@ -174,8 +179,13 @@ touchpoints:
       `python -m janitor.seed --home` after upstream's templates on the dependency
       interpreter; products runs janitor/update_child.py `finish` (none of upstream's
       maintenance) and publishes `janitor` with `janitor.seed --link-command`, the helper
-      `janitor update` shares; setup runs no wizard; gateway is the D5 hook, off until
-      F10-49; desktop is refused; log helpers, frame reasons, manifest titles, banner and
+      `janitor update` shares; setup runs no wizard; gateway installs the login service by
+      default (D5, F10-49), also under --non-interactive (manifest needs_user_input false),
+      with `~/.local/bin/janitor gateway install --if-missing --start-on-login
+      --no-start-now` (idempotent, honours a saved refusal) checked by `gateway
+      service-status --json`; --no-gateway-service saves `--decline`; a service that does
+      not turn on is a warning, never a failed install; the unit keeps upstream's name
+      (owner's exception to directive #5); desktop is refused; log helpers, frame reasons, manifest titles, banner and
       summary are Spanish without Hermes (janitor_tr). A `--commit` repair over a
       checkout whose HEAD already contains the pin keeps HEAD (on `stable`, no stash)
       and the receipt names HEAD, as `janitor update --commit` never goes back.

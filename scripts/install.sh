@@ -1469,7 +1469,7 @@ stage_record() {
         config)        echo "Preparar el home de Janitor|configuration|false" ;;
         products)      echo "Instalar el comando janitor y el TUI|runtime|false" ;;
         setup)         echo "Elegir el proveedor de IA|configuration|true" ;;
-        gateway)       echo "Servicio en segundo plano|configuration|true" ;;
+        gateway)       echo "Servicio en segundo plano|configuration|false" ;;
         desktop)       echo "App de escritorio|runtime|false" ;;
         complete)      echo "Terminar la instalación|runtime|false" ;;
     esac
@@ -1627,17 +1627,47 @@ stage_setup() {
     [ "$NON_INTERACTIVE" = true ] || log "El proveedor de IA se elige al abrir la app; en una terminal: janitor model"
 }
 
+# Owner decision D5 (F10-49): the gateway starts at login by default, also under the app's
+# --non-interactive stages; --no-gateway-service records the refusal instead. The service
+# keeps upstream's name (hermes-gateway-<hash>, ai.hermes.gateway-<hash>, Hermes_Gateway_<hash>:
+# exception to directive #5, owner 2026-12-15), so the app's Settings switch, `gateway ensure`
+# and the pause/resume of `janitor update` all see it.
+[ -n "$GATEWAY_SERVICE" ] || GATEWAY_SERVICE=install
+
 stage_gateway() {
-    # D5 hook, OFF until F10-49. Upstream installs a login service named hermes-gateway*
-    # (--install-gateway-service: `hermes gateway install --if-missing --start-on-login
-    # --no-start-now`, then `hermes gateway service-status --json`) and saves a refusal with
-    # `hermes gateway install --decline` (--no-gateway-service). Janitor's service must carry
-    # the janitor- prefix (directive #5; owner decision D5: on at login by default, with a
-    # switch), so this stage installs and records nothing yet.
-    if [ "$GATEWAY_SERVICE" = install ]; then
-        STAGE_REASON="servicio en segundo plano no instalado: llega con una versión próxima"
-        log_warn "El arranque de Janitor al iniciar sesión todavía no lo instala este instalador"
+    # Upstream's --install-gateway-service step, through the published `janitor` launcher
+    # (never a hermes command). `--if-missing` makes it idempotent and honours a saved
+    # refusal (the Settings switch turns off with `uninstall --decline`): an installed unit
+    # of the same name -- a reinstall over the same home, 0.21.5 included -- is kept, and
+    # the app's first-run offer is not shown once a unit or a choice exists. Best effort,
+    # like upstream: a host without a service manager never fails the install.
+    local janitor="$HOME/.local/bin/janitor" status=""
+    if [ ! -x "$janitor" ]; then
+        STAGE_REASON="servicio en segundo plano no instalado: falta el comando janitor"
+        log_warn "No se configuró el arranque al iniciar sesión: falta el comando janitor (etapa products)"
+        return 0
     fi
+    if [ "$GATEWAY_SERVICE" = decline ]; then
+        if "$janitor" gateway install --decline </dev/null >/dev/null 2>&1; then
+            log "Sin servicio en segundo plano, como pediste; actívalo cuando quieras en Ajustes de la app"
+        else
+            log_warn "No se pudo guardar que no quieres el servicio en segundo plano"
+        fi
+        return 0
+    fi
+    if "$janitor" gateway install --if-missing --start-on-login --no-start-now </dev/null >/dev/null 2>&1; then
+        status="$("$janitor" gateway service-status --json </dev/null 2>/dev/null)" || status=""
+    fi
+    case "$status" in
+        *'"enabled":true'*)
+            log_success "Janitor arrancará en segundo plano al iniciar sesión (se apaga en Ajustes de la app)" ;;
+        *'"choice":"decline"'*)
+            log "Servicio en segundo plano rechazado antes: no se instala (actívalo en Ajustes de la app)" ;;
+        *)
+            STAGE_REASON="servicio en segundo plano no activado"
+            log_warn "No se pudo activar el arranque al iniciar sesión; actívalo después en Ajustes de la app o con: janitor gateway install" ;;
+    esac
+    return 0
 }
 
 janitor_wrap stage_complete

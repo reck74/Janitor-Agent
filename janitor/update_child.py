@@ -36,8 +36,12 @@ Steps, and the interpreter they need:
 * ``resume`` (dependencies): starts the gateways ``prepare`` paused, restarts the ones the
   pause left on the old code and verifies the fleet serves this checkout.
 
-Seams left for other tasks: a gateway service unit named ``janitor-…`` (F10-49) is
-invisible to upstream's pause and restart, which only know ``hermes-gateway*`` units.
+The login service the installer sets up (F10-49) keeps upstream's name for this home
+(``hermes-gateway-<hash>``, ``ai.hermes.gateway-<hash>``, ``Hermes_Gateway_<hash>``; owner's
+exception to directive #5), so upstream's pause and restart find it with no Janitor code:
+systemd by the ``hermes-gateway*`` listing and the unit's ``HERMES_HOME`` being in the
+update's scope, launchd by ``legacy_launchd_labels_for_install`` (a plist pinning this
+root), Windows by the task name ``get_task_name`` derives.
 
 Only the standard library is imported at module level.
 """
@@ -314,7 +318,9 @@ def _reapply_skill_catalog() -> list[str]:
     try:
         from hermes_constants import get_hermes_home
         from janitor.catalog import apply_quietly, janitor_homes
+        from janitor.migrations import auto_migrate
 
+        auto_migrate()  # layout first: it maps retired skill ids before the catalog rewrites
         for home in janitor_homes(Path(get_hermes_home())):
             apply_quietly(home)
     except Exception as exc:  # health: allow BLE001 -- the catalog is re-applied on next start; the failure is reported as a warning

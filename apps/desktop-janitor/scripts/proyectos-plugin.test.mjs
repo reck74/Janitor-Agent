@@ -589,7 +589,7 @@ test('register() places «Proyectos» for the shell on screen and moves it when 
   assert.deepEqual(projects(), [sdk.ROUTES_AREA, sdk.SIDEBAR_NAV_AREA])
   assert.deepEqual(
     now().filter(c => c.area === sdk.SIDEBAR_NAV_AREA).map(c => c.data.label),
-    ['Proyectos', 'Servicios', 'Skills', 'Agentes', 'Obreros']
+    ['Proyectos', 'Servicios', 'Skills', 'Plantillas', 'Obreros']
   )
 
   shell.flip(null)
@@ -2321,7 +2321,7 @@ test('a bad name is refused on the page, and the engine is not asked', async () 
 })
 
 test('a creation that stopped half-way shows the engine reason and reads agents and project again', async () => {
-  const reason = 'El agente «obra» se creó, pero no entró en el equipo: Adopta el proyecto antes de crearle un agente. Sigue en la pantalla Agentes'
+  const reason = 'El agente «obra» se creó, pero no entró en el equipo: Adopta el proyecto antes de crearle un agente. Sigue en la pantalla Plantillas'
   sdk.world.restByPath = {
     [AGENT_PATH]: options => {
       if (!options.body.confirmar) {

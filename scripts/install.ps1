@@ -2099,15 +2099,46 @@ function Stage-Setup {
     if (-not $NonInteractive) { Log "El proveedor de IA se elige al abrir la app; en una terminal: janitor model" }
 }
 
+# Owner decision D5 (F10-49): the gateway starts at login by default, also under the app's
+# -NonInteractive stages; -NoGatewayService records the refusal instead. The service keeps
+# upstream's name (Hermes_Gateway_<hash>: exception to directive #5, owner 2026-12-15), so the
+# app's Settings switch, `gateway ensure` and the pause/resume of `janitor update` all see it.
+if (-not $NoGatewayService) { $InstallGatewayService = [switch]$true }
+foreach ($janitorStage in $Stages) {
+    if ($janitorStage.name -eq 'gateway') { $janitorStage.needs_user_input = $false }
+}
+
+# One `janitor gateway <args>` through the published launcher (never a hermes command):
+# exit code and stdout. A missing launcher reads as exit 127.
+function Invoke-JanitorGatewayCommand([string[]]$GatewayArgs) {
+    $janitor = Join-Path (Get-JanitorCommandDir) 'janitor.exe'
+    if (-not (Test-Path -LiteralPath $janitor)) { return @{ Code = 127; Output = "" } }
+    $out = Invoke-Native { & $janitor gateway @GatewayArgs 2>$null } | Out-String
+    return @{ Code = $LASTEXITCODE; Output = "$out" }
+}
+
 function Stage-Gateway {
-    # D5 hook, OFF until F10-49. Upstream installs a login task named after Hermes
-    # (-InstallGatewayService: `gateway install --if-missing --start-on-login --no-start-now`)
-    # and saves a refusal with `gateway install --decline` (-NoGatewayService). Janitor's
-    # service must carry the janitor- prefix (directive #5; owner decision D5: on at login by
-    # default, with a switch), so this stage installs and records nothing yet.
-    if ($InstallGatewayService) {
-        $script:StageReason = Get-JanitorText "servicio en segundo plano no instalado: llega con una versi\u00f3n pr\u00f3xima"
-        Write-Warn (Get-JanitorText "El arranque de Janitor al iniciar sesi\u00f3n todav\u00eda no lo instala este instalador")
+    # Upstream's -InstallGatewayService step. `--if-missing` makes it idempotent and honours
+    # a saved refusal (the Settings switch turns off with `uninstall --decline`): an installed
+    # task of the same name -- a reinstall over the same home -- is kept, and the app's
+    # first-run offer is not shown once a task or a choice exists. Best effort, like
+    # upstream: a host without a login service never fails the install.
+    if ($NoGatewayService) {
+        $saved = Invoke-JanitorGatewayCommand @('install', '--decline')
+        if ($saved.Code) { Write-Warn (Get-JanitorText "No se pudo guardar que no quieres el servicio en segundo plano") }
+        else { Log (Get-JanitorText "Sin servicio en segundo plano, como pediste; act\u00edvalo cuando quieras en Ajustes de la app") }
+        return
+    }
+    $status = ""
+    $installed = Invoke-JanitorGatewayCommand @('install', '--if-missing', '--start-on-login', '--no-start-now')
+    if ($installed.Code -eq 0) { $status = (Invoke-JanitorGatewayCommand @('service-status', '--json')).Output }
+    if ($status -match '"enabled":true') {
+        Write-Ok (Get-JanitorText "Janitor arrancar\u00e1 en segundo plano al iniciar sesi\u00f3n (se apaga en Ajustes de la app)")
+    } elseif ($status -match '"choice":"decline"') {
+        Log (Get-JanitorText "Servicio en segundo plano rechazado antes: no se instala (act\u00edvalo en Ajustes de la app)")
+    } else {
+        $script:StageReason = Get-JanitorText "servicio en segundo plano no activado"
+        Write-Warn (Get-JanitorText "No se pudo activar el arranque al iniciar sesi\u00f3n; act\u00edvalo despu\u00e9s en Ajustes de la app o con: janitor gateway install")
     }
 }
 

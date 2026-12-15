@@ -368,16 +368,61 @@ def test_products_stage_fails_without_the_engine_before_writing(tmp_path):
 
 
 @pytest.mark.platforms("windows")
-def test_setup_and_gateway_stages_touch_nothing(tmp_path):
-    """No upstream wizard; the login service (D5) stays off until F10-49 and says so."""
+def test_setup_stage_touches_nothing(tmp_path):
+    """No upstream wizard: the provider is picked in the app."""
     home = tmp_path / ".janitor"
     setup = run_install_ps1(tmp_path, home, "-Stage", "setup", "-NonInteractive", "-Json")
     assert setup.returncode == 0 and last_json(setup.stdout)["skipped"] is True, setup.stdout + setup.stderr
-    gateway = run_install_ps1(tmp_path, home, "-Stage", "gateway", "-NonInteractive", "-Json", "-InstallGatewayService")
-    frame = last_json(gateway.stdout)
-    assert gateway.returncode == 0 and frame["ok"] is True, gateway.stdout + gateway.stderr
-    assert "segundo plano" in frame["reason"], frame
     assert not home.exists()
+
+
+# Gateway (D5, F10-49): the stage's only way out is Invoke-JanitorGatewayCommand, replaced
+# here by a recorder, so no `janitor.exe` and no Task Scheduler call ever runs.
+_PS_INSTALL = "install --if-missing --start-on-login --no-start-now"
+
+
+def _ps_gateway_stage(tmp_path: Path, *params: str, status: str = "", install_code: int = 0) -> dict:
+    script = (
+        "$script:calls = @()\n"
+        "function Invoke-JanitorGatewayCommand([string[]]$GatewayArgs) {\n"
+        "    $script:calls += ($GatewayArgs -join ' ')\n"
+        f"    if ($GatewayArgs[0] -eq 'service-status') {{ return @{{ Code = 0; Output = {_q(status)} }} }}\n"
+        f"    return @{{ Code = {install_code}; Output = '' }}\n"
+        "}\n"
+        "$script:StageReason = ''\n"
+        "Stage-Gateway *> $null\n"
+        "$needs = ($Stages | Where-Object { $_.name -eq 'gateway' }).needs_user_input\n"
+        "[pscustomobject]@{ calls = @($script:calls); reason = \"$script:StageReason\"; needs = [bool]$needs }"
+        " | ConvertTo-Json -Compress\n"
+    )
+    return _dot_source(tmp_path, script, _env(tmp_path, tmp_path / ".janitor"), *params)
+
+
+@pytest.mark.platforms("windows")
+def test_gateway_stage_installs_the_login_service_by_default(tmp_path):
+    out = _ps_gateway_stage(tmp_path, status='{"choice":"install","enabled":true,"installed":true}')
+    assert out["calls"] == [_PS_INSTALL, "service-status --json"], out
+    assert out["reason"] == "" and out["needs"] is False, out
+
+
+@pytest.mark.platforms("windows")
+def test_gateway_stage_records_a_refusal_and_installs_nothing(tmp_path):
+    out = _ps_gateway_stage(tmp_path, "-NoGatewayService")
+    assert out["calls"] == ["install --decline"], out
+
+
+@pytest.mark.platforms("windows")
+def test_gateway_stage_honours_a_refusal_saved_earlier(tmp_path):
+    out = _ps_gateway_stage(tmp_path, status='{"choice":"decline","enabled":false,"installed":false}')
+    assert out["calls"] == [_PS_INSTALL, "service-status --json"] and out["reason"] == "", out
+
+
+@pytest.mark.platforms("windows")
+@pytest.mark.parametrize("install_code", [0, 1])
+def test_a_service_that_does_not_turn_on_is_a_warning_not_a_failed_install(tmp_path, install_code):
+    out = _ps_gateway_stage(tmp_path, status='{"choice":null,"enabled":false}', install_code=install_code)
+    assert out["reason"] == "servicio en segundo plano no activado", out
+    assert out["calls"] == ([_PS_INSTALL, "service-status --json"] if install_code == 0 else [_PS_INSTALL]), out
 
 
 @pytest.mark.platforms("windows")

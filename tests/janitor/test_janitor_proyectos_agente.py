@@ -301,7 +301,7 @@ def test_si_el_proyecto_cambia_mientras_se_crea_el_agente_se_queda_y_se_dice(cli
     assert r.status_code == 409, r.text
     detalle = r.json()["detail"]
     assert detalle.startswith("El agente «obra» se creó, pero no entró en el equipo")
-    assert "Sigue en la pantalla Agentes" in detalle
+    assert "Sigue en la pantalla Plantillas" in detalle
     assert (raiz / "profiles" / "obra" / "config.yaml").is_file()
     entrada = estado.leer().proyectos.get(str(proyecto))
     assert entrada is None or "obra" not in {m.agente for m in equipo.leer(entrada)}
