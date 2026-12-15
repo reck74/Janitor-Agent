@@ -2070,7 +2070,7 @@ test('approving shows every file and both warnings first, and sends the fingerpr
     assert.ok(view.text.includes(warning), warning)
   }
   // What the guard does not cover is said before approving: other ways a team agent can load the copy.
-  assert.match(plugin.SKILLS_WARNINGS[0], /trabajo programado.*precargadas.*canal.*el propio agente.*nunca el repositorio/)
+  assert.match(plugin.SKILLS_WARNINGS[0], /precargadas.*canal.*ni en trabajos programados.*nunca el repositorio/)
   assert.match(plugin.SKILLS_WARNINGS[1], /otros archivos del repositorio/)
   assert.match(plugin.SKILLS_WARNINGS[2], /proveedor de IA/)
   // What is left out is shown during the review too, with its reason.

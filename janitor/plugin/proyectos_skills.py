@@ -11,8 +11,10 @@ copia, nunca desde el repositorio.
   retirada deja de servirse al momento. Se registran con ``requires_apps`` apuntando a
   una aplicación que nadie declara (``_FUERA_DEL_INDICE``): desde v1.0.4 el motor pone
   las skills de plugin en el índice ``<available_skills>`` de **todas** las sesiones
-  (``agent/prompt_builder.py::_plugin_skill_prompt_rows``), y ese filtro de oferta las
-  deja fuera sin cambiar lo que sirve ``skill_view`` (que mira el ``SKILL.md`` de la copia).
+  (``agent/prompt_builder.py::_plugin_skill_prompt_rows``) y crea para cada una la orden
+  de barra ``/janitor:<id>--<nombre>`` (``agent/skill_commands.py``); ese filtro de oferta
+  las deja fuera de los dos (el segundo, con el touchpoint ``plugin-skill-offer-gate``) sin
+  cambiar lo que sirve ``skill_view``, que mira el ``SKILL.md`` de la copia.
 - **Anuncio.** La sección ``janitor.proyecto_skills`` nombra las skills aprobadas solo en
   una sesión cuya carpeta es ese proyecto (adoptado y con la ficha aceptada), de un
   agente de su equipo. Se compone una vez por sesión: un cambio vale desde la siguiente.
@@ -25,24 +27,22 @@ copia, nunca desde el repositorio.
   copia permitida (retirada, perdida, de otro equipo) recibe el mismo aviso. La carpeta
   sale de donde la saca la sección (``resolve_context_cwd``), en el momento de la llamada;
   un error bloquea lo que pueda ser una skill de proyecto, porque el motor deja pasar una
-  guardia que falla. También
-  bloquea ``kanban_create`` con ``skills=[...]`` que nombren una copia: el trabajador del
-  tablero las precarga sin pasar por esta guardia, en su propia carpeta.
+  guardia que falla. También bloquea ``kanban_create`` (``skills``) y ``cronjob_manage``
+  (antes ``cronjob``; ``skill``/``skills``) que nombren una copia: el trabajador del
+  tablero y el trabajo programado las precargan más tarde sin pasar por esta guardia. Un
+  trabajo con ``workdir`` en el proyecto sigue pudiendo cargarlas con ``skill_view``.
 
-Lo que la guardia **no** cubre: el motor tiene vías que cargan una skill registrada sin
-pasar por ``pre_tool_call`` — un trabajo programado con ``skills=[...]``
-(``cron/scheduler_prompt.py``), las skills precargadas de una sesión, la skill automática
-de un canal del gateway (``agent/skill_commands.py``) y, desde v1.0.4, la orden de barra
-``/janitor:<id>--<nombre>`` que el motor crea para cada skill de plugin en la CLI, el TUI
-y las sesiones locales de la app (``agent/skill_commands.py::get_plugin_skill_commands``;
-la teclea el usuario, el modelo no la puede lanzar; pendiente de decisión del dueño). Por
-ellas, un agente **del equipo** puede cargar la copia aprobada fuera de la carpeta del proyecto, y el trabajo programado lo
-puede crear el propio agente con la herramienta ``cronjob`` (acepta ``skills=[...]``).
-Nunca llega el repositorio vivo: lo registrado es la copia, y esas vías la leen tal como
-esté en el disco, sin la comprobación de ``janitor.proyectos.skills._copia``. Y
-un agente fuera del equipo no la tiene registrada, así que no le llega por ninguna vía.
-Cerrarlo del todo pide un gancho en el motor antes de servir una skill de plugin
-(decisión del dueño; ver ``docs/janitor/plans/proyectos.md`` §4.3).
+Lo que la guardia **no** cubre (límites declarados): dos vías del motor cargan una skill
+registrada sin pasar por ``pre_tool_call`` — las skills precargadas de una sesión
+(``--skills``, que elige quien la abre) y la skill automática de un canal del gateway
+(``agent/skill_commands.py``, configurada por el operador). Por ellas, un agente **del
+equipo** puede cargar la copia aprobada fuera de la carpeta del proyecto. Nunca llega el
+repositorio vivo: lo registrado es la copia, y esas vías la leen tal como esté en el disco,
+sin la comprobación de ``janitor.proyectos.skills._copia``. Y un agente fuera del equipo no
+la tiene registrada, así que no le llega por ninguna vía. (El webhook del gateway inyecta
+solo skills del disco, nunca las de plugin.) Cerrarlo del todo pide un gancho en el motor
+antes de servir una skill de plugin (decisión del dueño; ver
+``docs/janitor/plans/proyectos.md`` §4.3).
 """
 
 from __future__ import annotations
@@ -79,6 +79,15 @@ BLOQUEO_TABLERO = (
     "Las skills aprobadas de un proyecto de Janitor no se precargan en tareas del tablero: quien haga "
     "la tarea las carga con skill_view en una sesión abierta en la carpeta de ese proyecto."
 )
+BLOQUEO_PROGRAMADO = (
+    "Las skills aprobadas de un proyecto de Janitor no se precargan en trabajos programados: si el "
+    "trabajo tiene su carpeta (workdir) en el proyecto, su sesión las carga con skill_view."
+)
+# Herramientas que guardan skills para precargarlas después sin pasar por ``pre_tool_call``,
+# con los argumentos que las nombran (``cronjob`` es el nombre antiguo de ``cronjob_manage``).
+_PRECARGAN = {"kanban_create": ("skills",), "cronjob_manage": ("skill", "skills"), "cronjob": ("skill", "skills")}
+_BLOQUEOS_PRECARGA = {"kanban_create": BLOQUEO_TABLERO, "cronjob_manage": BLOQUEO_PROGRAMADO,
+                      "cronjob": BLOQUEO_PROGRAMADO}
 _CABECERA = (
     "Skills de este proyecto que el usuario revisó y aprobó en Janitor. Se sirven desde la copia "
     "aprobada, no desde el repositorio. Cárgalas con skill_view cuando el trabajo lo pida; sus "
@@ -253,23 +262,26 @@ def _guardia_skill_view(nombre: str) -> dict | None:
         return {"action": "block", "message": BLOQUEO} if _puede_ser_de_un_proyecto(nombre) else None
 
 
-def _guardia_tablero(nombres: list[str]) -> dict | None:
-    """Ninguna copia de proyecto en ``skills`` de ``kanban_create``: se precargan sin guardia.
+def _guardia_precarga(nombres: list[str], mensaje: str) -> dict | None:
+    """Ninguna copia de proyecto entre las skills que una tarea del tablero o un trabajo programado
+    precargan: esas vías las cargan sin pasar por esta guardia, en su propia carpeta y más tarde.
 
     Se mira el nombre (cualquier proyecto con copia, en cualquier forma) y lo que el motor
-    resolvería en este home: quien hará la tarea es otro agente, que puede tenerla registrada
-    aunque este no.
+    resolvería en este home: quien la ejecuta puede ser otro agente, que la tenga registrada
+    aunque este no. Se bloquea también dentro del proyecto: no se pierde nada legítimo, porque un
+    trabajo con ``workdir`` en el proyecto (o una tarea en su carpeta) abre ahí su sesión y carga
+    la skill con ``skill_view``, que esta guardia deja pasar a un agente del equipo.
     """
     try:
         ids = _ids_con_copia()
         for nombre in nombres:
             plano = nombre.casefold()
             if any(f"{i}--" in plano for i in ids) or _es_copia(_skill_md_del_motor(nombre)):
-                return {"action": "block", "message": BLOQUEO_TABLERO}
+                return {"action": "block", "message": mensaje}
         return None
     except Exception:  # health: allow BLE001 -- el motor deja pasar una guardia que falla: aquí se bloquea
-        logger.warning("Guardia de skills de proyecto en el tablero: error", exc_info=True)
-        return {"action": "block", "message": BLOQUEO_TABLERO} if any(map(_puede_ser_de_un_proyecto, nombres)) else None
+        logger.warning("Guardia de skills de proyecto en una precarga: error", exc_info=True)
+        return {"action": "block", "message": mensaje} if any(map(_puede_ser_de_un_proyecto, nombres)) else None
 
 
 def guardia(tool_name: str = "", args: Any = None, **_contexto: Any) -> dict | None:
@@ -279,9 +291,11 @@ def guardia(tool_name: str = "", args: Any = None, **_contexto: Any) -> dict | N
     if tool_name == "skill_view":
         nombre = args.get("name")
         return _guardia_skill_view(nombre) if isinstance(nombre, str) else None
-    if tool_name == "kanban_create":
-        pedidas = args.get("skills")
-        nombres = [pedidas] if isinstance(pedidas, str) else pedidas if isinstance(pedidas, list) else []
+    if tool_name in _PRECARGAN:
+        nombres = []
+        for clave in _PRECARGAN[tool_name]:
+            pedidas = args.get(clave)
+            nombres += [pedidas] if isinstance(pedidas, str) else pedidas if isinstance(pedidas, list) else []
         nombres = [n for n in nombres if isinstance(n, str)]
-        return _guardia_tablero(nombres) if nombres else None
+        return _guardia_precarga(nombres, _BLOQUEOS_PRECARGA[tool_name]) if nombres else None
     return None

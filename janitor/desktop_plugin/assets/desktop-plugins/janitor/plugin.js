@@ -3562,9 +3562,9 @@ const projectSkillsQuery = name => ['plugin:janitor', 'proyecto-skills', name]
 
 export const SKILLS_WARNINGS = [
   'En el chat, el agente solo carga estas skills en sesiones abiertas en esta carpeta. Fuera de ella, un agente del ' +
-    'equipo puede cargarlas desde un trabajo programado, las skills precargadas de una sesión o la skill automática ' +
-    'de un canal, y el trabajo programado lo puede crear el propio agente sin que tú escribas nada. Siempre la copia ' +
-    'aprobada, nunca el repositorio. Si eso te parece demasiado, no las apruebes.',
+    'equipo puede cargarlas si abres una sesión con ellas precargadas o si un canal las tiene como skill ' +
+    'automática; ni el agente ni tú podéis ponerlas en tareas del tablero ni en trabajos programados. Siempre la ' +
+    'copia aprobada, nunca el repositorio. Si eso te parece demasiado, no las apruebes.',
   'Un script de una skill puede llamar a otros archivos del repositorio. Janitor congela la copia de la skill, ' +
     'no el resto del repo: lo que esos archivos hagan después de un git pull no lo revisa nadie más que tú.',
   'El contenido de estas skills, como todo lo que el agente lee, viaja al proveedor de IA que tengas elegido. ' +

@@ -232,10 +232,13 @@ def _intree_default_plugins() -> list:
 
 
 def test_fresh_home_gets_no_refused_default_plugin_but_keeps_lazy_downloads(home, monkeypatch):
-    """The base downloads no plugin (owner, 2026-12-14): every upstream default is refused by the
-    seed and never installed into a fresh home, and nothing checks the live catalog for updates,
-    while on-demand downloads (the browser the first time the agent browses, plan decision 2.10)
-    stay allowed. A default upstream adds later fails here until the owner decides on it."""
+    """The base downloads no plugin (owner, 2026-12-14): no upstream default is installed into a fresh
+    home, neither the four known today nor one the live catalog marks default later
+    (``plugins.install_defaults: false``, touchpoint ``default-plugins-off``), and nothing checks the live
+    catalog for updates, while on-demand downloads (the browser the first time the agent browses, plan
+    decision 2.10; a platform plugin picked in setup) stay allowed."""
+    import dataclasses
+
     from hermes_cli import default_plugins
     from pm import lazy_installs_allowed
 
@@ -244,18 +247,38 @@ def test_fresh_home_gets_no_refused_default_plugin_but_keeps_lazy_downloads(home
     monkeypatch.delenv("HERMES_DISABLE_LAZY_INSTALLS", raising=False)
     refused = set(config["plugins"].get("disabled") or [])
     defaults = _intree_default_plugins()
-    assert refused and {e.name for e in defaults} == refused
+    assert refused and {e.name for e in defaults} <= refused
+    assert config["plugins"]["install_defaults"] is False
     assert config["plugins"]["auto_update_check_hours"] == 0
+    nueva = dataclasses.replace(defaults[0], name="un-plugin-por-defecto-nuevo")
+    assert nueva.name not in refused
 
     def _no_install(*_a, **_k):
-        raise AssertionError("a refused default plugin was installed into a fresh Janitor home")
+        raise AssertionError("a default plugin was installed into a fresh Janitor home")
 
     monkeypatch.setattr(default_plugins, "_invoke_install", _no_install)
-    result = default_plugins.install_defaults(home, entries=defaults)
+    monkeypatch.setattr(default_plugins, "_popen_detached", _no_install)  # no installer child either
+    result = default_plugins.install_defaults(home, entries=[*defaults, nueva])
 
-    assert result["installed"] == [] and result["owed"] == []
-    assert default_plugins.fetch_policy(home) == "allowed"
+    assert result == {"installed": [], "owed": [], "skipped": "install-defaults-off"}
+    assert default_plugins.spawn_install(home) is False
+    assert default_plugins.fetch_policy(home) == "denied"  # the default pass only
+    assert default_plugins.fetch_allowed(home) is True  # on-demand catalog installs
     assert lazy_installs_allowed() is True
+
+    # Without the key, upstream's behaviour is unchanged: a default not listed as disabled installs.
+    text = (home / "config.yaml").read_text(encoding="utf-8").replace("install_defaults: false", "")
+    (home / "config.yaml").write_text(text, encoding="utf-8")
+    assert default_plugins.fetch_policy(home) == "allowed"
+    intentos: list[str] = []
+
+    def _intento(_install, name, **_k):
+        intentos.append(name)
+        raise RuntimeError("sin red en la prueba")
+
+    monkeypatch.setattr(default_plugins, "_invoke_install", _intento)
+    default_plugins.install_defaults(home, entries=[nueva])
+    assert intentos == [nueva.name]
 
 
 @pytest.mark.platforms("linux", "macos")

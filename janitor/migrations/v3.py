@@ -6,8 +6,10 @@ home seeded before the Hermes v1.0.4 sync lacks what that seed added (plan
 ``config.yaml`` and to every profile's (``profiles/<name>/config.yaml``):
 
 * ``nous.guest: false``, ``tools.connectors.enabled: false``, ``cli.expose_on_path: false``,
-  ``plugins.auto_apply: false``, ``plugins.auto_update_check_hours: 0`` — only where the
-  key is absent; a key that is present is the user's, whatever its value, and is reported;
+  ``plugins.auto_apply: false``, ``plugins.auto_update_check_hours: 0``,
+  ``plugins.install_defaults: false`` (no default catalog plugin is installed, touchpoint
+  ``default-plugins-off``) — only where the key is absent; a key that is present is the
+  user's, whatever its value, and is reported;
 * ``plugins.enabled`` gains ``janitor`` when it lacks it (the app's Janitor screens need the
   plugin; an agent made from upstream's «Agentes» page is born without it), unless the user
   put it in ``plugins.disabled`` (reported);
@@ -51,6 +53,7 @@ SETTINGS: tuple[tuple[tuple[str, ...], object], ...] = (
     (("cli", "expose_on_path"), False),
     (("plugins", "auto_apply"), False),
     (("plugins", "auto_update_check_hours"), 0),
+    (("plugins", "install_defaults"), False),
 )
 OWN_PLUGIN = "janitor"
 REFUSED_PLUGINS: tuple[str, ...] = ("hermes-mobile-app-connector", "google", "qqbot", "weixin")

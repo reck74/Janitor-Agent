@@ -291,7 +291,14 @@ def _invoke_install(install: Callable, name: str, *, discard: Optional[Path],
     return install(name, discard=discard)
 
 
-def fetch_policy(home: Path) -> str:
+def _install_defaults_off(home: Path) -> bool:  # Janitor: touchpoint default-plugins-off
+    """``plugins.install_defaults: false``: *home* refuses the default-plugin pass (on-demand fetches stay)."""
+    from gateway.config_loader import read_yaml_layers
+    plugins = read_yaml_layers(home).get("plugins")
+    return isinstance(plugins, dict) and plugins.get("install_defaults") is False
+
+
+def fetch_policy(home: Path, *, defaults: bool = True) -> str:  # Janitor: defaults= (default-plugins-off)
     """``"allowed"``, ``"denied"`` (``security.allow_lazy_installs`` off, or the env opt-out) or
     ``"unreadable"`` for *home* (managed overlay applied). Nothing is fetched unless allowed, but an
     unreadable config keeps the home owed, so a repaired file is picked up. Read without binding the
@@ -305,11 +312,13 @@ def fetch_policy(home: Path) -> str:
         logger.debug("default plugins: unreadable config for %s", home, exc_info=True)
         return "unreadable"
     allowed = (security if isinstance(security, dict) else {}).get("allow_lazy_installs", True) is True
+    if allowed and defaults and _install_defaults_off(home):  # Janitor: default-plugins-off
+        return "denied"
     return "allowed" if allowed else "denied"
 
 
 def fetch_allowed(home: Path) -> bool:
-    return fetch_policy(home) == "allowed"
+    return fetch_policy(home, defaults=False) == "allowed"  # Janitor: on-demand (default-plugins-off)
 
 
 def install_defaults(home: Path, *, say: Callable[[str], None] = logger.info,
@@ -325,7 +334,8 @@ def install_defaults(home: Path, *, say: Callable[[str], None] = logger.info,
     if policy == "unreadable":
         return {**result, "owed": [str(home)]}
     if policy == "denied":
-        return {**result, "skipped": "lazy-installs-disabled"}
+        off = fetch_policy(home, defaults=False) == "allowed"  # Janitor: default-plugins-off
+        return {**result, "skipped": "install-defaults-off" if off else "lazy-installs-disabled"}
     done = _recorded(home)
     pending = [entry for entry in (default_entries() if entries is None else entries) if entry.name not in done]
     have = {entry.name for entry in pending if _settled(home, entry)}

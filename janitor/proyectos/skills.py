@@ -15,10 +15,12 @@ vía (la semilla la apaga con ``skills.project_discovery: false``). En su lugar:
 3. El plugin registra cada skill copiada como ``janitor:<id>--<nombre>``; la sección de
    prompt la anuncia solo en sesiones cuya carpeta es ese proyecto, y una guardia de la
    herramienta ``skill_view`` impide que el agente la cargue desde el chat en otra carpeta.
-   Solo se registra en los agentes del equipo. Un agente del equipo sí puede cargar la copia
-   aprobada (nunca el repositorio) fuera del proyecto por vías del motor que no pasan por la
-   guardia: trabajos programados, skills precargadas, la skill automática de un canal y la
-   orden de barra que el usuario teclea (``janitor/plugin/proyectos_skills.py`` lo detalla).
+   La guardia decide por la copia que serviría el motor, no por la forma del nombre, y
+   también impide precargarlas en tareas del tablero y trabajos programados; no entran en el
+   índice del prompt ni generan orden de barra. Solo se registra en los agentes del equipo.
+   Un agente del equipo sí puede cargar la copia aprobada (nunca el repositorio) fuera del
+   proyecto por dos vías del motor que no pasan por la guardia: las skills precargadas de una
+   sesión y la skill automática de un canal (``janitor/plugin/proyectos_skills.py`` lo detalla).
 
 Si el repositorio cambia, las skills quedan «por revisar» pero se sigue sirviendo la
 copia aprobada, que no cambia hasta una nueva aprobación. Retirar la aprobación (o la
@@ -714,7 +716,7 @@ def _copia(ruta: str, guardada: dict, raiz: Path | None) -> tuple[str, tuple[Ser
     detección de **descuidos**, no una defensa contra quien escribe en el home de Janitor (ese
     ya puede todo): una edición que conserve tamaño, nodo y fecha (``os.utime``) no cambia la
     firma y el chat la sirve hasta que el proceso se reinicie; y las vías del motor sin guardia
-    (trabajo programado, precarga, canal, orden de barra) leen la copia tal como esté en el disco,
+    (precarga de una sesión, canal) leen la copia tal como esté en el disco,
     comprobada o no.
     """
     id_proyecto = identificador(ruta)

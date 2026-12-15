@@ -334,16 +334,26 @@ Sin verificar todavía:
      caracteres, junto a los 1.500 de la ficha) las anuncia solo en sesiones cuya carpeta es el
      proyecto, adoptado y con la ficha aceptada, a un agente conocido de su equipo; una guardia
      `pre_tool_call` bloquea la herramienta `skill_view` del chat en cualquier otra sesión (y bloquea
-     si falla). **La guardia no cubre** las vías del motor que llaman a `skill_view` sin
-     `pre_tool_call`: un trabajo programado con `skills=[...]` (`cron/scheduler_prompt.py`), las skills
-     precargadas de una sesión y la skill automática de un canal del gateway
-     (`agent/skill_commands.py`). Por ellas un agente del equipo puede cargar fuera del proyecto la
-     copia aprobada (nunca el repositorio), y el trabajo programado lo puede crear **el propio
-     agente** con la herramienta `cronjob`, que acepta `skills=[...]`, sin que el usuario escriba
-     nada; la app lo avisa antes de aprobar. Cerrarlo pediría un touchpoint mínimo (un gancho de
-     plugin consultado en `tools/skills_tool.py::_resolve_plugin_skill` antes de servir una skill de
-     plugin); **el dueño aceptó el límite el 2026-12-12 (entrevista): se documenta y no se toca el
-     motor.** Los cambios valen desde la sesión siguiente.
+     si falla). La guardia decide por la `SKILL.md` que serviría el motor, con su mismo despacho, no
+     por la forma del nombre: `plugin:janitor:…` (v1.0.4 quita ese prefijo), otras mayúsculas, un
+     nombre antiguo o una `skills.external_dirs` que llegue a las copias acaban en el mismo sitio; una
+     prueba compara su resolución con la de `skill_view` para muchas formas de cada nombre. Las copias
+     se registran fuera de oferta (`requires_apps` con una aplicación que nadie declara): no entran en
+     el índice `<available_skills>` del prompt, que en v1.0.4 lista toda skill de plugin, ni generan
+     la orden de barra `/janitor:<id>--<nombre>` que v1.0.4 crea en la CLI, el TUI y las sesiones
+     locales de la app (touchpoint `plugin-skill-offer-gate` en `agent/skill_commands.py`). La guardia
+     bloquea además `kanban_create` y `cronjob_manage` (antes `cronjob`) cuando sus `skills`/`skill`
+     nombran una copia: el trabajador del tablero y el trabajo programado las precargarían más tarde
+     sin guardia; un trabajo con su carpeta (`workdir`) en el proyecto las carga con `skill_view`
+     desde su sesión (decisión del dueño, 2026-12-15). **La guardia no cubre** dos vías del motor que
+     llaman a `skill_view` sin `pre_tool_call`: las skills precargadas de una sesión (las elige quien
+     la abre) y la skill automática de un canal del gateway (`agent/skill_commands.py`, la configura el
+     operador). Por ellas un agente del equipo puede cargar fuera del proyecto la copia aprobada
+     (nunca el repositorio). El webhook del gateway, que también configura el operador, solo inyecta
+     skills del disco, nunca las de un plugin. Cerrarlas pediría un gancho de plugin consultado en
+     `tools/skills_tool.py::_resolve_plugin_skill` antes de servir una skill de plugin; **el dueño
+     aceptó estos límites el 2026-12-12 (entrevista); el 2026-12-15 decidió cerrar la orden de barra y no se pronunció sobre estos dos, que siguen como estaban.** Los cambios valen
+     desde la sesión siguiente.
    - Si el repositorio cambia, las skills quedan «por revisar» y se sigue sirviendo la copia aprobada.
      Retirar la aprobación o la adopción quita las skills de las sesiones nuevas (y de la guardia al
      momento) y manda la copia a la papelera; adoptar de nuevo no resucita la aprobación.

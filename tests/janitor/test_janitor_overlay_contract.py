@@ -338,7 +338,57 @@ def check_agents_md_fork_block():
     assert verdict(head + guide + "x" * module.ROOT_MAX_CHARS) == 1
 
 
+def check_plugin_skill_offer_gate(tmp_path):
+    """A plugin skill registered out of offer (``requires_apps`` naming no declared app, as Janitor's
+    project skills are) gets no slash command; a plain plugin skill keeps its one."""
+    from agent.skill_commands import _scan_plugin_skill_commands
+
+    paths = {}
+    for name in ("oculta", "normal"):
+        (tmp_path / name).mkdir()
+        paths[f"probe:{name}"] = tmp_path / name / "SKILL.md"
+        paths[f"probe:{name}"].write_text(f"---\nname: {name}\ndescription: d\n---\nx\n", encoding="utf-8")
+
+    class Manager:
+        def find_plugin_skill(self, qualified):
+            return paths.get(qualified)
+
+    metadata = [
+        {"name": "probe:oculta", "description": "", "frontmatter": {"requires_apps": ["janitor-no-such-app"]}},
+        {"name": "probe:normal", "description": "", "frontmatter": {}},
+    ]
+    commands = _scan_plugin_skill_commands(Manager(), metadata, (str(tmp_path), ("probe:oculta", "probe:normal")))
+    assert set(commands) == {"/probe:normal"}, commands
+
+
+def check_default_plugins_off(tmp_path):
+    """``plugins.install_defaults: false`` turns the default-plugin pass off for that home (skipped, no
+    child); on-demand fetches stay allowed. Without the key, upstream's policy is unchanged."""
+    import os
+
+    from hermes_cli import default_plugins
+
+    saved = os.environ.pop("HERMES_DISABLE_LAZY_INSTALLS", None)
+    try:
+        home = tmp_path / "home"
+        home.mkdir()
+        (home / "config.yaml").write_text("plugins:\n  install_defaults: false\n", encoding="utf-8")
+        assert default_plugins.install_defaults(home, entries=[]) == {
+            "installed": [], "owed": [], "skipped": "install-defaults-off"}
+        assert default_plugins.fetch_policy(home) == "denied"
+        assert default_plugins.spawn_install(home) is False
+        assert default_plugins.fetch_allowed(home) is True
+        (home / "config.yaml").write_text("plugins:\n  enabled: [x]\n", encoding="utf-8")
+        assert default_plugins.fetch_policy(home) == "allowed"
+        assert default_plugins.install_defaults(home, entries=[]) == {"installed": [], "owed": []}
+    finally:
+        if saved is not None:
+            os.environ["HERMES_DISABLE_LAZY_INSTALLS"] = saved
+
+
 CHECKS = {
+    "default-plugins-off": check_default_plugins_off,
+    "plugin-skill-offer-gate": check_plugin_skill_offer_gate,
     "agents-md-fork-block": check_agents_md_fork_block,
     "backend-user-copy": check_backend_user_copy,
     "runtime-copy": check_runtime_copy,
@@ -383,7 +433,7 @@ def test_touchpoint_contract(check_id, capsys, tmp_path, monkeypatch):
         check(capsys)
     elif check in (check_install_sh, check_desktop_update_posix, check_desktop_update_ui, check_backend_user_copy,
                    check_runtime_copy, check_install_ps1,
-                   check_desktop_update_windows):
+                   check_desktop_update_windows, check_plugin_skill_offer_gate, check_default_plugins_off):
         check(tmp_path)
     else:
         check()

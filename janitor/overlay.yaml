@@ -98,6 +98,35 @@ touchpoints:
     merge: reapply
     upstream_candidate: true
 
+  - id: plugin-skill-offer-gate
+    files: [agent/skill_commands.py]
+    why: >-
+      v1.0.4 gives every plugin skill a `/<plugin>:<skill>` slash command (CLI, TUI, the
+      app's local sessions) that loads it without `pre_tool_call`, filtered only by the
+      SKILL.md on disk. `_scan_plugin_skill_commands` also applies the offer gates the
+      prompt index already applies to the frontmatter given to `ctx.register_skill`
+      (platforms / environments / requires_apps), so a skill registered out of offer gets
+      no command either. Janitor's approved project skills register with
+      `requires_apps` naming no declared app (janitor/plugin/proyectos_skills.py): they
+      are announced and loaded only in their project. Two `# Janitor:` lines.
+    verify: test:plugin-skill-offer-gate
+    merge: reapply
+    upstream_candidate: true
+
+  - id: default-plugins-off
+    files: [hermes_cli/default_plugins.py]
+    why: >-
+      The base downloads no plugin (owner, 2026-12-14), including any default the live
+      catalog adds later. `plugins.install_defaults: false` makes `fetch_policy` (the
+      default-plugin pass and its ensure/boot callers) deny that home, so `install_defaults`
+      reports `skipped: install-defaults-off` and no installer child is spawned;
+      `fetch_allowed` (on-demand catalog installs) reads the policy without that key, and
+      `security.allow_lazy_installs` / the browser download are untouched. Without the key
+      upstream behaves as before. Every changed line carries `# Janitor:`.
+    verify: test:default-plugins-off
+    merge: reapply
+    upstream_candidate: true
+
   - id: runtime-copy
     files:
       - agent/i18n.py

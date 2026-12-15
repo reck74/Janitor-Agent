@@ -109,6 +109,7 @@ def test_hand_edited_config_gets_the_keys_and_keeps_every_other_byte(home):
     assert config["cli"] == {"expose_on_path": False}
     assert config["plugins"]["auto_apply"] is False
     assert config["plugins"]["auto_update_check_hours"] == 0
+    assert config["plugins"]["install_defaults"] is False  # no default plugin, also a future one
     assert config["plugins"]["disabled"] == ["spotify", *v3.REFUSED_PLUGINS]
     # Comments stay next to what they describe: the escritorio block still opens desktop:,
     # and the closing note is still the last line.
@@ -158,7 +159,7 @@ def test_a_key_the_user_set_is_respected_whatever_its_value(home):
         "tools:\n  connectors:\n    enabled: 'a ratos'\n"
         "cli:\n  expose_on_path: false\n"
         "plugins:\n  enabled:\n  - janitor\n  - google\n  - qqbot\n  auto_apply: true\n"
-        "  auto_update_check_hours: 6\n  disabled:\n  - weixin\n",
+        "  auto_update_check_hours: 6\n  install_defaults: true\n  disabled:\n  - weixin\n",
         encoding="utf-8",
     )
     report = _run(home)
@@ -167,6 +168,8 @@ def test_a_key_the_user_set_is_respected_whatever_its_value(home):
     assert config["tools"]["connectors"]["enabled"] == "a ratos"
     assert config["plugins"]["auto_apply"] is True
     assert config["plugins"]["auto_update_check_hours"] == 6
+    assert config["plugins"]["install_defaults"] is True
+    assert "plugins.install_defaults ya vale true" in report
     # Plugins the user turned on stay on; the rest of the refused ones are added once.
     assert config["plugins"]["enabled"] == ["janitor", "google", "qqbot"]
     assert config["plugins"]["disabled"] == ["weixin", "hermes-mobile-app-connector"]

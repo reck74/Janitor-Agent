@@ -625,7 +625,9 @@ def test_la_api_enseña_aprueba_y_retira_y_rechaza_lo_que_no_conoce(raiz, carpet
 
 
 def _vias_sin_guardia(nombre: str) -> str:
-    """Lo que cargan las tres vías del motor que llaman a ``skill_view`` sin ``pre_tool_call``."""
+    """Lo que cargan las vías del motor que llaman a ``skill_view`` sin ``pre_tool_call``. El cargador de
+    los trabajos programados sigue aquí: la guardia impide crearlos con estas skills (``cronjob``), pero
+    el motor los cargaría si existieran (p. ej. creados a mano por el usuario)."""
     from agent.skill_commands import _load_skill_payload, build_preloaded_skills_prompt
     from cron.scheduler_prompt import _load_cron_skill_parts
 
@@ -997,8 +999,9 @@ def test_las_skills_de_proyecto_no_entran_en_el_indice_del_prompt_ni_dentro_ni_f
         assert "ALFA v1" in s.contenido(_nombre(ruta, "alfa"))
 
 
-def test_el_tablero_no_precarga_skills_de_proyecto(raiz, carpeta, monkeypatch, tmp_path):
-    """``kanban_create(skills=[...])`` las precarga en el trabajador sin pasar por ``skill_view``."""
+def test_el_tablero_y_los_trabajos_programados_no_precargan_skills_de_proyecto(raiz, carpeta, monkeypatch, tmp_path):
+    """``kanban_create(skills=[...])`` y ``cronjob(skill=..., skills=[...])`` las precargan después, sin pasar
+    por ``skill_view``: se bloquean al crearlos, también dentro del proyecto."""
     from model_tools import handle_function_call
 
     ruta = _proyecto(carpeta)
@@ -1015,28 +1018,50 @@ def test_el_tablero_no_precarga_skills_de_proyecto(raiz, carpeta, monkeypatch, t
                 assert "no se precargan en tareas del tablero" in r, (agente, pedidas)
                 assert proyectos_skills.guardia("kanban_create", args) == {
                     "action": "block", "message": proyectos_skills.BLOQUEO_TABLERO}, (agente, pedidas)
-            assert proyectos_skills.guardia("kanban_create", {"title": "t", "skills": ["janitor-onboarding"]}) is None
-            assert proyectos_skills.guardia("kanban_create", {"title": "t"}) is None
-            assert proyectos_skills.guardia("cronjob", {"action": "create", "skills": [_nombre(ruta, "alfa")]}) is None
+                for clave in ("skills", "skill"):
+                    args = {"action": "create", "schedule": "every 1h", "prompt": "x", clave: pedidas}
+                    if clave == "skill" and isinstance(pedidas, list):
+                        args[clave] = pedidas[-1]
+                    for herramienta in ("cronjob_manage", "cronjob"):  # el nombre de v1.0.4 y el antiguo
+                        r = handle_function_call(herramienta, args, task_id="t", session_id="t")
+                        assert "no se precargan en trabajos programados" in r, (agente, herramienta, clave, pedidas)
+            for herramienta in ("kanban_create", "cronjob_manage", "cronjob"):
+                assert proyectos_skills.guardia(herramienta, {"title": "t", "skills": ["janitor-onboarding"]}) is None
+                assert proyectos_skills.guardia(herramienta, {"title": "t"}) is None
+    with _sesion(raiz, "default", ruta, monkeypatch) as s:  # dentro del proyecto, skill_view sigue sirviendo
+        assert "ALFA v1" in s.contenido(_nombre(ruta, "alfa"))
 
 
-def test_la_orden_de_barra_de_v1_0_4_es_otra_via_sin_guardia_solo_del_equipo(raiz, carpeta, monkeypatch, tmp_path):
-    """Límite pendiente de decisión del dueño: v1.0.4 crea ``/janitor:<id>--<nombre>`` en la CLI, el TUI y
-    las sesiones locales de la app; la teclea el usuario y carga la copia aprobada fuera del proyecto sin
-    ``pre_tool_call``. Como las otras vías sin guardia: nunca el repositorio, nunca fuera del equipo."""
-    from agent.skill_commands import build_skill_invocation_message, get_plugin_skill_commands
+def _skill_de_plugin_normal(tmp_path: Path):
+    """Una skill de plugin corriente (sin filtro de oferta), registrada por el mismo plugin."""
+    ctx = proyectos_skills._contextos[proyectos_skills._clave()]
+    md = _skill(tmp_path / "normal", "normal-skill", "NORMAL") / "SKILL.md"
+    return ctx.register_skill("normal-skill", md, "Una skill de plugin corriente")
+
+
+def test_la_copia_de_un_proyecto_no_genera_orden_de_barra_y_una_skill_normal_si(raiz, carpeta, monkeypatch, tmp_path):
+    """v1.0.4 crea ``/<plugin>:<skill>`` para cada skill de plugin en la CLI, el TUI y las sesiones locales
+    de la app, y la carga sin ``pre_tool_call``. Con el touchpoint ``plugin-skill-offer-gate`` la copia de
+    un proyecto (registrada fuera de oferta) no tiene orden ni sale en la paleta; una skill normal sí."""
+    from agent.skill_commands import (
+        build_skill_invocation_message, get_interactive_skill_commands, get_plugin_skill_commands)
 
     ruta = _proyecto(carpeta)
     _repo_con_skills(ruta, "v1")
     _adoptar("tienda", [("default", "principal"), ("inv", "investigador")])
     _aprobar("tienda")
-    _pull(ruta)
     clave = "/" + _nombre(ruta, "alfa").lower()
-    for agente in ("default", "inv"):
-        with _sesion(raiz, agente, tmp_path, monkeypatch) as s:
-            assert clave in get_plugin_skill_commands()
-            mensaje = build_skill_invocation_message(clave, "", task_id=s.id)
-            assert "ALFA v1" in mensaje and "ALFA v2" not in mensaje
-    with _sesion(raiz, "cons", ruta, monkeypatch) as s:
-        assert clave not in get_plugin_skill_commands()
-        assert build_skill_invocation_message(clave, "", task_id=s.id) is None
+    for agente, cwd in (("default", tmp_path), ("inv", tmp_path), ("default", ruta / "src"), ("cons", ruta)):
+        with _sesion(raiz, agente, cwd, monkeypatch) as s:
+            normal = _skill_de_plugin_normal(tmp_path / agente)
+            try:
+                ordenes = get_plugin_skill_commands()
+                assert "/janitor:normal-skill" in ordenes, agente
+                assert not [k for k in ordenes if "--" in k], (agente, sorted(ordenes))
+                assert clave not in get_interactive_skill_commands()
+                assert build_skill_invocation_message(clave, "", task_id=s.id) is None
+                assert "NORMAL" in build_skill_invocation_message("/janitor:normal-skill", "", task_id=s.id)
+            finally:
+                normal.dispose()
+    with _sesion(raiz, "default", ruta / "src", monkeypatch) as s:
+        assert "ALFA v1" in s.contenido(_nombre(ruta, "alfa"))

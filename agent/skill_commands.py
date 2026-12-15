@@ -755,6 +755,9 @@ def _scan_plugin_skill_commands(manager, metadata: list, tag: tuple) -> dict[str
         qualified = str(entry.get("name") or "").strip()
         if ":" not in qualified:
             continue
+        hints = entry.get("frontmatter") or {}  # Janitor: the index's registered offer gates (plugin-skill-offer-gate)
+        if not (skill_matches_platform(hints) and skill_matches_environment(hints) and skill_matches_apps(hints)):  # Janitor
+            continue
         skill_md = manager.find_plugin_skill(qualified)
         if skill_md is None or not skill_md.is_file():
             continue

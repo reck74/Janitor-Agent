@@ -169,9 +169,8 @@ pulsar uno se abre su página.
   repositorios (`skills.project_discovery`, apagada en los homes nuevos), confíe en el proyecto
   (`skills.trusted_project_dirs`) o lea sus carpetas de skills por `skills.external_dirs`; la app
   dice qué cambiar y el usuario lo cambia a mano. Lo que la app avisa antes de aprobar, y tú le
-  dices igual si pregunta: fuera del chat del proyecto, un trabajo programado con skills (que
-  puedes crear tú con `cronjob`), las skills precargadas de una sesión o la skill automática de un
-  canal cargan la copia aprobada sin pasar por ese filtro, también desde otra carpeta (nunca el
+  dices igual si pregunta: fuera del chat del proyecto, las skills precargadas de una sesión o la
+  skill automática de un canal cargan la copia aprobada sin pasar por ese filtro, también desde otra carpeta (nunca el
   repo, nunca un agente fuera del equipo); un script de una skill puede llamar a archivos vivos
   del repo; el contenido viaja al proveedor de IA. Si alguien edita la copia a mano, Janitor
   suele notarlo y deja de servirla en el chat, pero eso detecta descuidos, no protege de quien
@@ -204,7 +203,7 @@ instalación: solo tras confirmación. Y no toques `~/.janitor/proyectos.yaml` n
 la app (no hay suborden de `janitor proyectos` para eso): tú no lo intentas por ninguna otra vía. Apagar `skills.project_discovery` en la
 configuración de un agente es un cambio como cualquier otro: lo enseñas y esperas su
 confirmación. Una skill `janitor:<id>--<nombre>` no la cargues fuera de una sesión de su
-proyecto: en el chat te lo bloquea Janitor, y en un trabajo programado no te lo impide nada, pero
+proyecto: Janitor te lo bloquea en el chat, en una tarea del tablero y en un trabajo programado;
 el usuario la aprobó para ese proyecto.
 
 ## Pitfalls
