@@ -297,6 +297,8 @@ def recommendation_for(provider: str | None, plugin: dict, blockers: list[str], 
         return "already-active" if plugin["installed"] else "repair"
     if not plugin["installed"]:
         return "install"
+    if not plugin["at_pin"]:
+        return "not-at-pin"
     if engine and engine.get("turned_off"):
         return "turned-off"
     return "activate"
@@ -320,7 +322,7 @@ def cmd_preflight(args, homes: Homes) -> int:
     engine = engine_view(homes) if runtime and plugin["installed"] else None
     if plugin["installed"] and not plugin["at_pin"]:
         hint(f"El plugin holographic instalado no está en el commit fijado ({plugin['revision'] or 'desconocido'}): "
-             "se usa tal cual.")
+             "no se activa sin tu decisión.")
     for blocker in blockers:
         hint(f"holographic: bloqueado por {blocker}")
     return finish({
@@ -356,8 +358,9 @@ def cmd_install_plugin(args, homes: Homes) -> int:
     before = plugin_status(homes)
     if before["installed"]:
         if not before["at_pin"]:
-            hint(f"holographic ya está instalado en otra versión ({before['revision'] or 'desconocida'}): "
-                 "se deja como está.")
+            hint(f"holographic ya está instalado en otro commit ({before['revision'] or 'desconocido'}): "
+                 "se deja como está y no se activa sin tu decisión.")
+            return refuse("install-plugin", "plugin_not_at_pin", plugin_action="present", plugin=before)
         return finish({"command": "install-plugin", "ok": True, "plugin_action": "present", "plugin": before})
     if not git_available():
         return refuse("install-plugin", "git_missing", plugin=before)
@@ -374,6 +377,12 @@ def cmd_install_plugin(args, homes: Homes) -> int:
     if proc.returncode != 0 or not after["installed"]:
         return refuse("install-plugin", "plugin_install_failed", command_run=shown, exit_code=proc.returncode,
                       log=tail((proc.stdout or "") + (proc.stderr or "")), plugin=after)
+    if not after["at_pin"]:
+        # Disabled and, unless memory.provider already named holographic (a repair), not selected.
+        hint(f"La descarga no quedó en el commit fijado ({after['revision'] or 'desconocido'}): no se activa."
+             + (" memory.provider ya nombra holographic: pide un rollback antes de abrir otra sesión." if repair else ""))
+        return refuse("install-plugin", "plugin_not_at_pin", plugin_action="installed", command_run=shown,
+                      plugin=after, memory_provider_selected=repair)
     return finish({"command": "install-plugin", "ok": True, "plugin_action": "installed", "command_run": shown,
                    "plugin": after, "dependencies": "prepared" if repair else "on_activate",
                    "memory_provider_changed": False})
@@ -406,14 +415,21 @@ def verify_active(homes: Homes) -> dict:
     return out
 
 
-def activation_refusal(homes: Homes, cfg_error: str | None) -> tuple[str, dict] | None:
-    """Why activation must not start (nothing changed yet), or None."""
+def activation_refusal(homes: Homes, cfg_error: str | None,
+                       accepted_revision: str | None = None) -> tuple[str, dict] | None:
+    """Why activation must not start (nothing changed yet), or None. A plugin at another commit
+    than the pin is activated only if the user accepted that exact commit."""
     if cfg_error:
         return "config_unreadable", {"error": cfg_error}
     plugin = plugin_status(homes)
     if not plugin["installed"]:
         hint("Falta el plugin holographic en este perfil: primero install-plugin. No se ha tocado nada.")
         return "plugin_not_installed", {"plugin": plugin}
+    accepted = (accepted_revision or "").strip().lower()
+    if not plugin["at_pin"] and not (plugin["revision"] and accepted == plugin["revision"]):
+        hint(f"holographic está en otro commit ({plugin['revision'] or 'desconocido'}): no se activa sin tu "
+             "decisión. No se ha tocado nada.")
+        return "plugin_not_at_pin", {"plugin": plugin}
     engine = engine_view(homes)
     if engine["resolves_to"] is None:
         return "provider_not_found", {"engine": engine, "plugin": plugin}
@@ -428,7 +444,7 @@ def cmd_activate(args, homes: Homes) -> int:
     if not hermes_runtime_available():
         return refuse("activate", "hermes_runtime_missing")
     cfg, cfg_error = read_user_config(homes)
-    refusal = activation_refusal(homes, cfg_error)
+    refusal = activation_refusal(homes, cfg_error, args.accept_plugin_revision)
     if refusal:
         return refuse("activate", refusal[0], **refusal[1])
     previous, previous_present = memory_provider(cfg)
@@ -507,7 +523,9 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("preflight", help="Read-only: plugin, pinned commit, memory provider, blockers")
     p = sub.add_parser("install-plugin", help="Download the plugin at the pinned commit (disabled)")
     p.add_argument("--timeout", type=float, default=900, help="seconds for `janitor plugins install`")
-    sub.add_parser("activate", help="Prepare its packages, then set memory.provider: holographic")
+    p = sub.add_parser("activate", help="Prepare its packages, then set memory.provider: holographic")
+    p.add_argument("--accept-plugin-revision", metavar="COMMIT",
+                   help="activate the installed plugin at this commit, not the pinned one (user's decision)")
     sub.add_parser("verify", help="Read-only: what the next session will load")
     sub.add_parser("rollback", help="Back to the built-in memory (keeps every fact and the plugin)")
     return parser

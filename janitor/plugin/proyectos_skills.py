@@ -2,27 +2,41 @@
 
 La copia aprobada de cada skill (``janitor.proyectos.skills``) se registra con
 ``ctx.register_skill`` como ``janitor:<id>--<nombre>``: el motor la sirve desde esa
-copia, nunca desde el repositorio, y no la pone en ``<available_skills>``, así que el
-prompt no cambia por registrarla.
+copia, nunca desde el repositorio.
 
 - **Registro.** Por agente: cada proceso puede servir a varios y el motor tiene un
   gestor de plugins por home. Se registran solo las de proyectos en cuyo equipo está el
   agente. Se sincroniza al cargar el plugin, al empezar cada sesión (la sección) y en la
   guardia: una aprobación nueva vale en la sesión siguiente sin reiniciar, y una
-  retirada deja de servirse al momento.
+  retirada deja de servirse al momento. Se registran con ``requires_apps`` apuntando a
+  una aplicación que nadie declara (``_FUERA_DEL_INDICE``): desde v1.0.4 el motor pone
+  las skills de plugin en el índice ``<available_skills>`` de **todas** las sesiones
+  (``agent/prompt_builder.py::_plugin_skill_prompt_rows``), y ese filtro de oferta las
+  deja fuera sin cambiar lo que sirve ``skill_view`` (que mira el ``SKILL.md`` de la copia).
 - **Anuncio.** La sección ``janitor.proyecto_skills`` nombra las skills aprobadas solo en
   una sesión cuya carpeta es ese proyecto (adoptado y con la ficha aceptada), de un
   agente de su equipo. Se compone una vez por sesión: un cambio vale desde la siguiente.
-- **Guardia.** ``pre_tool_call`` bloquea ``skill_view`` de una de estas skills si la
-  sesión no está en su proyecto o el agente no es de su equipo. La carpeta sale de donde
-  la saca la sección (``resolve_context_cwd``), en el momento de la llamada; un error
-  bloquea, porque el motor deja pasar una guardia que falla.
+- **Guardia.** ``pre_tool_call`` bloquea ``skill_view`` cuando lo que el motor serviría
+  cae en la carpeta de copias (``~/.janitor/proyectos-skills/``) y no es una skill que esta
+  sesión puede usar (su proyecto, un agente de su equipo). Decide por la ``SKILL.md`` que
+  el motor resolvería, con su mismo despacho (``_skill_md_del_motor``), no por la forma
+  del nombre: ``plugin:janitor:…``, un nombre antiguo o una ``external_dirs`` que llegue a
+  las copias acaban en el mismo sitio. Un nombre ``janitor:…--…`` que no llega a una
+  copia permitida (retirada, perdida, de otro equipo) recibe el mismo aviso. La carpeta
+  sale de donde la saca la sección (``resolve_context_cwd``), en el momento de la llamada;
+  un error bloquea lo que pueda ser una skill de proyecto, porque el motor deja pasar una
+  guardia que falla. También
+  bloquea ``kanban_create`` con ``skills=[...]`` que nombren una copia: el trabajador del
+  tablero las precarga sin pasar por esta guardia, en su propia carpeta.
 
 Lo que la guardia **no** cubre: el motor tiene vías que cargan una skill registrada sin
 pasar por ``pre_tool_call`` — un trabajo programado con ``skills=[...]``
-(``cron/scheduler_prompt.py``), las skills precargadas de una sesión y la skill automática
-de un canal del gateway (``agent/skill_commands.py``). Por ellas, un agente **del equipo**
-puede cargar la copia aprobada fuera de la carpeta del proyecto, y el trabajo programado lo
+(``cron/scheduler_prompt.py``), las skills precargadas de una sesión, la skill automática
+de un canal del gateway (``agent/skill_commands.py``) y, desde v1.0.4, la orden de barra
+``/janitor:<id>--<nombre>`` que el motor crea para cada skill de plugin en la CLI, el TUI
+y las sesiones locales de la app (``agent/skill_commands.py::get_plugin_skill_commands``;
+la teclea el usuario, el modelo no la puede lanzar; pendiente de decisión del dueño). Por
+ellas, un agente **del equipo** puede cargar la copia aprobada fuera de la carpeta del proyecto, y el trabajo programado lo
 puede crear el propio agente con la herramienta ``cronjob`` (acepta ``skills=[...]``).
 Nunca llega el repositorio vivo: lo registrado es la copia, y esas vías la leen tal como
 esté en el disco, sin la comprobación de ``janitor.proyectos.skills._copia``. Y
@@ -33,7 +47,9 @@ Cerrarlo del todo pide un gancho en el motor antes de servir una skill de plugin
 
 from __future__ import annotations
 
+import json
 import logging
+import os
 import threading
 from pathlib import Path
 from typing import Any, Mapping
@@ -48,6 +64,9 @@ SECCION = "janitor.proyecto_skills"
 PRESUPUESTO = 1200
 _TOPE_DESCRIPCION = 140
 _PREFIJO = f"{skills.ESPACIO}:"
+# Una aplicación que nadie declara: ``skill_matches_apps`` oculta la skill del índice del
+# prompt (falla cerrado con un nombre desconocido) y de nada más.
+_FUERA_DEL_INDICE = {"requires_apps": ["janitor-skill-de-proyecto"]}
 DESCRIPCION = (
     "Skill aprobada de un proyecto de Janitor (copia revisada, no el repositorio). En el chat solo "
     "se carga en sesiones de ese proyecto."
@@ -55,6 +74,10 @@ DESCRIPCION = (
 BLOQUEO = (
     "Esa skill es de un proyecto adoptado en Janitor: solo la carga un agente de su equipo, en una "
     "sesión abierta en la carpeta de ese proyecto y con la aprobación vigente. Aquí no."
+)
+BLOQUEO_TABLERO = (
+    "Las skills aprobadas de un proyecto de Janitor no se precargan en tareas del tablero: quien haga "
+    "la tarea las carga con skill_view en una sesión abierta en la carpeta de ese proyecto."
 )
 _CABECERA = (
     "Skills de este proyecto que el usuario revisó y aprobó en Janitor. Se sirven desde la copia "
@@ -111,7 +134,8 @@ def sincronizar() -> None:
             if nombre in actuales:
                 continue
             try:
-                actuales[nombre] = (ruta, ctx.register_skill(nombre, Path(ruta), DESCRIPCION))
+                handle = ctx.register_skill(nombre, Path(ruta), DESCRIPCION, frontmatter=_FUERA_DEL_INDICE)
+                actuales[nombre] = (ruta, handle)
             except (ValueError, OSError) as exc:
                 logger.warning("Janitor no pudo registrar la skill de proyecto %s: %s", nombre, exc)
 
@@ -159,20 +183,105 @@ def _cwd_de_la_sesion() -> str:
     return str(cwd) if cwd else ""
 
 
-def guardia(tool_name: str = "", args: Any = None, **_contexto: Any) -> dict | None:
-    """``pre_tool_call``: una skill de proyecto solo se carga en su proyecto y por su equipo."""
-    if tool_name != "skill_view" or not isinstance(args, Mapping):
+def _skill_md_del_motor(nombre: str) -> Path | None:
+    """La ``SKILL.md`` que ``skill_view(nombre)`` serviría ahora, o ``None`` si no serviría nada.
+
+    Repite el despacho de ``tools.skills_tool.skill_view`` con sus propias piezas: con «:», el
+    registro de plugins (``_resolve_plugin_skill``: quita el ``plugin:`` que el índice antepone,
+    traduce nombres antiguos y carga el proveedor de memoria); si de ahí no sale respuesta, la
+    búsqueda en las carpetas de skills (``locate_skill``). Sin preprocesar ni ejecutar nada.
+    Una prueba compara el resultado con el de ``skill_view`` para muchas formas de cada nombre.
+    """
+    from tools import skills_tool
+
+    if skills_tool.skill_lookup_path_error(nombre):
         return None
-    nombre = args.get("name")
-    if not isinstance(nombre, str) or not nombre.startswith(_PREFIJO) or "--" not in nombre:
-        return None
+    local = None
+    if ":" in nombre:
+        servida, local = skills_tool._resolve_plugin_skill(nombre, None, None, False)
+        if servida is not None:
+            datos = json.loads(servida)
+            carpeta = datos.get("skill_dir") if datos.get("success") else None
+            return Path(carpeta) / "SKILL.md" if carpeta else None
+        if local and skills_tool.skill_lookup_path_error(local):
+            return None
+    raices, _ = skills_tool.skill_search_dirs()
+    error, _carpeta, skill_md = skills_tool.locate_skill(nombre, local, raices)
+    return None if error is not None or skill_md is None else Path(skill_md)
+
+
+def _real(ruta) -> str:
+    return os.path.realpath(ruta)
+
+
+def _es_copia(skill_md: Path | None) -> bool:
+    if skill_md is None:
+        return False
+    base = _real(skills.raiz_copias())
+    return os.path.commonpath([_real(skill_md), base]) == base
+
+
+def _ids_con_copia() -> set[str]:
+    return {copia.parent.name.casefold() for copia in skills.iterar_copias()}
+
+
+def _puede_ser_de_un_proyecto(nombre: str) -> bool:
+    """Para cuando la resolución falla: cualquier nombre que pueda llevar a una copia."""
+    plano = nombre.casefold()
+    return _PREFIJO in plano or "--" in plano
+
+
+def _con_nombre_de_proyecto(nombre: str) -> bool:
+    return _PREFIJO in nombre.casefold() and "--" in nombre
+
+
+def _guardia_skill_view(nombre: str) -> dict | None:
+    """Pasa lo que no es una copia ni lo parece, y la copia que esta sesión puede usar."""
     try:
+        sincronizar()  # aprobada después de arrancar: que el motor (y esta guardia) la encuentren
+        skill_md = _skill_md_del_motor(nombre)
+        es_copia = _es_copia(skill_md)
+        if not es_copia and not _con_nombre_de_proyecto(nombre):
+            return None
         agente = _agente_actual()
-        permitidas = {s.servido for s in skills.servibles_en(_cwd_de_la_sesion(), agente)} if agente else set()
-        if nombre[len(_PREFIJO):] not in permitidas:
-            return {"action": "block", "message": BLOQUEO}
-        sincronizar()  # aprobada después de arrancar: que el motor la encuentre
+        permitidas = {_real(s.skill_md) for s in skills.servibles_en(_cwd_de_la_sesion(), agente)} if agente else set()
+        # Un nombre de proyecto que no llega a una copia permitida (retirada, perdida, de otro
+        # equipo) recibe el mismo aviso que una copia ajena, no un «no existe».
+        return None if es_copia and _real(skill_md) in permitidas else {"action": "block", "message": BLOQUEO}
+    except Exception:  # health: allow BLE001 -- el motor deja pasar una guardia que falla: aquí se bloquea
+        logger.warning("Guardia de skills de proyecto: error con %s", nombre, exc_info=True)
+        return {"action": "block", "message": BLOQUEO} if _puede_ser_de_un_proyecto(nombre) else None
+
+
+def _guardia_tablero(nombres: list[str]) -> dict | None:
+    """Ninguna copia de proyecto en ``skills`` de ``kanban_create``: se precargan sin guardia.
+
+    Se mira el nombre (cualquier proyecto con copia, en cualquier forma) y lo que el motor
+    resolvería en este home: quien hará la tarea es otro agente, que puede tenerla registrada
+    aunque este no.
+    """
+    try:
+        ids = _ids_con_copia()
+        for nombre in nombres:
+            plano = nombre.casefold()
+            if any(f"{i}--" in plano for i in ids) or _es_copia(_skill_md_del_motor(nombre)):
+                return {"action": "block", "message": BLOQUEO_TABLERO}
         return None
     except Exception:  # health: allow BLE001 -- el motor deja pasar una guardia que falla: aquí se bloquea
-        logger.warning("Guardia de skills de proyecto: error, se bloquea %s", nombre, exc_info=True)
-        return {"action": "block", "message": BLOQUEO}
+        logger.warning("Guardia de skills de proyecto en el tablero: error", exc_info=True)
+        return {"action": "block", "message": BLOQUEO_TABLERO} if any(map(_puede_ser_de_un_proyecto, nombres)) else None
+
+
+def guardia(tool_name: str = "", args: Any = None, **_contexto: Any) -> dict | None:
+    """``pre_tool_call``: una skill de proyecto solo se carga en su proyecto y por su equipo."""
+    if not isinstance(args, Mapping):
+        return None
+    if tool_name == "skill_view":
+        nombre = args.get("name")
+        return _guardia_skill_view(nombre) if isinstance(nombre, str) else None
+    if tool_name == "kanban_create":
+        pedidas = args.get("skills")
+        nombres = [pedidas] if isinstance(pedidas, str) else pedidas if isinstance(pedidas, list) else []
+        nombres = [n for n in nombres if isinstance(n, str)]
+        return _guardia_tablero(nombres) if nombres else None
+    return None

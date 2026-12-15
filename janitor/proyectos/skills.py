@@ -17,8 +17,8 @@ vía (la semilla la apaga con ``skills.project_discovery: false``). En su lugar:
    herramienta ``skill_view`` impide que el agente la cargue desde el chat en otra carpeta.
    Solo se registra en los agentes del equipo. Un agente del equipo sí puede cargar la copia
    aprobada (nunca el repositorio) fuera del proyecto por vías del motor que no pasan por la
-   guardia: trabajos programados, skills precargadas y la skill automática de un canal
-   (``janitor/plugin/proyectos_skills.py`` lo detalla).
+   guardia: trabajos programados, skills precargadas, la skill automática de un canal y la
+   orden de barra que el usuario teclea (``janitor/plugin/proyectos_skills.py`` lo detalla).
 
 Si el repositorio cambia, las skills quedan «por revisar» pero se sigue sirviendo la
 copia aprobada, que no cambia hasta una nueva aprobación. Retirar la aprobación (o la
@@ -714,7 +714,8 @@ def _copia(ruta: str, guardada: dict, raiz: Path | None) -> tuple[str, tuple[Ser
     detección de **descuidos**, no una defensa contra quien escribe en el home de Janitor (ese
     ya puede todo): una edición que conserve tamaño, nodo y fecha (``os.utime``) no cambia la
     firma y el chat la sirve hasta que el proceso se reinicie; y las vías del motor sin guardia
-    (trabajo programado, precarga, canal) leen la copia tal como esté en el disco, comprobada o no.
+    (trabajo programado, precarga, canal, orden de barra) leen la copia tal como esté en el disco,
+    comprobada o no.
     """
     id_proyecto = identificador(ruta)
     copia = raiz_copias(raiz) / id_proyecto / guardada["copia"]

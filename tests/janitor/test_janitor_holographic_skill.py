@@ -43,7 +43,8 @@ if os.environ.get("FAKE_JANITOR_FAIL"):
 plugins = os.path.join(os.environ["HERMES_HOME"], "plugins")
 shutil.copytree(os.environ["FAKE_PLUGIN"], os.path.join(plugins, "holographic"))
 with open(os.path.join(plugins, ".install-metadata.json"), "w") as fh:
-    json.dump({"holographic": {"revision": argv[argv.index("--ref") + 1], "pinned": True}}, fh)
+    json.dump({"holographic": {"revision": os.environ.get("FAKE_JANITOR_REVISION") or argv[argv.index("--ref") + 1],
+                               "pinned": True}}, fh)
 '''
 
 FAKE_LOGGER = r'''
@@ -224,15 +225,40 @@ def test_install_plugin_downloads_the_pin_once_disabled_and_changes_no_setting(e
     assert pre["engine"]["resolves_here"] is True and pre["engine"]["dependencies"] == "ok"
 
 
-def test_preflight_reports_a_plugin_installed_at_another_commit(env):
+def test_a_plugin_installed_at_another_commit_is_reported_kept_and_never_activated(env):
+    """Plugins pinned to one commit (owner): code already there at another commit is reported and
+    not activated unless the user accepts that exact commit."""
     env.install_plugin()
     meta = env.home / "plugins" / ".install-metadata.json"
     meta.write_text(json.dumps({"holographic": {"revision": "f" * 40}}), encoding="utf-8")
     doc, proc = env.run("preflight")
     assert doc["plugin"]["installed"] is True and doc["plugin"]["at_pin"] is False
-    assert "commit fijado" in proc.stderr
-    again, _ = env.run("install-plugin")
-    assert again["plugin_action"] == "present" and len(env.calls("janitor")) == 1, "never replaced"
+    assert doc["recommendation"] == "not-at-pin" and "commit fijado" in proc.stderr
+    again, _ = env.run("install-plugin", expect=1)
+    assert again["reason"] == "plugin_not_at_pin" and again["plugin_action"] == "present"
+    assert len(env.calls("janitor")) == 1, "never replaced"
+    before = env.snapshot()
+    for extra in ((), ("--accept-plugin-revision", "e" * 40)):
+        refused, _ = env.run("activate", *extra, expect=1)
+        assert refused["reason"] == "plugin_not_at_pin" and env.snapshot() == before
+    accepted, _ = env.run("activate", "--accept-plugin-revision", "F" * 40)
+    assert accepted["ok"] and env.provider() == "holographic"
+
+
+@pytest.mark.parametrize("selected", [False, True])
+def test_a_download_that_is_not_at_the_pin_fails_and_activates_nothing(env, selected):
+    if selected:  # the repair: memory.provider already names it
+        env.write_config(USER_CONFIG + "memory:\n  provider: holographic\n")
+    env.extra_env["FAKE_JANITOR_REVISION"] = "d" * 40
+    before = env.snapshot()
+    doc, proc = env.run("install-plugin", expect=1)
+    assert doc["reason"] == "plugin_not_at_pin" and doc["plugin_action"] == "installed"
+    assert doc["plugin"]["revision"] == "d" * 40 and doc["memory_provider_selected"] is selected
+    assert ("rollback" in proc.stderr) is selected
+    assert env.snapshot()["config.yaml"] == before["config.yaml"]
+    if not selected:
+        refused, _ = env.run("activate", expect=1)
+        assert refused["reason"] == "plugin_not_at_pin" and env.provider() == "<absent>"
 
 
 def test_repair_of_a_selected_but_missing_provider_prepares_packages_without_touching_config(env):

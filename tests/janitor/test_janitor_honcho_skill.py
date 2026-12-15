@@ -112,8 +112,14 @@ with open(os.environ["FAKE_GIT_LOG"], "a") as fh:
 if argv and argv[0] == "clone":
     dest = argv[-1]
     os.makedirs(os.path.join(dest, "database"), exist_ok=True)
+    os.makedirs(os.path.join(dest, ".git"), exist_ok=True)
+    open(os.path.join(dest, ".git", "HEAD"), "w").write("ref: refs/heads/main\n")
     open(os.path.join(dest, "Dockerfile"), "w").write("FROM scratch\n")
     open(os.path.join(dest, "database", "init.sql"), "w").write("")
+if argv[:1] == ["-C"] and argv[2:4] == ["checkout", "--quiet"]:
+    # A detached HEAD at the commit asked for, or the one FAKE_GIT_HEAD names (a checkout that
+    # did not land where it was told).
+    open(os.path.join(argv[1], ".git", "HEAD"), "w").write((os.environ.get("FAKE_GIT_HEAD") or argv[4]) + "\n")
 sys.exit(0)
 '''
 
@@ -139,7 +145,8 @@ if os.environ.get("FAKE_JANITOR_FAIL"):
 plugins = os.path.join(os.environ["HERMES_HOME"], "plugins")
 shutil.copytree(os.environ["FAKE_HONCHO_PLUGIN"], os.path.join(plugins, "honcho"))
 with open(os.path.join(plugins, ".install-metadata.json"), "w") as fh:
-    json.dump({"honcho": {"revision": argv[argv.index("--ref") + 1], "pinned": True}}, fh)
+    json.dump({"honcho": {"revision": os.environ.get("FAKE_JANITOR_REVISION") or argv[argv.index("--ref") + 1],
+                          "pinned": True}}, fh)
 '''
 
 # Stand-in for hermes-plugin-honcho's helpers (client.resolve_active_host, host_config's
@@ -576,8 +583,7 @@ def test_deploy_keeps_user_customised_files(env, honcho_api):
     custom_compose = COMPOSE.read_text(encoding="utf-8") + "\n# my ollama tweak\n"
     (docker_dir / "honcho-compose.yml").write_text(custom_compose, encoding="utf-8")
     (docker_dir / "honcho-llm.env").write_text("LLM_OPENAI_API_KEY=mine\n", encoding="utf-8")
-    (env.home / "src" / "honcho").mkdir(parents=True)
-    (env.home / "src" / "honcho" / "Dockerfile").write_text("FROM scratch\n", encoding="utf-8")
+    _source_at(env, _load_script().HONCHO_GIT_SHA)
     env.set_docker(daemon=True, compose="2.29.1", root_dir=str(env.tmp), containers=_running(),
                    volumes=["janitor-honcho-pgdata"], networks=["janitor-honcho-network"])
     doc, _ = env.run("deploy", "--port", str(honcho_api.port), "--timeout", "10", "--interval", "0.2")
@@ -586,6 +592,69 @@ def test_deploy_keeps_user_customised_files(env, honcho_api):
     assert (docker_dir / "honcho-compose.yml").read_text(encoding="utf-8") == custom_compose
     assert (docker_dir / "honcho-llm.env").read_text(encoding="utf-8") == "LLM_OPENAI_API_KEY=mine\n"
     assert env.calls("git") == []
+
+
+def _source_at(env: Env, head: str | None) -> Path:
+    """Server code already in ``<root>/src/honcho``, with ``.git/HEAD`` = *head* (None: no .git)."""
+    source = env.home / "src" / "honcho"
+    source.mkdir(parents=True)
+    (source / "Dockerfile").write_text("FROM scratch\n", encoding="utf-8")
+    if head is not None:
+        (source / ".git").mkdir()
+        (source / ".git" / "HEAD").write_text(head + "\n", encoding="utf-8")
+    return source
+
+
+def _ups(env: Env) -> list[list[str]]:
+    return [c for c in env.calls("docker") if "up" in c]
+
+
+@pytest.mark.parametrize("head", ["legacy", "f" * 40, "ref: refs/heads/main", None])
+def test_deploy_never_builds_server_code_at_another_commit_without_the_users_decision(env, head):
+    """Plugins and server pinned to one commit (owner): code already there at another commit (an
+    earlier clone of this skill, the user's own, unreadable) is reported, kept and not built."""
+    script = _load_script()
+    head = next(iter(script.LEGACY_SOURCE_SHAS)) if head == "legacy" else head
+    _source_at(env, head)
+    env.set_docker(daemon=True, compose="2.29.1", root_dir=str(env.tmp), containers={}, volumes=[],
+                   networks=[], after_up=_running(), serve_health=True)
+    port = str(_free_port())
+    doc, proc = env.run("deploy", "--port", port, "--timeout", "10", "--interval", "0.2", expect=1)
+    assert doc["reason"] == "source_not_at_pin" and doc["pin"] == script.HONCHO_GIT_SHA
+    commit = head if head and len(head) == 40 else None
+    assert doc["source_commit"] == commit and doc["earlier_skill_clone"] is (head in script.LEGACY_SOURCE_SHAS)
+    assert "commit fijado" in proc.stderr
+    assert _ups(env) == [] and env.calls("git") == [] and not (env.home / "docker").exists()
+    pre, _ = env.run("preflight", "--port", port)
+    assert pre["service"]["source_at_pin"] is False and pre["service"]["source_commit"] == commit
+    # Accepting another commit than the one there does nothing either.
+    env.run("deploy", "--port", port, "--accept-source", "a" * 40, "--timeout", "10", "--interval", "0.2", expect=1)
+    assert _ups(env) == []
+    if commit is None:
+        return
+    doc, _ = env.run("deploy", "--port", port, "--accept-source", commit.upper(), "--timeout", "10", "--interval", "0.2")
+    assert doc["ok"] and doc["source"] == "present-accepted" and len(_ups(env)) == 1
+    assert env.calls("git") == [], "the folder is never replaced"
+
+
+def test_a_clone_that_does_not_land_on_the_pin_is_not_built(env):
+    env.extra_env["FAKE_GIT_HEAD"] = "e" * 40
+    env.set_docker(daemon=True, compose="2.29.1", root_dir=str(env.tmp), containers={}, volumes=[],
+                   networks=[], after_up=_running(), serve_health=True)
+    doc, _ = env.run("deploy", "--port", str(_free_port()), "--timeout", "10", "--interval", "0.2", expect=1)
+    assert doc["reason"] == "source_not_at_pin" and doc["source_commit"] == "e" * 40
+    assert _ups(env) == []
+
+
+def test_local_activation_refuses_a_server_built_from_another_commit(env, honcho_api):
+    env.install_plugin()
+    _source_at(env, "f" * 40)
+    (env.home / "config.yaml").write_text("memory:\n  provider: holographic\n", encoding="utf-8")
+    before = _snapshot(env)
+    doc, _ = env.run("activate", "--mode", "local", "--port", str(honcho_api.port), expect=1)
+    assert doc["reason"] == "source_not_at_pin" and _snapshot(env) == before and honcho_api.calls == []
+    doc, _ = env.run("activate", "--mode", "local", "--port", str(honcho_api.port), "--accept-source", "f" * 40)
+    assert doc["ok"] and _provider(env) == "honcho"
 
 
 def test_deploy_reports_the_failing_container_with_redacted_logs(env):
@@ -637,6 +706,26 @@ def test_install_plugin_runs_the_engine_install_at_the_pin_once(env):
     # One download, at the pinned commit, disabled and without dependencies (activation does those).
     assert env.calls("janitor") == [["plugins", "install", "honcho", "--ref", pin, "--no-deps"]]
     assert _snapshot(env) == before, "downloading the plugin changes no setting"
+
+
+def test_a_plugin_that_is_not_at_the_pin_is_reported_and_never_activated(env, honcho_api):
+    pin = _load_script().PLUGIN_SHA
+    env.extra_env["FAKE_JANITOR_REVISION"] = "d" * 40
+    (env.home / "config.yaml").write_text("memory:\n  provider: holographic\n", encoding="utf-8")
+    before = _snapshot(env)
+    doc, _ = env.run("install-plugin", expect=1)
+    assert doc["reason"] == "plugin_not_at_pin" and doc["plugin_action"] == "installed"
+    assert doc["plugin"]["revision"] == "d" * 40 and doc["plugin"]["pin"] == pin and doc["enabled"] is False
+    again, _ = env.run("install-plugin", expect=1)
+    assert again["reason"] == "plugin_not_at_pin" and again["plugin_action"] == "present"
+    assert len(env.calls("janitor")) == 1, "never replaced"
+    doc, _ = env.run("activate", "--mode", "local", "--port", str(honcho_api.port), expect=1)
+    assert doc["reason"] == "plugin_not_at_pin" and _snapshot(env) == before and honcho_api.calls == []
+    doc, _ = env.run("activate", "--mode", "local", "--port", str(honcho_api.port),
+                     "--accept-plugin-revision", "c" * 40, expect=1)
+    assert doc["reason"] == "plugin_not_at_pin" and _snapshot(env) == before
+    doc, _ = env.run("activate", "--mode", "local", "--port", str(honcho_api.port), "--accept-plugin-revision", "d" * 40)
+    assert doc["ok"] and _provider(env) == "honcho"
 
 
 def test_install_plugin_failure_is_reported_with_its_log(env):

@@ -70,13 +70,13 @@ python3 $S rollback           # back to the built-in memory; keeps every fact
 | Command | Writes | Guarantees |
 |---|---|---|
 | `preflight` | nothing | plugin installed or not, at the pinned commit or not, current provider |
-| `install-plugin` | `plugins/holographic` in the profile (engine's install record) | pinned commit; disabled; `config.yaml` untouched; a plugin already there is left as it is |
-| `activate` | the engine's Python environment (packages), then `config.yaml` `memory.provider` | a failed package step leaves `config.yaml` as it was; records the previous provider |
+| `install-plugin` | `plugins/holographic` in the profile (engine's install record) | pinned commit, checked after the download (`plugin_not_at_pin` otherwise); disabled; `config.yaml` untouched; a plugin already there is left as it is |
+| `activate` | the engine's Python environment (packages), then `config.yaml` `memory.provider` | refuses a plugin at another commit unless the user accepted it; a failed package step leaves `config.yaml` as it was; records the previous provider |
 | `verify` | nothing | `ok` only if the next session loads holographic from this profile |
 | `rollback` | `config.yaml` `memory.provider` (removed: built-in memory) | facts, settings and plugin stay on disk |
 
 Preflight keys you act on: `recommendation` (`install`, `activate`, `already-active`,
-`repair`, `turned-off`, `blocked`), `blockers[]`, `plugin.installed`, `plugin.at_pin`,
+`repair`, `turned-off`, `not-at-pin`, `blocked`), `blockers[]`, `plugin.installed`, `plugin.at_pin`,
 `plugin.revision`, `download.*`, `memory.provider`, `data.db_path`, `data.exists`,
 `engine.turned_off`, `engine.dependencies`.
 
@@ -111,10 +111,15 @@ Reply in Spanish. Show what you will change before changing it.
    (`memory.provider` already names holographic but the plugin is missing): the script then
    installs with `--yes-deps` (the engine refuses a disabled install of the selected provider),
    so the packages are prepared in this step; say so before running it.
-   `plugin.at_pin: false` on an installed plugin (updated by other means): say so; it is used
-   as it is.
+   `plugin_not_at_pin` (the download, or a plugin already installed by other means, is not
+   at `plugin.pin`): stop and tell the user `plugin.revision` against `plugin.pin`; nothing
+   was activated. If `memory_provider_selected` is `true` (a repair), the next session would
+   load that code: offer a rollback first. The plugin is left on disk as it is.
 4. Run `activate`. Refusals change nothing:
    - `plugin_not_installed`: go to step 3;
+   - `plugin_not_at_pin`: the installed plugin is at another commit than the reviewed one.
+     Say so (`plugin.revision`, `plugin.pin`); only if the user decides to use that code
+     anyway, run `activate --accept-plugin-revision <plugin.revision>`;
    - `plugin_turned_off`: quote `notice` (the user's `plugins.disabled` lists it); with the
      user's yes, run the command it names, then `activate` again;
    - `provider_resolves_elsewhere`, `provider_not_found`: report `engine.resolves_to`; do not

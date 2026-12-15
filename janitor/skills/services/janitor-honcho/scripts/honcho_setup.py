@@ -80,7 +80,8 @@ PLUGIN_PACKAGE = "_janitor_honcho_plugin"
 HONCHO_GIT_URL = f"{PLUGIN_REPO}.git"
 HONCHO_GIT_SHA = PLUGIN_SHA
 # Server commits earlier releases of this skill cloned: a source tree at one of them is ours,
-# older than the plugin, and is reported (never replaced: it is rebuilt only on request).
+# older than the plugin. Like any tree at another commit it is reported, never replaced, and
+# built or activated only with the user's decision (``--accept-source <commit>``).
 LEGACY_SOURCE_SHAS = frozenset({"4f9a41360a853e520ddc6a8aecf851ca04137da3"})
 CLOUD_URL = "https://api.honcho.dev"
 # Every compose this skill ever shipped: a deployed copy with one of these hashes is ours
@@ -537,12 +538,34 @@ def plugin_status(homes: Homes) -> dict:
 
 
 def source_commit(homes: Homes) -> str | None:
-    """Commit checked out in ``<root>/src/honcho`` (a detached HEAD, as ``ensure_source``
-    leaves it), read from ``.git/HEAD`` without running git."""
+    """Commit checked out in ``<root>/src/honcho``, read from ``.git`` without running git: a
+    detached HEAD (as ``ensure_source`` leaves it) or a branch, through its ref file or
+    ``packed-refs``. ``None`` when it cannot be read."""
+    git_dir = homes.source_dir / ".git"
     with contextlib.suppress(OSError):
-        head = (homes.source_dir / ".git" / "HEAD").read_text(encoding="utf-8").strip()
+        head = (git_dir / "HEAD").read_text(encoding="utf-8").strip()
+        if head.startswith("ref: "):
+            ref = head[5:].strip()
+            if not re.fullmatch(r"refs/[A-Za-z0-9._/-]+", ref) or ".." in ref:
+                return None
+            ref_file = git_dir / ref
+            if ref_file.is_file():
+                head = ref_file.read_text(encoding="utf-8").strip()
+            else:
+                packed = (git_dir / "packed-refs").read_text(encoding="utf-8").splitlines()
+                head = next((line.split()[0] for line in packed if line.endswith(f" {ref}")), "")
         return head.lower() if re.fullmatch(r"[0-9a-fA-F]{40}", head) else None
     return None
+
+
+def source_refusal(homes: Homes, accepted: str | None) -> dict | None:
+    """Why the server code in ``<root>/src/honcho`` must not be built or activated: it is not at
+    the pinned commit and the user did not accept that exact commit. ``None`` when it may be."""
+    commit = source_commit(homes)
+    if commit == HONCHO_GIT_SHA or (commit and accepted and accepted.strip().lower() == commit):
+        return None
+    return {"reason": "source_not_at_pin", "path": str(homes.source_dir), "source_commit": commit,
+            "pin": HONCHO_GIT_SHA, "earlier_skill_clone": commit in LEGACY_SOURCE_SHAS}
 
 
 # ── preflight ───────────────────────────────────────────────────────────
@@ -616,6 +639,7 @@ def cmd_preflight(args, homes: Homes) -> int:
             "volumes": volumes, "network": network,
             "compose": compose_status(homes), "llm_env": env_owner, "source_present": source_present,
             "source_commit": current_source,
+            "source_at_pin": current_source == HONCHO_GIT_SHA if source_present else None,
             "source_outdated": current_source in LEGACY_SOURCE_SHAS,
             "db_credentials": db_env_status(homes, volumes.get(DB_VOLUME)),
         },
@@ -641,8 +665,9 @@ def cmd_preflight(args, homes: Homes) -> int:
         hint(f"local: bloqueado por {blocker}")
     for blocker in plugin_blockers:
         hint(f"plugin de Honcho: no se puede instalar ({blocker})")
-    if current_source in LEGACY_SOURCE_SHAS:
-        hint(f"El código del servidor en {homes.source_dir} es anterior al plugin ({current_source[:12]}).")
+    if source_present and current_source != HONCHO_GIT_SHA:
+        hint(f"El código del servidor en {homes.source_dir} no está en el commit fijado "
+             f"({(current_source or 'desconocido')[:12]}): no se construye ni se activa sin tu decisión.")
     return finish(doc)
 
 
@@ -670,11 +695,17 @@ def ensure_compose(homes: Homes) -> str:
     return "updated" if status["deployed"] else "installed"
 
 
-def ensure_source(homes: Homes) -> tuple[str, dict | None]:
+def ensure_source(homes: Homes, accepted: str | None = None) -> tuple[str, dict | None]:
+    """The server code at the pinned commit (cloned if absent), or the refusal. Code already there
+    at another commit is never replaced, and is built only if the user accepted that commit."""
     if (homes.source_dir / "Dockerfile").is_file():
-        if source_commit(homes) in LEGACY_SOURCE_SHAS:
-            hint(f"{homes.source_dir} es de una versión anterior del servidor: se conserva y se usa tal cual.")
-            return "present-outdated", None
+        if refusal := source_refusal(homes, accepted):
+            hint(f"{homes.source_dir} no está en el commit fijado ({(refusal['source_commit'] or 'desconocido')[:12]}): "
+                 "se conserva y no se construye.")
+            return "failed", refusal
+        if source_commit(homes) != HONCHO_GIT_SHA:
+            hint(f"{homes.source_dir} está en otro commit, aceptado por el usuario: se construye tal cual.")
+            return "present-accepted", None
         return "present", None
     if homes.source_dir.exists() and any(homes.source_dir.iterdir()):
         return "failed", {"reason": "source_dir_not_honcho", "path": str(homes.source_dir)}
@@ -686,6 +717,9 @@ def ensure_source(homes: Homes) -> tuple[str, dict | None]:
     checkout = run(["git", "-C", str(homes.source_dir), "checkout", "--quiet", HONCHO_GIT_SHA], timeout=120)
     if checkout.returncode != 0:
         return "failed", {"reason": "git_checkout_failed", "log": tail(checkout.stderr)}
+    if refusal := source_refusal(homes, None):
+        hint(f"El clon de {homes.source_dir} no quedó en el commit fijado: no se construye.")
+        return "failed", refusal
     return "cloned", None
 
 
@@ -830,11 +864,12 @@ def cmd_deploy(args, homes: Homes) -> int:
         if disk["enough"] is False:
             return refuse("deploy", "disk_low", disk=disk)
 
-    homes.deploy_dir.mkdir(parents=True, exist_ok=True)
-    compose = ensure_compose(homes)
-    source, source_error = ensure_source(homes)
+    # The code first: refused, nothing of the deploy is written.
+    source, source_error = ensure_source(homes, args.accept_source)
     if source_error:
         return refuse("deploy", source_error.pop("reason"), **source_error)
+    homes.deploy_dir.mkdir(parents=True, exist_ok=True)
+    compose = ensure_compose(homes)
     llm_env = ensure_llm_env(homes, plan["profile"]) if plan["profile"] != "user-managed" else "kept-user-file"
     db_env = ensure_db_env(homes)
 
@@ -990,8 +1025,9 @@ def cmd_install_plugin(args, homes: Homes) -> int:
     before = plugin_status(homes)
     if before["installed"]:
         if not before["at_pin"]:
-            hint(f"El plugin de Honcho ya está instalado en otra versión ({before['revision'] or 'desconocida'}): "
-                 "se deja como está.")
+            hint(f"El plugin de Honcho ya está instalado en otro commit ({before['revision'] or 'desconocido'}): "
+                 "se deja como está y no se activa sin tu decisión.")
+            return refuse("install-plugin", "plugin_not_at_pin", plugin_action="present", plugin=before)
         return finish({"command": "install-plugin", "ok": True, "plugin_action": "present", "plugin": before})
     if not which("git"):
         return refuse("install-plugin", "git_missing", plugin=before)
@@ -1007,6 +1043,11 @@ def cmd_install_plugin(args, homes: Homes) -> int:
         return refuse("install-plugin", "plugin_install_failed", command_run=f"janitor {' '.join(command)}",
                       exit_code=proc.returncode, log=tail((proc.stdout or "") + (proc.stderr or ""), 30),
                       plugin=after)
+    if not after["at_pin"]:
+        hint(f"La descarga no quedó en el commit fijado ({after['revision'] or 'desconocido'}): queda desactivada "
+             "y no se activa.")
+        return refuse("install-plugin", "plugin_not_at_pin", plugin_action="installed",
+                      command_run=f"janitor {' '.join(command)}", plugin=after, enabled=False)
     return finish({"command": "install-plugin", "ok": True, "plugin_action": "installed",
                    "command_run": f"janitor {' '.join(command)}", "plugin": after,
                    "dependencies": "on_activate", "enabled": False})
@@ -1212,6 +1253,16 @@ def cmd_activate(args, homes: Homes) -> int:
     if not plugin["installed"]:
         hint("Falta el plugin de Honcho en este perfil: primero install-plugin. No se ha tocado nada.")
         return refuse("activate", "plugin_not_installed", plugin=plugin)
+    accepted = (args.accept_plugin_revision or "").strip().lower()
+    if not plugin["at_pin"] and not (plugin["revision"] and accepted == plugin["revision"]):
+        hint(f"El plugin de Honcho está en otro commit ({plugin['revision'] or 'desconocido'}): no se activa sin "
+             "tu decisión. No se ha tocado nada.")
+        return refuse("activate", "plugin_not_at_pin", plugin=plugin)
+    if args.mode == "local" and (homes.source_dir / "Dockerfile").is_file():
+        if refusal := source_refusal(homes, args.accept_source):
+            hint("El servidor local se construyó con código de otro commit: no se activa sin tu decisión. "
+                 "No se ha tocado nada.")
+            return refuse("activate", refusal.pop("reason"), **refusal)
     port = args.port or configured_port(cfg)
     url = f"http://127.0.0.1:{port}" if args.mode == "local" else None
     peer_name = args.peer_name or os.environ.get("USER") or None
@@ -1460,6 +1511,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--timeout", type=float, default=240, help="seconds to wait for /health after up")
     p.add_argument("--build-timeout", type=float, default=1800, help="seconds for docker compose up (build)")
     p.add_argument("--interval", type=float, default=3, help=argparse.SUPPRESS)
+    p.add_argument("--accept-source", metavar="COMMIT",
+                   help="build the server code already in <root>/src/honcho at this commit (user's decision)")
     p = sub.add_parser("install-plugin", help="Download the Honcho plugin at the pinned commit (disabled)")
     p.add_argument("--timeout", type=float, default=900, help="seconds for `janitor plugins install`")
     sub.add_parser("cloud-login", help="Cloud mode: device-code sign-in (no secret in chat)")
@@ -1468,6 +1521,11 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("--mode", choices=("local", "cloud"), required=(name == "activate"))
         p.add_argument("--port", type=int)
         p.add_argument("--peer-name")
+        if name == "activate":
+            p.add_argument("--accept-plugin-revision", metavar="COMMIT",
+                           help="activate the installed plugin at this commit, not the pinned one (user's decision)")
+            p.add_argument("--accept-source", metavar="COMMIT",
+                           help="local mode: the server was built from this commit (user's decision)")
     p = sub.add_parser("rollback", help="Restore the previous memory provider (keeps all data)")
     p.add_argument("--stop-containers", action="store_true")
     return parser

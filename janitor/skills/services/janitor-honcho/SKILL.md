@@ -84,16 +84,16 @@ python3 $S cloud-login                            # device-code sign-in (see Pit
 | Command | Writes | Guarantees |
 |---|---|---|
 | `preflight` | nothing | presence of secrets only, never values |
-| `install-plugin` | `plugins/honcho` in the profile (engine's install record) | pinned commit; disabled; no Python packages yet; a plugin already there is left as it is |
-| `deploy` | `<root>/docker/{honcho-compose.yml,honcho-llm.env,honcho-db.env}`, `<root>/src/honcho` | idempotent; loopback port; `up -d` only; keeps user-edited files; failure names the container + last log lines |
-| `activate` | `honcho.json` (backup first; written by the plugin's own writer), `.env` `HONCHO_BASE_URL` (local), the plugin's Python packages, `config.yaml` `memory.provider` | needs the plugin; runs only after a successful round trip; refuses if the `janitor` launcher would refuse to start; a failed package install undoes `honcho.json` and `.env` |
+| `install-plugin` | `plugins/honcho` in the profile (engine's install record) | pinned commit, checked after the download (`plugin_not_at_pin` otherwise); disabled; no Python packages yet; a plugin already there is left as it is |
+| `deploy` | `<root>/docker/{honcho-compose.yml,honcho-llm.env,honcho-db.env}`, `<root>/src/honcho` | builds only code at the pinned commit (or the one the user accepted); idempotent; loopback port; `up -d` only; keeps user-edited files; failure names the container + last log lines |
+| `activate` | `honcho.json` (backup first; written by the plugin's own writer), `.env` `HONCHO_BASE_URL` (local), the plugin's Python packages, `config.yaml` `memory.provider` | needs the plugin at the pinned commit (or the one the user accepted) and, local, the server code too; runs only after a successful round trip; refuses if the `janitor` launcher would refuse to start; a failed package install undoes `honcho.json` and `.env` |
 | `rollback` | `config.yaml`, `.env` | restores the previous provider; volumes, `honcho.json`, the plugin and backups stay |
 
 Preflight keys you act on: `recommendation` (`local`, `cloud`, `already-active`),
 `modes.local.blockers[]`, `modes.cloud.credential` (`api_key`/`oauth`/`none`),
 `docker.install_hint.command`, `docker.fix_hint`, `port`, `deriver`, `service.state`,
 `service.db_credentials` (`legacy-shared` → see Pitfalls: re-run `deploy`),
-`service.source_outdated` (see Pitfalls), `plugin.installed`, `plugin.at_pin`.
+`service.source_at_pin` / `service.source_outdated` (see Pitfalls), `plugin.installed`, `plugin.at_pin`.
 
 Blocker → what to tell the user (they run any command themselves):
 
@@ -140,8 +140,9 @@ Reply in Spanish. Show what you will change before changing it.
    downloads (`plugin.repo`, folder `plugin.subdir`, commit `plugin.pin`; about 1 MB;
    installed disabled in this profile's `plugins/honcho`, nothing switched yet), get a
    yes and run `install-plugin`. On `plugin_install_failed` quote `log` (usually no
-   network or no access to GitHub) and stop. `plugin.at_pin: false` on an installed
-   plugin (updated by other means): say so; it is used as it is.
+   network or no access to GitHub) and stop. On `plugin_not_at_pin` (the download, or a
+   plugin already installed by other means, is not at `plugin.pin`) stop and tell the user
+   `plugin.revision` against `plugin.pin`: nothing was activated, the plugin stays as it is.
 5. Mode B (local):
    1. Resolve every `modes.local.blockers` entry with the table above; re-run `preflight`.
    2. State the plan and get a yes: clone Honcho (pinned commit) into `<root>/src/honcho`,
@@ -159,6 +160,9 @@ Reply in Spanish. Show what you will change before changing it.
       no network) and stop.
    3. Get a yes, then run `activate --mode cloud`.
 7. `activate` refusals change nothing: `plugin_not_installed` (go to step 4),
+   `plugin_not_at_pin` (say `plugin.revision` against `plugin.pin`; only if the user decides
+   to use that code anyway, re-run with `--accept-plugin-revision <plugin.revision>`),
+   `source_not_at_pin` (local: see Pitfalls),
    `verification_failed` (report `verification.reason` / `round_trip.error`, fix,
    retry), `failsafe_would_block` (cloud with no `HONCHO_API_KEY` and no API key or OAuth
    grant in `honcho.json`: go to step 3), `honcho_json_unparseable` (the user fixes or
@@ -212,10 +216,14 @@ Reply in Spanish. Show what you will change before changing it.
   print the contents of `honcho-db.env`.
 - `honcho-llm.env` holds only the LLM keys Honcho needs (mode 0600); the containers
   never see the rest of `.env`. Changing keys later: re-run `deploy`.
-- `service.source_outdated: true` / `deploy` → `source: present-outdated`: the server in
-  `<root>/src/honcho` was cloned by an earlier version of this skill, older than the
-  plugin. `deploy` keeps using it and never replaces it. Tell the user; rebuilding it at
-  the new commit is a separate decision (it rebuilds the image; the data volumes stay).
+- `service.source_at_pin: false` / `deploy` or `activate --mode local` → `source_not_at_pin`:
+  the server code in `<root>/src/honcho` (`path`) is not at the pinned commit (`pin`):
+  `source_commit` (`null` if unreadable), `earlier_skill_clone: true` when an earlier
+  version of this skill cloned it. Nothing is built or activated and the folder is never
+  replaced. Tell the user both commits and the choice: build that code anyway (re-run
+  `deploy` and `activate` with `--accept-source <source_commit>`; `deploy` then reports
+  `source: present-accepted`), or move the folder to the trash themselves and re-run
+  `deploy` to clone the pinned commit (the image is rebuilt; the data volumes stay).
 - One local Honcho serves every profile on the machine; `activate` / `rollback` act on
   the active profile only.
 - Deleting Honcho data is a separate, explicit request. Give the commands, do not run

@@ -885,3 +885,158 @@ def test_un_enlace_dentro_de_la_copia_la_invalida(raiz, carpeta, tmp_path):
     os.symlink(tmp_path / "fuera.md", alfa / "ref.md")  # no cambia la huella de los archivos normales
     examen = skills.examinar("tienda")
     assert examen.copia_alterada and examen.aprobadas == ()
+
+
+# ── Correcciones tras la auditoría F10-52 (Hermes v1.0.4) ──────────────────
+
+
+def _variantes(ruta: Path, skill: str) -> list[str]:
+    """Formas de escribir el nombre que el modelo podría probar; algunas el motor las resuelve."""
+    servido = f"{skills.identificador(str(ruta))}--{skill}"
+    exacto = f"janitor:{servido}"
+    return [
+        exacto, f"plugin:{exacto}", f"PLUGIN:{exacto}", f"Plugin:{exacto}", f"plugin:plugin:{exacto}",
+        f"Janitor:{servido}", f"JANITOR:{servido.upper()}", f"janitor:{servido.upper()}", f" {exacto}",
+        f"{exacto} ", f"janitor: {servido}", f"janitor:{servido}/", f"/{exacto}", f"janitor/{servido}",
+        f"janitor:{servido.replace('--', '__')}", f"plugin:janitor/{servido}", servido, skill, f"datos/{skill}",
+        f"{skills.identificador(str(ruta))}:{skill}", f"agent-plugin-janitor-00000000:{servido}",
+    ]
+
+
+def _lo_que_sirve_el_motor(nombre: str) -> Path | None:
+    """``skill_view`` del motor, sin el despacho de herramientas (sin guardia): qué ``SKILL.md`` sirve."""
+    from tools.skills_tool import skill_view
+
+    r = json.loads(skill_view(nombre, preprocess=False))
+    return Path(r["skill_dir"]) / "SKILL.md" if r.get("success") and r.get("skill_dir") else None
+
+
+def _comprobar_guardia(raiz, monkeypatch, ruta: Path, fuera: Path, variantes: list[str]) -> int:
+    """Fuera del proyecto, toda forma que el motor resuelva a la copia se bloquea; dentro, se sirve.
+
+    Compara la resolución de la guardia con la del motor para cada forma: si upstream añade otra
+    normalización del nombre que la guardia no conoce, esto falla. Devuelve cuántas formas llegan
+    a la copia (para que la batería no se quede vacía sin avisar).
+    """
+    a_la_copia = 0
+    for cwd, dentro in ((fuera, False), (ruta / "src", True)):
+        with _sesion(raiz, "default", cwd, monkeypatch) as s:
+            for nombre in variantes:
+                del_motor = _lo_que_sirve_el_motor(nombre)
+                de_la_guardia = proyectos_skills._skill_md_del_motor(nombre)
+                es_copia = proyectos_skills._es_copia(del_motor)
+                assert proyectos_skills._es_copia(de_la_guardia) == es_copia, nombre
+                if del_motor is not None:
+                    assert os.path.realpath(de_la_guardia) == os.path.realpath(del_motor), nombre
+                r = s.ver(nombre)
+                if es_copia and not dentro:
+                    a_la_copia += 1
+                    assert s.bloqueada(nombre), nombre
+                    assert proyectos_skills.BLOQUEO in json.dumps(s.ver(nombre, "scripts/run.sh"), ensure_ascii=False)
+                if es_copia and dentro:  # sin «content» si repite lo ya servido en la sesión (resumen del motor)
+                    assert r.get("success") is True, nombre
+                if not dentro:
+                    assert "ALFA v1" not in json.dumps(r, ensure_ascii=False), nombre
+    return a_la_copia
+
+
+def test_la_guardia_decide_por_lo_que_el_motor_serviria_no_por_la_forma_del_nombre(raiz, carpeta, monkeypatch, tmp_path):
+    """``plugin:janitor:<id>--alfa`` (v1.0.4 quita ese ``plugin:``) ya no se salta la guardia, con o sin archivo."""
+    ruta = _proyecto(carpeta)
+    _repo_con_skills(ruta, "v1")
+    _adoptar("tienda")
+    _aprobar("tienda")
+    fuera = tmp_path / "otra"
+    fuera.mkdir()
+    with _sesion(raiz, "default", fuera, monkeypatch) as s:
+        assert s.bloqueada("plugin:" + _nombre(ruta, "alfa"))
+        r = s.ver("plugin:" + _nombre(ruta, "beta"), "scripts/run.sh")
+        assert proyectos_skills.BLOQUEO in json.dumps(r, ensure_ascii=False) and "BETA-SCRIPT" not in json.dumps(r)
+    variantes = _variantes(ruta, "alfa") + _variantes(ruta, "beta")
+    assert _comprobar_guardia(raiz, monkeypatch, ruta, fuera, variantes) >= 4
+
+
+def test_una_external_dirs_hacia_las_copias_tampoco_se_salta_la_guardia(raiz, carpeta, monkeypatch, tmp_path):
+    """Por la búsqueda en carpetas el motor sirve la copia con el nombre corto: la guardia mira la ruta."""
+    ruta = _proyecto(carpeta)
+    _repo_con_skills(ruta, "v1")
+    _adoptar("tienda")
+    examen = _aprobar("tienda")
+    copia = Path(examen.aprobadas[0].skill_md).parent.parent
+    catalogo = yaml.safe_load((raiz / "config.yaml").read_text(encoding="utf-8"))["skills"]["external_dirs"]
+    fuera = tmp_path / "otra"
+    fuera.mkdir()
+    for entrada in (copia, skills.raiz_copias()):
+        _set_config(raiz, "default", external_dirs=[*catalogo, str(entrada)])
+        assert skills.examinar("tienda").via_nativa == ()  # no es la vía nativa: es la copia
+        with _sesion(raiz, "default", fuera, monkeypatch) as s:
+            assert "ALFA v1" not in json.dumps(s.ver("alfa"), ensure_ascii=False), entrada
+        assert _comprobar_guardia(raiz, monkeypatch, ruta, fuera, _variantes(ruta, "alfa")) >= 2, entrada
+
+
+def test_las_skills_de_proyecto_no_entran_en_el_indice_del_prompt_ni_dentro_ni_fuera(raiz, carpeta, monkeypatch, tmp_path):
+    """v1.0.4 pone toda skill de plugin en ``<available_skills>`` de todas las sesiones; estas se anuncian
+    solo con la sección propia, en su proyecto. ``skill_view`` y ``skills_list`` siguen viéndolas."""
+    from agent.prompt_builder import build_skills_system_prompt
+    from tools.skills_tool import skills_list
+
+    ruta = _proyecto(carpeta)
+    _repo_con_skills(ruta, "v1")
+    _adoptar("tienda")
+    _aprobar("tienda")
+    servido = f"{skills.identificador(str(ruta))}--"
+    for cwd in (tmp_path, ruta / "src"):
+        with _sesion(raiz, "default", cwd, monkeypatch) as s:
+            for herramientas in (None, {"skill_view", "skills_list", "terminal"}):
+                indice = build_skills_system_prompt(
+                    available_tools=herramientas, available_toolsets={"skills"} if herramientas else None)
+                assert servido not in indice, (cwd, herramientas)
+            assert (_nombre(ruta, "alfa") in s.seccion()) is (cwd != tmp_path)
+            assert any(servido in x["name"] for x in json.loads(skills_list())["skills"])
+    with _sesion(raiz, "default", ruta / "src", monkeypatch) as s:
+        assert "ALFA v1" in s.contenido(_nombre(ruta, "alfa"))
+
+
+def test_el_tablero_no_precarga_skills_de_proyecto(raiz, carpeta, monkeypatch, tmp_path):
+    """``kanban_create(skills=[...])`` las precarga en el trabajador sin pasar por ``skill_view``."""
+    from model_tools import handle_function_call
+
+    ruta = _proyecto(carpeta)
+    _repo_con_skills(ruta, "v1")
+    _adoptar("tienda", [("default", "principal"), ("inv", "investigador")])
+    _aprobar("tienda")
+    servido = f"{skills.identificador(str(ruta))}--alfa"
+    for agente, cwd in (("default", tmp_path), ("default", ruta), ("cons", tmp_path)):
+        with _sesion(raiz, agente, cwd, monkeypatch):
+            for pedidas in ([_nombre(ruta, "alfa")], ["plugin:" + _nombre(ruta, "alfa")], [f"JANITOR:{servido.upper()}"],
+                            ["janitor-onboarding", _nombre(ruta, "beta")], _nombre(ruta, "alfa")):
+                args = {"title": "t", "assignee": "inv", "skills": pedidas}
+                r = handle_function_call("kanban_create", args, task_id="t", session_id="t")
+                assert "no se precargan en tareas del tablero" in r, (agente, pedidas)
+                assert proyectos_skills.guardia("kanban_create", args) == {
+                    "action": "block", "message": proyectos_skills.BLOQUEO_TABLERO}, (agente, pedidas)
+            assert proyectos_skills.guardia("kanban_create", {"title": "t", "skills": ["janitor-onboarding"]}) is None
+            assert proyectos_skills.guardia("kanban_create", {"title": "t"}) is None
+            assert proyectos_skills.guardia("cronjob", {"action": "create", "skills": [_nombre(ruta, "alfa")]}) is None
+
+
+def test_la_orden_de_barra_de_v1_0_4_es_otra_via_sin_guardia_solo_del_equipo(raiz, carpeta, monkeypatch, tmp_path):
+    """Límite pendiente de decisión del dueño: v1.0.4 crea ``/janitor:<id>--<nombre>`` en la CLI, el TUI y
+    las sesiones locales de la app; la teclea el usuario y carga la copia aprobada fuera del proyecto sin
+    ``pre_tool_call``. Como las otras vías sin guardia: nunca el repositorio, nunca fuera del equipo."""
+    from agent.skill_commands import build_skill_invocation_message, get_plugin_skill_commands
+
+    ruta = _proyecto(carpeta)
+    _repo_con_skills(ruta, "v1")
+    _adoptar("tienda", [("default", "principal"), ("inv", "investigador")])
+    _aprobar("tienda")
+    _pull(ruta)
+    clave = "/" + _nombre(ruta, "alfa").lower()
+    for agente in ("default", "inv"):
+        with _sesion(raiz, agente, tmp_path, monkeypatch) as s:
+            assert clave in get_plugin_skill_commands()
+            mensaje = build_skill_invocation_message(clave, "", task_id=s.id)
+            assert "ALFA v1" in mensaje and "ALFA v2" not in mensaje
+    with _sesion(raiz, "cons", ruta, monkeypatch) as s:
+        assert clave not in get_plugin_skill_commands()
+        assert build_skill_invocation_message(clave, "", task_id=s.id) is None
