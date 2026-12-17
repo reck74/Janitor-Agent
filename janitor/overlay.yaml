@@ -188,7 +188,13 @@ touchpoints:
       saves `--decline`; a service that does not turn on is a warning, never a failed
       install; the task keeps upstream's name (owner's exception to directive #5); desktop is
       refused. Visible text is Spanish without Hermes (ConvertTo-JanitorText); the code
-      stays ASCII and the JSON frames escape accents as \uXXXX. A -Commit repair over a checkout whose HEAD already contains the pin keeps HEAD. Upstream's -Ensure is gone.
+      stays ASCII and the JSON frames escape accents as \uXXXX. A repair over a checkout whose HEAD already contains its
+      target (-Commit, else origin/stable) keeps HEAD, a divergence that would take the
+      engine back is refused (Assert-JanitorNotGoingBack), and untracked files in the way
+      of the target (ignored ones included) are moved to <git dir>\janitor-rescue\ first
+      (Move-JanitorCollisionsAside). ~\.hermes and %LOCALAPPDATA%\hermes are refused as
+      physical paths; a reparse point whose target cannot be read is refused. Upstream's
+      -Ensure is gone.
     verify: test:install-ps1
     merge: reapply
 
@@ -218,8 +224,14 @@ touchpoints:
       (owner's exception to directive #5); desktop is refused; log helpers, frame reasons, manifest titles, banner and
       summary are Spanish without Hermes (janitor_tr). A `--commit` repair over a
       checkout whose HEAD already contains the pin keeps HEAD (on `stable`, no stash)
-      and the receipt names HEAD, as `janitor update --commit` never goes back.
-      `--ensure` no longer exists upstream.
+      and the receipt names HEAD, as `janitor update --commit` never goes back; without
+      --commit the same holds against origin/stable, and a divergence that would take the
+      engine back is refused before anything changes (janitor_refuse_going_back). Before
+      a repair's first checkout, untracked files (ignored ones included, which the stash
+      leaves) at a path the target starts to track, or in the way of one, are moved to
+      <git dir>/janitor-rescue/install-<stamp>/ and named (janitor_set_aside_collisions).
+      `--dir` only: an inherited HERMES_INSTALL_DIR is ignored, and nothing installs in
+      ~/.hermes (physical paths). `--ensure` no longer exists upstream.
     verify: test:install-sh
     merge: reapply
 
@@ -271,9 +283,12 @@ touchpoints:
       `--channel`/`--force`; upstream's --help probe, legacy retry and
       apps/desktop build verification are skipped (the Janitor app is installed
       from its release) and gateways restart through the same command. Its
-      result is read with the core's contract (`.update_engine_committed`,
-      `.update_exit_code`, only if newer than this run; 2 = another update in
-      progress; a failure after the commit point is an error). Result file,
+      result is read with the core's contract: this request's own result file
+      (JANITOR_UPDATE_RESULT_FILE: committed, exit, reason of a 2 -- locked or
+      unsupported), else, with an engine that predates it, `.update_engine_committed`
+      and `.update_exit_code` only if newer than this run; a failure after the commit
+      point is an error. Upstream's "Update complete!" exit-124 heuristic is applied
+      only to upstream's engine. Result file,
       progress window and WinForms card are Spanish (ConvertTo-JanitorText);
       new text is ASCII (\uXXXX through Get-JanitorText) for PS 5.1. Each
       changed line carries `# JANITOR:`. Only the engine is updated on Windows.

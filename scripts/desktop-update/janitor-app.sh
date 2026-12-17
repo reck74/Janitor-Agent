@@ -11,6 +11,10 @@
 #    leaves $HERMES_HOME/.update_engine_committed at its commit point (the new
 #    version is installed) and $HERMES_HOME/.update_exit_code once it ended
 #    (without --gateway, not while a chat /update still waits for its own).
+#    Those two files are shared by every run of the home; this request reads its
+#    own result instead ($JANITOR_UPDATE_RESULT_FILE: run_id, committed, exit and,
+#    for exit 2, the reason: locked or unsupported), falling back to them only
+#    with an engine that predates it.
 #    A committed run that exits non-zero is an error, repaired by the next
 #    `janitor update` (owner decision 2026-12-14), never "success with a note".
 #
@@ -238,6 +242,11 @@ janitor_select_invoke() {
   JANITOR_RUN_STAMP="$HERMES_HOME/desktop-update/.motor-desde"
   mkdir -p "$HERMES_HOME/desktop-update" 2>/dev/null
   : > "$JANITOR_RUN_STAMP" 2>/dev/null || JANITOR_RUN_STAMP=""
+  # This request's own result (janitor/update_core.py RESULT_FILE_ENV): no other run writes
+  # it, unlike the shared .update_exit_code a refused chat /update also leaves.
+  JANITOR_RESULT_FILE="$HERMES_HOME/desktop-update/resultado-motor.json"
+  rm -f "$JANITOR_RESULT_FILE" 2>/dev/null
+  export JANITOR_UPDATE_RESULT_FILE="$JANITOR_RESULT_FILE"
   log "JANITOR: the engine updates through ${UPDATE_INVOKE[*]} update ${TARGET_ARGS[*]}"
 }
 
@@ -245,20 +254,33 @@ janitor_fresh() { # file -> 0 iff it was written by this run's engine
   [ -f "$1" ] && [ -n "$JANITOR_RUN_STAMP" ] && [ "$1" -nt "$JANITOR_RUN_STAMP" ]
 }
 
+janitor_result_field() { # name -> its value in this request's result file ("" when absent)
+  [ -n "${JANITOR_RESULT_FILE:-}" ] && [ -f "$JANITOR_RESULT_FILE" ] || return 0
+  sed -n "s/.*\"$1\": *\"\{0,1\}\([A-Za-z0-9_.-]*\)\"\{0,1\}.*/\1/p" "$JANITOR_RESULT_FILE" | head -n 1
+}
+
 # FINAL_CODE/FINAL_MSG from `janitor update`'s own contract (see the top of this file).
 janitor_engine_outcome() {
   [ "$JANITOR_ENGINE" -eq 1 ] || return 0
-  local committed=0 ended="" detail
-  if [ "$CODE" -ne 2 ]; then
+  local committed=0 ended="" detail reason=""
+  if [ -n "${JANITOR_RESULT_FILE:-}" ] && [ -f "$JANITOR_RESULT_FILE" ]; then
+    # This request's own result: never another run's (an engine that knows the file).
+    [ -z "$(janitor_result_field committed)" ] || committed=1
+    ended="$(janitor_result_field exit)"
+    reason="$(janitor_result_field reason)"
+  elif [ "$CODE" -ne 2 ]; then
     janitor_fresh "$HERMES_HOME/.update_engine_committed" && committed=1
     janitor_fresh "$HERMES_HOME/.update_exit_code" && ended="$(tr -cd '0-9' < "$HERMES_HOME/.update_exit_code" 2>/dev/null)"
   fi
   rm -f "$JANITOR_RUN_STAMP" 2>/dev/null
+  unset JANITOR_UPDATE_RESULT_FILE
   detail="$(update_output_tail | tr '\n' ' ' | sed 's/ *$//')"
   detail="${detail:+ Último mensaje del motor: $detail}"
   FINAL_CODE="$CODE"
   if [ "$CODE" -eq 0 ]; then
     FINAL_MSG="Actualización completa."
+  elif [ "$CODE" -eq 2 ] && [ "$reason" = unsupported ]; then
+    FINAL_MSG="No se actualizó: el motor no admite la petición de actualización que le hizo la app (salida 2).$detail"
   elif [ "$CODE" -eq 2 ]; then
     FINAL_MSG="No se actualizó: ya hay otra actualización de Janitor en curso. Espera a que termine y vuelve a intentarlo."
   elif [ "$committed" -eq 1 ]; then

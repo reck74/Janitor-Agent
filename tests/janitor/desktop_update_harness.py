@@ -11,7 +11,10 @@ running the REAL ``janitor update`` intercept (``janitor/cli.py`` →
 passes is parsed by the real Janitor parser. The recorder leaves the engine's
 result files the way the real core does (``janitor/update_core.py``): with
 ``--gateway``, ``.update_exit_code`` at the end, and ``.update_engine_committed``
-when ``JANITOR_TEST_CORE_COMMITTED=1`` says the run passed its commit point.
+when ``JANITOR_TEST_CORE_COMMITTED=1`` says the run passed its commit point; and this
+request's own result file (``JANITOR_UPDATE_RESULT_FILE``) with ``JANITOR_TEST_CORE_REASON``
+for a 2. ``JANITOR_TEST_OTHER_RUN_EXIT`` writes the shared exit-code file the way a
+concurrent chat ``/update`` does.
 Nothing is pulled or installed and nothing outside ``root`` is written.
 """
 
@@ -44,12 +47,25 @@ _RECORDING_CORE = (
     "        fh.write(json.dumps(vars(args), sort_keys=True) + '\\n')\n"
     "    code = int(os.environ.get('JANITOR_TEST_CORE_EXIT', '0'))\n"
     "    home = HOME\n"
+    "    own = os.environ.get('JANITOR_UPDATE_RESULT_FILE')\n"
+    "    result = {'schema': 1, 'run_id': 'prueba'}\n"
     "    if args.gateway and os.environ.get('JANITOR_TEST_CORE_COMMITTED') == '1':\n"
     "        open(os.path.join(home, '.update_engine_committed'), 'w').write('{\"commit\": \"x\"}')\n"
+    "        result['committed'] = 'x'\n"
+    "    if own:\n"
+    "        open(own, 'w').write(json.dumps(result))\n"
+    "    if os.environ.get('JANITOR_TEST_OTHER_RUN_EXIT'):\n"
+    "        # a concurrent chat /update's wrapper writes the shared file meanwhile\n"
+    "        open(os.path.join(home, '.update_exit_code'), 'w').write(os.environ['JANITOR_TEST_OTHER_RUN_EXIT'])\n"
     "    if os.environ.get('JANITOR_TEST_CORE_CRASH') == '1':\n"
     "        os._exit(code)\n"
     "    if args.gateway and code != 2:\n"
     "        open(os.path.join(home, '.update_exit_code'), 'w').write(str(code))\n"
+    "    if own:\n"
+    "        result['exit'] = code\n"
+    "        if os.environ.get('JANITOR_TEST_CORE_REASON'):\n"
+    "            result['reason'] = os.environ['JANITOR_TEST_CORE_REASON']\n"
+    "        open(own, 'w').write(json.dumps(result))\n"
     "    print(os.environ.get('JANITOR_TEST_CORE_SAYS', ''))\n"
     "    return code\n"
     "core.run_janitor_update = _record\n"

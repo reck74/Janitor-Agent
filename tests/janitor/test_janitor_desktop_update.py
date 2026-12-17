@@ -121,6 +121,27 @@ def test_signal_files_of_an_earlier_run_are_not_read_as_this_ones(tmp_path):
     assert "ya está en la versión nueva" not in message and "se cortó antes de terminar" in message, message
 
 
+@pytest.mark.platforms("linux")
+def test_a_refused_request_is_told_apart_from_another_update_in_progress(tmp_path):
+    """Codex F10-52 #4: exit 2 also means "unsupported request"; the reason travels in this
+    request's own result file and the message says which."""
+    seen = run_posix_handoff(tmp_path, env={"JANITOR_TEST_CORE_EXIT": "2", "JANITOR_TEST_CORE_REASON": "unsupported"})
+
+    message = seen["result"]["message"]
+    assert "no admite la petición" in message and "otra actualización" not in message, message
+
+
+@pytest.mark.platforms("linux")
+def test_another_runs_shared_exit_code_is_not_read_as_this_ones(tmp_path):
+    """Codex F10-52 #2: a chat /update refused meanwhile leaves `2` in the shared
+    `.update_exit_code`; this request reads its own result, which has no end: it was cut."""
+    seen = run_posix_handoff(tmp_path, env={"JANITOR_TEST_CORE_EXIT": "137", "JANITOR_TEST_CORE_CRASH": "1",
+                                            "JANITOR_TEST_OTHER_RUN_EXIT": "2"})
+
+    message = seen["result"]["message"]
+    assert "se cortó antes de terminar" in message and "falló" not in message, message
+
+
 # ---------------------------------------------------------------------------
 # posix.sh after updating the engine from an AppImage (design 3.3)
 # ---------------------------------------------------------------------------

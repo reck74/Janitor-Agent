@@ -39,6 +39,77 @@ LEGACY_REASON = "instalación antigua de Janitor"
 STAGES = ["prerequisites", "repository", "venv", "python-deps", "config", "products", "setup", "gateway", "complete"]
 
 
+def _ps_repair_fixture(tmp_path: Path):
+    """A local origin on `stable`, an install of it, and the repository stage to rerun."""
+    origin, work = tmp_path / "origin.git", tmp_path / "work"
+    work.mkdir()
+
+    def git(cwd: Path, *args: str) -> str:
+        return subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t", *args], cwd=cwd,
+                              check=True, capture_output=True, text=True).stdout.strip()
+
+    def publish(rel: str, content: str) -> str:
+        (work / rel).parent.mkdir(parents=True, exist_ok=True)
+        (work / rel).write_text(content, encoding="utf-8")
+        git(work, "add", "-f", "--", rel)
+        git(work, "commit", "-q", "-m", rel)
+        git(work, "push", "-q", "origin", f"HEAD:{RELEASE_BRANCH}", "HEAD:main")
+        return git(work, "rev-parse", "HEAD")
+
+    git(tmp_path, "init", "-q", "--bare", "-b", RELEASE_BRANCH, str(origin))
+    git(work, "init", "-q", "-b", RELEASE_BRANCH)
+    git(work, "remote", "add", "origin", str(origin))
+    home = tmp_path / ".janitor"
+    install = home / "hermes-agent"
+    env = {**_env(tmp_path, home), "HERMES_REPO_URL": str(origin)}
+
+    def stage(*extra: str) -> subprocess.CompletedProcess:
+        return _decode(subprocess.run(
+            [_powershell(), "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(INSTALL_PS1), "-Stage",
+             "repository", "-NonInteractive", "-Json", "-InstallDir", str(install), "-HermesHome", str(home), *extra],
+            cwd=tmp_path, env=env, capture_output=True, timeout=900, check=False,
+        ))
+
+    return git, publish, install, stage
+
+
+@pytest.mark.platforms("windows")
+def test_a_repair_sets_aside_an_ignored_file_the_new_version_starts_tracking(tmp_path):
+    """Twin of the install.sh test (Codex F10-52 #1)."""
+    git, publish, install, stage = _ps_repair_fixture(tmp_path)
+    publish(".gitignore", "secreto.env\n")
+    assert last_json(stage().stdout)["ok"] is True
+    (install / "secreto.env").write_text("CLAVE=del-usuario\n", encoding="utf-8")
+    tip = publish("secreto.env", "CLAVE=del-proyecto\n")
+
+    result = stage()
+
+    assert last_json(result.stdout)["ok"] is True, result.stdout + result.stderr
+    assert git(install, "rev-parse", "HEAD") == tip
+    assert (install / "secreto.env").read_text(encoding="utf-8") == "CLAVE=del-proyecto\n"
+    rescued = [p for p in (install / ".git" / "janitor-rescue").rglob("*")
+               if p.is_file() and "CLAVE=del-usuario" in p.read_text(encoding="utf-8")]
+    assert rescued and "secreto.env" in result.stdout
+
+
+@pytest.mark.platforms("windows")
+def test_a_repair_without_a_commit_never_takes_an_engine_ahead_of_stable_back(tmp_path):
+    """Twin of the install.sh test (Codex F10-52 #3): no -Commit, HEAD already past origin/stable."""
+    git, publish, install, stage = _ps_repair_fixture(tmp_path)
+    publish("VERSION", "1")
+    assert last_json(stage().stdout)["ok"] is True
+    (install / "local.txt").write_text("x", encoding="utf-8")
+    git(install, "add", "local.txt")
+    git(install, "commit", "-q", "-m", "local")
+    ahead = git(install, "rev-parse", "HEAD")
+
+    result = stage()
+
+    assert last_json(result.stdout)["ok"] is True, result.stdout + result.stderr
+    assert git(install, "rev-parse", "HEAD") == ahead
+    assert "no se baja de versi" in result.stdout
+
+
 # --- every host: data invariants -------------------------------------------
 
 

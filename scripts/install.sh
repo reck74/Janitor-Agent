@@ -874,6 +874,7 @@ stage_repository() {
                 || fail "git fetch failed$(native_detail)" git_fetch_failed
         fi
         if janitor_keep_newer_checkout; then return 0; fi  # Janitor: a repair never goes back
+        janitor_refuse_going_back  # Janitor: nor across a divergence it cannot prove moves forward
         local stamp
         stamp="$(date -u +%Y%m%d-%H%M%S)"
         # Park local work BEFORE switching branches: checkout refuses a dirty
@@ -893,6 +894,7 @@ stage_repository() {
                 || fail "could not stash local changes in $INSTALL_DIR; commit or move them aside, then rerun" local_changes_blocked
             log_warn "local changes stashed as hermes-install-autostash-$stamp"
         fi
+        janitor_set_aside_collisions "$stamp"  # Janitor: what no stash saves (ignored files) and a checkout would overwrite
         if [ -n "$release" ]; then
             # Detached at the release commit, the way `hermes update` places a stable checkout;
             # branches (and any commits on them) stay where they are.
@@ -1604,6 +1606,62 @@ janitor_keep_newer_checkout() {
     git -C "$INSTALL_DIR" branch -q --set-upstream-to="origin/$BRANCH" "$BRANCH" 2>/dev/null \
         || log_warn "No se pudo enlazar $BRANCH con origin/$BRANCH"
     return 0
+}
+
+# A repair whose target (--commit, else origin/$BRANCH) does not contain HEAD moves forward
+# only if what HEAD took from the channel is behind that target: then only local commits are
+# dropped (upstream's rescue ref keeps them). Otherwise it would take the engine back: refused
+# before anything changes. Called after janitor_keep_newer_checkout.
+janitor_refuse_going_back() {
+    local head target base
+    head="$(git -C "$INSTALL_DIR" rev-parse --verify -q HEAD 2>/dev/null)" || return 0
+    target="${INSTALL_COMMIT:-$(git -C "$INSTALL_DIR" rev-parse --verify -q "origin/$BRANCH" 2>/dev/null)}"
+    [ -n "$target" ] || return 0
+    git -C "$INSTALL_DIR" merge-base --is-ancestor "$head" "$target" 2>/dev/null && return 0
+    base="$(git -C "$INSTALL_DIR" merge-base "$head" "origin/$BRANCH" 2>/dev/null)" || return 0
+    git -C "$INSTALL_DIR" merge-base --is-ancestor "$base" "$target" 2>/dev/null && return 0
+    fail "La reparación llevaría el motor a una versión anterior a la que ya tiene (${head:0:10}): no toqué nada. Actualízalo con janitor update." git_checkout_failed
+}
+
+# Before the first checkout of a repair: a path that a commit the repair will check out
+# (the local $BRANCH, origin/$BRANCH, the --commit) tracks and HEAD does not, present on disk
+# untracked -- an ignored file, which `stash --include-untracked` leaves behind -- or a file in
+# the way of such a path (an ignored directory where the target puts a file, a file where it
+# puts a directory) would be overwritten unsaved. It is moved to
+# <git dir>/janitor-rescue/install-<stamp>/, named, with how to get it back.
+janitor_set_aside_collisions() {
+    local stamp="$1" head target rel acc part rescue dest seen="" n
+    local -a parts
+    head="$(git -C "$INSTALL_DIR" rev-parse --verify -q HEAD 2>/dev/null)" || return 0
+    rescue="$(git -C "$INSTALL_DIR" rev-parse --absolute-git-dir 2>/dev/null)/janitor-rescue/install-$stamp"
+    for target in "refs/heads/$BRANCH" "refs/remotes/origin/$BRANCH" ${INSTALL_COMMIT:+"$INSTALL_COMMIT"}; do
+        target="$(git -C "$INSTALL_DIR" rev-parse --verify -q "$target^{commit}" 2>/dev/null)" || continue
+        [ "$target" != "$head" ] || continue
+        while IFS= read -r -d '' rel; do
+            [ -n "$rel" ] || continue
+            IFS=/ read -r -a parts <<< "$rel"
+            acc="" n=0
+            for part in "${parts[@]}"; do
+                n=$((n + 1))
+                acc="${acc:+$acc/}$part"
+                if [ "$n" -lt "${#parts[@]}" ]; then
+                    if [ -L "$INSTALL_DIR/$acc" ] || { [ -e "$INSTALL_DIR/$acc" ] && [ ! -d "$INSTALL_DIR/$acc" ]; }; then
+                        git -C "$INSTALL_DIR" cat-file -e "$head:$acc" 2>/dev/null && acc="" || :
+                        break
+                    fi
+                elif [ ! -e "$INSTALL_DIR/$acc" ] && [ ! -L "$INSTALL_DIR/$acc" ]; then
+                    acc=""
+                fi
+            done
+            [ -n "$acc" ] && { [ -e "$INSTALL_DIR/$acc" ] || [ -L "$INSTALL_DIR/$acc" ]; } || continue
+            case "$seen" in *"|$acc|"*) continue ;; esac
+            seen="$seen|$acc|"
+            dest="$rescue/$acc"
+            mkdir -p "$(dirname "$dest")" && mv "$INSTALL_DIR/$acc" "$dest" \
+                || fail "No se pudo apartar $acc antes de reparar el motor; no toqué nada más. Muévelo tú y repite la instalación." local_changes_blocked
+            log_warn "$acc (no lo sigue git) chocaba con la versión que se instala: lo aparté en $dest. Para recuperarlo: mv \"$dest\" \"$INSTALL_DIR/$acc\""
+        done < <(git -C "$INSTALL_DIR" diff --name-only -z --no-renames --diff-filter=A "$head" "$target" 2>/dev/null)
+    done
 }
 
 # Engine code on the checkout's dependency interpreter, from the bootstrap one, the way

@@ -336,13 +336,17 @@ function Resolve-JanitorPhysicalPath([string]$Path, [int]$Depth = 0) {
     $out = $root
     foreach ($part in $full.Substring($root.Length).Split([char[]]@('\', '/'), [StringSplitOptions]::RemoveEmptyEntries)) {
         $next = Join-Path $out $part
-        $item = Get-Item -LiteralPath $next -Force -ErrorAction SilentlyContinue
-        if ($item -and $item.LinkType) {
+        $item = $null
+        if (Test-Path -LiteralPath $next) {
+            # A component that exists but cannot be inspected, or a reparse point (junction,
+            # symbolic link) whose target cannot be read, is never taken at face value.
+            try { $item = Get-Item -LiteralPath $next -Force -ErrorAction Stop } catch { throw "no se puede inspeccionar $next" }
+        }
+        if ($item -and ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
             $target = @($item.Target)[0]
-            if ($target) {
-                if (-not [IO.Path]::IsPathRooted($target)) { $target = Join-Path $out $target }
-                $next = Resolve-JanitorPhysicalPath $target ($Depth + 1)
-            }
+            if (-not $target) { throw "no se puede leer el destino de $next" }
+            if (-not [IO.Path]::IsPathRooted($target)) { $target = Join-Path $out $target }
+            $next = Resolve-JanitorPhysicalPath $target ($Depth + 1)
         }
         $out = $next
     }
@@ -390,9 +394,17 @@ function Initialize-ResolvedPaths {
     $hermesRoots = @("$env:USERPROFILE\.hermes")
     if ($env:LOCALAPPDATA) { $hermesRoots += "$env:LOCALAPPDATA\hermes" }
     foreach ($janitorPath in @($resolvedDir, $resolvedHome)) {
-        $candidate = Resolve-JanitorPhysicalPath $janitorPath
-        foreach ($hermesRoot in $hermesRoots) {
-            foreach ($protected in @(([IO.Path]::GetFullPath($hermesRoot)).TrimEnd('\', '/'), (Resolve-JanitorPhysicalPath $hermesRoot))) {
+        try {
+            $candidate = Resolve-JanitorPhysicalPath $janitorPath
+            $protectedRoots = foreach ($hermesRoot in $hermesRoots) {
+                @{ Root = $hermesRoot; Paths = @(([IO.Path]::GetFullPath($hermesRoot)).TrimEnd('\', '/'), (Resolve-JanitorPhysicalPath $hermesRoot)) }
+            }
+        } catch {
+            Fail (Get-JanitorText "No se pudo comprobar la carpeta {0} ({1}): Janitor no instala en una ruta que no puede verificar. Elige otra con -InstallDir o -HermesHome." @($janitorPath, "$_")) other
+        }
+        foreach ($entry in $protectedRoots) {
+            $hermesRoot = $entry.Root
+            foreach ($protected in $entry.Paths) {
                 if ($candidate -eq $protected -or $candidate.StartsWith($protected + '\', [StringComparison]::OrdinalIgnoreCase)) {
                     Fail (Get-JanitorText "Janitor no se instala dentro de {1} (es de otra instalaci\u00f3n): {0}. Elige otra carpeta con -InstallDir o -HermesHome." @($janitorPath, $hermesRoot)) other
                 }
@@ -1233,7 +1245,8 @@ function Stage-Repository {
             Invoke-Logged "Fetching origin/$Branch" { git -C $InstallDir fetch origin "+refs/heads/${Branch}:refs/remotes/origin/${Branch}" }
             if ($LASTEXITCODE) { Fail "git fetch failed$(Get-NativeDetail)" git_fetch_failed }
         }
-        if ($Commit -and (Test-JanitorNewerCheckout)) { return }  # Janitor: a repair never goes back
+        if (Test-JanitorNewerCheckout) { return }  # Janitor: a repair never goes back (with or without -Commit)
+        Assert-JanitorNotGoingBack  # Janitor: nor across a divergence it cannot prove moves forward
         $stamp = (Get-Date -Format 'yyyyMMdd-HHmmss')
         # Park local work BEFORE switching branches: checkout refuses a dirty
         # tree that conflicts, and the reset below would discard it. Work that
@@ -1252,6 +1265,7 @@ function Stage-Repository {
             if ($LASTEXITCODE) { Fail "could not stash local changes in $InstallDir; commit or move them aside, then rerun" local_changes_blocked }
             Write-Warn "local changes stashed as hermes-install-autostash-$stamp"
         }
+        Move-JanitorCollisionsAside $stamp  # Janitor: what no stash saves (ignored files) and a checkout would overwrite
         if ($release) {
             # Detached at the release commit, the way `hermes update` places a stable checkout;
             # branches (and any commits on them) stay where they are.
@@ -1967,14 +1981,93 @@ function Stage-Repository {
 # the checkout is put on $Branch there, and the later stages run as usual. Called from
 # upstream's Stage-Repository after origin/$Branch is fetched; $false = not ahead, pin as usual.
 # The twin of install.sh's janitor_keep_newer_checkout.
+# Twin of install.sh's janitor_refuse_going_back: a repair whose target does not contain HEAD
+# moves forward only if what HEAD took from the channel is behind that target (then only local
+# commits are dropped, kept by the rescue ref); otherwise it is refused before anything changes.
+function Assert-JanitorNotGoingBack {
+    $head = "$(Invoke-Native { git -C $InstallDir rev-parse --verify -q HEAD 2>$null })".Trim()
+    if ($LASTEXITCODE -or -not $head) { return }
+    $target = Get-JanitorRepairTarget
+    if (-not $target) { return }
+    Invoke-Native { git -C $InstallDir merge-base --is-ancestor $head $target 2>$null } | Out-Null
+    if (-not $LASTEXITCODE) { return }
+    $base = "$(Invoke-Native { git -C $InstallDir merge-base $head "origin/$Branch" 2>$null })".Trim()
+    if ($LASTEXITCODE -or -not $base) { return }
+    Invoke-Native { git -C $InstallDir merge-base --is-ancestor $base $target 2>$null } | Out-Null
+    if (-not $LASTEXITCODE) { return }
+    Fail (Get-JanitorText "La reparaci\u00f3n llevar\u00eda el motor a una versi\u00f3n anterior a la que ya tiene ({0}): no toqu\u00e9 nada. Actual\u00edzalo con janitor update." @($head.Substring(0, 10))) git_checkout_failed
+}
+
+# Twin of install.sh's janitor_set_aside_collisions: before the first checkout of a repair, what
+# is on disk untracked (ignored files included, which the stash leaves behind) at a path a commit
+# the repair checks out starts to track -- or a file in the way of such a path -- is moved to
+# <git dir>\janitor-rescue\install-<stamp>\, named, with how to get it back.
+function Move-JanitorCollisionsAside([string]$Stamp) {
+    $head = "$(Invoke-Native { git -C $InstallDir rev-parse --verify -q HEAD 2>$null })".Trim()
+    if ($LASTEXITCODE -or -not $head) { return }
+    $gitDir = "$(Invoke-Native { git -C $InstallDir rev-parse --absolute-git-dir 2>$null })".Trim()
+    if ($LASTEXITCODE -or -not $gitDir) { return }
+    $rescue = Join-Path $gitDir "janitor-rescue\install-$Stamp"
+    $seen = @{}
+    $targets = @("refs/heads/$Branch", "refs/remotes/origin/$Branch")
+    if ($Commit) { $targets += $Commit }
+    foreach ($ref in $targets) {
+        $target = "$(Invoke-Native { git -C $InstallDir rev-parse --verify -q "$ref^{commit}" 2>$null })".Trim()
+        if ($LASTEXITCODE -or -not $target -or $target -eq $head) { continue }
+        $listing = "$(Invoke-Native { git -C $InstallDir diff --name-only -z --no-renames --diff-filter=A $head $target 2>$null })"
+        foreach ($rel in ($listing -split "`0" | Where-Object { $_ })) {
+            $parts = $rel -split '/'
+            $hit = ''
+            $acc = ''
+            for ($i = 0; $i -lt $parts.Count; $i++) {
+                $acc = if ($acc) { "$acc/$($parts[$i])" } else { $parts[$i] }
+                $path = Join-Path $InstallDir ($acc -replace '/', '\')
+                $item = Get-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+                if ($i -lt $parts.Count - 1) {
+                    if ($item -and ($item.LinkType -or -not $item.PSIsContainer)) {
+                        Invoke-Native { git -C $InstallDir cat-file -e "${head}:$acc" 2>$null } | Out-Null
+                        if ($LASTEXITCODE) { $hit = $acc }
+                        break
+                    }
+                } elseif ($item) {
+                    $hit = $acc
+                }
+            }
+            if (-not $hit -or $seen.ContainsKey($hit)) { continue }
+            $seen[$hit] = $true
+            $source = Join-Path $InstallDir ($hit -replace '/', '\')
+            $dest = Join-Path $rescue ($hit -replace '/', '\')
+            try {
+                New-Item -ItemType Directory -Force -Path (Split-Path -Parent $dest) | Out-Null
+                Move-Item -LiteralPath $source -Destination $dest -Force -ErrorAction Stop
+            } catch {
+                Fail (Get-JanitorText "No se pudo apartar {0} antes de reparar el motor; no toqu\u00e9 nada m\u00e1s. Mu\u00e9velo t\u00fa y repite la instalaci\u00f3n." @($hit)) local_changes_blocked
+            }
+            Write-Warn (Get-JanitorText "{0} (no lo sigue git) chocaba con la versi\u00f3n que se instala: lo apart\u00e9 en {1}. Para recuperarlo: Move-Item -LiteralPath `"{1}`" -Destination `"{2}`"" @($hit, $dest, $source))
+        }
+    }
+}
+
+# The commit a repair installs: -Commit, else origin/$Branch ('' when neither resolves).
+function Get-JanitorRepairTarget {
+    if ($Commit) { return $Commit }
+    $tip = "$(Invoke-Native { git -C $InstallDir rev-parse --verify -q "origin/$Branch" 2>$null })".Trim()
+    if ($LASTEXITCODE) { return '' }
+    return $tip
+}
+
 function Test-JanitorNewerCheckout {
     $head = "$(Invoke-Native { git -C $InstallDir rev-parse --verify HEAD 2>$null })".Trim()
-    if ($LASTEXITCODE -or -not $head -or $head -eq $Commit) { return $false }
-    Invoke-Native { git -C $InstallDir merge-base --is-ancestor $Commit "origin/$Branch" 2>$null } | Out-Null
-    if ($LASTEXITCODE) { Fail "commit $Commit is not on branch $Branch" commit_not_on_branch }
-    Invoke-Native { git -C $InstallDir merge-base --is-ancestor $Commit $head 2>$null } | Out-Null
+    if ($LASTEXITCODE -or -not $head) { return $false }
+    $target = Get-JanitorRepairTarget
+    if (-not $target -or $head -eq $target) { return $false }
+    if ($Commit) {
+        Invoke-Native { git -C $InstallDir merge-base --is-ancestor $Commit "origin/$Branch" 2>$null } | Out-Null
+        if ($LASTEXITCODE) { Fail "commit $Commit is not on branch $Branch" commit_not_on_branch }
+    }
+    Invoke-Native { git -C $InstallDir merge-base --is-ancestor $target $head 2>$null } | Out-Null
     if ($LASTEXITCODE) { return $false }
-    Log (Get-JanitorText "El motor ya est\u00e1 en una versi\u00f3n igual o m\u00e1s nueva que la pedida ({0}): se conserva, no se baja de versi\u00f3n" @($Commit.Substring(0, 10)))
+    Log (Get-JanitorText "El motor ya est\u00e1 en una versi\u00f3n igual o m\u00e1s nueva que la pedida ({0}): se conserva, no se baja de versi\u00f3n" @($target.Substring(0, 10)))
     # Moving $Branch to HEAD must not drop commits only its old tip had.
     $tip = "$(Invoke-Native { git -C $InstallDir rev-parse --verify --quiet "refs/heads/$Branch" 2>$null })".Trim()
     if ($LASTEXITCODE) { $tip = '' }

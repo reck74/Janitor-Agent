@@ -717,3 +717,60 @@ def test_dot_hermes_cannot_be_reached_through_dotdot_or_links(tmp_path, route):
     assert not (hermes / "x").exists()
     if route != "link":
         assert not hermes.exists()
+
+
+# ── Codex review F10-52 #1: a repair never overwrites an ignored file unsaved ──
+
+
+def _publish_tracked(origin: Origin, rel: str, content: str) -> str:
+    path = origin.work / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(content, encoding="utf-8")
+    _git("add", "-f", "--", rel, cwd=origin.work)
+    _git("commit", "-m", f"track {rel}", cwd=origin.work)
+    _git("push", "-q", "origin", "HEAD:main", f"HEAD:{RELEASE_BRANCH}", cwd=origin.work)
+    return _git("rev-parse", "HEAD", cwd=origin.work)
+
+
+def _rescued(install: Path, text: str) -> list:
+    rescue = install / ".git" / "janitor-rescue"
+    return [p for p in rescue.rglob("*") if p.is_file() and text in p.read_text(encoding="utf-8")] \
+        if rescue.is_dir() else []
+
+
+def test_a_repair_sets_aside_an_ignored_file_the_new_version_starts_tracking(tmp_path):
+    origin = Origin(tmp_path)
+    (origin.work / ".gitignore").write_text("secreto.env\ncache/\n", encoding="utf-8")
+    _git("add", ".gitignore", cwd=origin.work)
+    origin.release("1")
+    _ok(_repository(tmp_path, origin), "repository")
+    install = tmp_path / ".janitor" / "hermes-agent"
+    (install / "secreto.env").write_text("CLAVE=del-usuario\n", encoding="utf-8")
+    (install / "cache").mkdir()
+    (install / "cache" / "datos.bin").write_text("datos-del-usuario\n", encoding="utf-8")
+    _publish_tracked(origin, "secreto.env", "CLAVE=del-proyecto\n")
+    tip = _publish_tracked(origin, "cache", "ahora es un archivo\n")
+
+    result = _repository(tmp_path, origin)
+
+    _ok(result, "repository")
+    assert _checkout_state(install) == (tip, f"refs/heads/{RELEASE_BRANCH}")
+    assert (install / "secreto.env").read_text(encoding="utf-8") == "CLAVE=del-proyecto\n"
+    assert _rescued(install, "CLAVE=del-usuario") and _rescued(install, "datos-del-usuario")
+    assert "secreto.env" in result.stdout and "janitor-rescue" in result.stdout
+
+
+def test_a_repair_leaves_an_ignored_file_the_target_does_not_touch_in_place(tmp_path):
+    origin = Origin(tmp_path)
+    (origin.work / ".gitignore").write_text(".envrc\n", encoding="utf-8")
+    _git("add", ".gitignore", cwd=origin.work)
+    origin.release("1")
+    _ok(_repository(tmp_path, origin), "repository")
+    install = tmp_path / ".janitor" / "hermes-agent"
+    (install / ".envrc").write_text("export X=1\n", encoding="utf-8")
+    origin.release("2")
+
+    _ok(_repository(tmp_path, origin), "repository")
+
+    assert (install / ".envrc").read_text(encoding="utf-8") == "export X=1\n"
+    assert not (install / ".git" / "janitor-rescue").exists()

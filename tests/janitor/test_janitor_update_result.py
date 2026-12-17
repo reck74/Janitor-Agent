@@ -1,0 +1,101 @@
+"""``janitor update``: each request reads its own result (Codex review F10-52 #2, #4).
+
+``.update_exit_code`` and ``.update_engine_committed`` are shared by every run of a home;
+a request that names its own result file (``JANITOR_UPDATE_RESULT_FILE``, what the
+desktop app sets) gets its run's id, commit point and exit there, and for an exit 2 the
+reason (another update holds the lock, or the request is not supported). Real git, the
+real lock, two real concurrent processes; only the steps' children are simulated.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import textwrap
+
+import pytest
+
+import janitor.update_core as juc
+from tests.janitor.update_harness import update
+
+_OWNER = textwrap.dedent("""
+    import sys, threading
+    from pathlib import Path
+    import janitor.update_core as juc
+    from tests.janitor.update_harness import FakeChildren, git, update
+
+    class Checkout:
+        root = Path(sys.argv[1])
+        def head(self):
+            return git(self.root, "rev-parse", "HEAD")
+
+    home, holding, go = Path(sys.argv[2]), Path(sys.argv[3]), Path(sys.argv[4])
+    juc.PROJECT_ROOT = Checkout.root
+    juc.get_hermes_home = lambda: home
+    fake = FakeChildren(Checkout(), home)
+
+    def child(step, root, payload, **kw):
+        if step == "sync" and not holding.exists():
+            holding.write_text("", encoding="utf-8")
+            pause = threading.Event()
+            while not go.exists():
+                pause.wait(0.05)
+        return fake(step, root, payload, **kw)
+
+    juc._run_child = child
+    sys.exit(update())
+""")
+
+
+@pytest.mark.live_system_guard_bypass  # the child updates the test's throwaway clone, never this checkout
+def test_two_concurrent_requests_each_get_their_own_result(repo, env, tmp_path, monkeypatch):
+    from tests.waiting import wait_until
+
+    _base, home = env
+    new = repo.publish("new.txt", "nuevo\n", "two")
+    holding, go = tmp_path / "holding", tmp_path / "go"
+    owner_result, chat_result = tmp_path / "owner.json", tmp_path / "chat.json"
+    owner = subprocess.Popen(
+        [sys.executable, "-c", _OWNER, str(repo.root), str(home), str(holding), str(go)],
+        cwd=str(juc.REPO_ROOT), env={**os.environ, "HERMES_HOME": str(home), juc.RESULT_FILE_ENV: str(owner_result)},
+        stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
+    )
+    try:
+        wait_until(holding.exists, timeout=60, what="the owner to hold the lock mid-update")
+        monkeypatch.setenv(juc.RESULT_FILE_ENV, str(chat_result))
+        refused = update("--gateway")  # a chat /update arriving meanwhile
+        go.write_text("", encoding="utf-8")
+        _out, err = owner.communicate(timeout=120)
+    finally:
+        if owner.poll() is None:
+            owner.kill()
+
+    assert refused == 2
+    assert json.loads(chat_result.read_text(encoding="utf-8")) == {"schema": 1, "exit": 2, "reason": "locked"}
+    assert owner.returncode == 0, err
+    mine = json.loads(owner_result.read_text(encoding="utf-8"))
+    assert mine["exit"] == 0 and mine["committed"] == new and mine["run_id"]
+    assert repo.head() == new
+
+
+def test_an_unsupported_request_says_so_in_its_result(repo, children, tmp_path, monkeypatch):
+    result = tmp_path / "result.json"
+    monkeypatch.setenv(juc.RESULT_FILE_ENV, str(result))
+    args = juc.parse_update_args([])
+    args.force = True
+
+    assert juc.run_janitor_update(args) == 2
+
+    assert json.loads(result.read_text(encoding="utf-8")) == {"schema": 1, "exit": 2, "reason": "unsupported"}
+    assert children.calls == []
+
+
+def test_without_the_variable_no_result_file_is_written(repo, children, tmp_path, monkeypatch):
+    monkeypatch.delenv(juc.RESULT_FILE_ENV, raising=False)
+    repo.publish("new.txt", "nuevo\n", "two")
+
+    assert update() == 0
+
+    assert not list(tmp_path.glob("*.json"))

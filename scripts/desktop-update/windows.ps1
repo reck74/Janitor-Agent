@@ -1849,7 +1849,7 @@ try {
     Publish-UiProgress "Updating code and dependencies"
     $res = Invoke-HermesStep $pythonExe $updateArgs "update"
     Write-HandoffLog "hermes update exit code: $($res.Code)"
-    $res = Resolve-HermesUpdateOutcome $res
+    if (-not $script:JanitorCommand) { $res = Resolve-HermesUpdateOutcome $res }  # JANITOR: the "Update complete!" 124 heuristic reads upstream's output only
 
     # Retry only the identified pre-PM update-boundary transition. Current
     # update/build failures propagate and must not trigger another owner.

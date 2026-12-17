@@ -94,7 +94,18 @@ function Get-JanitorUpdateArgs([bool]$Gateway, [bool]$BranchGiven, [string]$Bran
     if ($Commit) { $janitorArgs += @('--commit', $Commit) }
     if ($RemoteServed) { $janitorArgs += '--no-gateway-restart' }
     $script:JanitorRunStartedUtc = [DateTime]::UtcNow
+    # This request's own result (janitor/update_core.py RESULT_FILE_ENV): no other run writes
+    # it, unlike the shared .update_exit_code a refused chat /update also leaves.
+    $script:JanitorResultFile = Join-Path $HermesHome 'desktop-update\resultado-motor.json'
+    Remove-Item -LiteralPath $script:JanitorResultFile -Force -ErrorAction SilentlyContinue
+    $env:JANITOR_UPDATE_RESULT_FILE = $script:JanitorResultFile
     return $janitorArgs
+}
+
+# This request's result file, parsed ($null when the engine predates it or it is unreadable).
+function Get-JanitorRunResult {
+    if (-not $script:JanitorResultFile -or -not (Test-Path -LiteralPath $script:JanitorResultFile -PathType Leaf)) { return $null }
+    try { return ([System.IO.File]::ReadAllText($script:JanitorResultFile) | ConvertFrom-Json) } catch { return $null }
 }
 
 function Test-JanitorFresh([string]$Path) {
@@ -107,7 +118,14 @@ function Test-JanitorFresh([string]$Path) {
 function Get-JanitorEngineMessage([int]$Code, $Output, [bool]$GatewayMode) {
     $committed = $false
     $ended = ''
-    if ($Code -ne 2) {
+    $reason = ''
+    $own = Get-JanitorRunResult
+    if ($own) {
+        # This request's own result: never another run's (an engine that knows the file).
+        $committed = [bool]$own.committed
+        if ($null -ne $own.exit) { $ended = "$($own.exit)" }
+        if ($own.reason) { $reason = "$($own.reason)" }
+    } elseif ($Code -ne 2) {
         $committed = Test-JanitorFresh (Join-Path $HermesHome '.update_engine_committed')
         $exitFile = Join-Path $HermesHome '.update_exit_code'
         if (Test-JanitorFresh $exitFile) {
@@ -122,6 +140,9 @@ function Get-JanitorEngineMessage([int]$Code, $Output, [bool]$GatewayMode) {
         $detail = Get-JanitorText ' \u00daltimo mensaje del motor: {0}' @($line)
     }
     Write-HandoffLog "JANITOR: engine exit $Code, committed=$committed, exit file=$ended"
+    if ($Code -eq 2 -and $reason -eq 'unsupported') {
+        return (Get-JanitorText 'No se actualiz\u00f3: el motor no admite la petici\u00f3n de actualizaci\u00f3n que le hizo la app (salida 2).{0}' @($detail))
+    }
     if ($Code -eq 2) {
         return (Get-JanitorText 'No se actualiz\u00f3: ya hay otra actualizaci\u00f3n de Janitor en curso. Espera a que termine y vuelve a intentarlo.')
     }

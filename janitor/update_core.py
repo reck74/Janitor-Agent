@@ -635,6 +635,27 @@ def _ignored(_signum, _frame) -> None:
     started meanwhile (a relaunched gateway, a dependency sync), which keep the defaults."""
 
 
+#: Environment variable naming a result file of this request alone (the desktop app sets
+#: it): unlike the shared ``.update_exit_code`` / ``.update_engine_committed``, no other run
+#: writes it, so a refused run never reads as another one's end. An engine that predates it
+#: ignores the variable, and the app falls back to the shared files.
+RESULT_FILE_ENV = "JANITOR_UPDATE_RESULT_FILE"
+_RESULT: dict = {}
+
+
+def _record_result(**fields: Any) -> None:
+    """Merge ``fields`` into this request's result file (``{"schema": 1, "run_id", "committed",
+    "exit", "reason"}``), written atomically at once; nothing without :data:`RESULT_FILE_ENV`."""
+    path = os.environ.get(RESULT_FILE_ENV, "").strip()
+    if not path:
+        return
+    _RESULT.update(fields)
+    try:
+        _atomic_write_text(Path(path), json.dumps({"schema": 1, **_RESULT}, sort_keys=True))
+    except OSError as exc:
+        _say(f"  ⚠ No se pudo dejar el resultado de esta actualización en {path}: {exc}")
+
+
 def _ignore_hangup(gateway_mode: bool) -> Callable[[], None]:
     """``/update`` runs detached; a gateway that stops must not take the update with it."""
     import signal
@@ -1045,6 +1066,7 @@ class _Updater:
         self.no_restart = bool(getattr(args, "no_gateway_restart", False))
         self.commit = getattr(args, "commit", None) or None
         self.run_id = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ") + f"-{os.getpid()}"
+        _record_result(run_id=self.run_id)
         self.tx: Optional[dict] = None
         self.launch: Optional[dict] = None  # python/env of the tree as it is on disk now
         self.carried: dict = {}
@@ -1251,6 +1273,7 @@ class _Updater:
         # Commit point: from here on, fix forward.
         self.committed = True
         self._save(phase=_COMMITTED, committed=target, committed_at=_now())
+        _record_result(committed=target)
         try:
             _atomic_write_text(_engine_signal_path(), json.dumps({"commit": target}))
         except OSError as exc:
@@ -1705,14 +1728,17 @@ def run_janitor_update(args) -> int:
     ``keep_stash``, ``no_gateway_restart``, ``yes`` (ignored: the flow never prompts).
     Returns 0 updated, 1 failed, 2 refused, 130 cancelled.
     """
+    _RESULT.clear()
     unsupported = _unsupported(args)
     if unsupported:
         _say(f"✗ `janitor update` no admite {', '.join(unsupported)}. "
               "Para ver si hay una versión nueva: `janitor update --check`.")
+        _record_result(exit=2, reason="unsupported")
         return 2
     commit = getattr(args, "commit", None) or None
     if commit is not None and not _COMMIT_RE.fullmatch(str(commit)):
         _say("✗ `--commit` debe ser un commit completo: 40 hexadecimales en minúscula.")
+        _record_result(exit=2, reason="unsupported")
         return 2
     root = Path(PROJECT_ROOT)
     branch = getattr(args, "branch", None) or RELEASE_BRANCH
@@ -1722,6 +1748,7 @@ def run_janitor_update(args) -> int:
     if not (root / ".git").exists():
         _say(_BROKEN_INSTALL_MESSAGE)
         _write_exit_code(1, gateway_mode)
+        _record_result(exit=1)
         return 1
 
     restore_hangup = _ignore_hangup(gateway_mode)
@@ -1730,8 +1757,10 @@ def run_janitor_update(args) -> int:
     try:
         lock, refusal = _acquire_update_lock(root)
         if refusal is not None:
-            # The exit-code file belongs to the update that holds the lock.
+            # The shared exit-code file belongs to the update that holds the lock; this
+            # request's own result says why it was refused.
             _say(refusal)
+            _record_result(exit=_UPDATE_EXIT_CONCURRENT, reason="locked")
             return _UPDATE_EXIT_CONCURRENT
         code = _Updater(root, args).run()
         return code
@@ -1742,6 +1771,7 @@ def run_janitor_update(args) -> int:
     finally:
         if refusal is None:
             _write_exit_code(code, gateway_mode)
+            _record_result(exit=code)
         if lock is not None:
             lock.release()
         restore_hangup()
