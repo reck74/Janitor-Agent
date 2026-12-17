@@ -16,6 +16,15 @@ model:
 janitor:
   language_instruction: "CRITICAL OUTPUT ENCODING RESTRICTION: Use exclusively English or Spanish. All text and punctuation MUST strictly be in the ASCII or Latin-1 supplement character set."
 agent:
+  # The app offers neither upstream's Skills Hub nor its plugin catalog, by link
+  # or from the chat (directive 19): the desktop chat's `catalog` toolset
+  # (`manage_catalog`: search + install through an approval card) stays off. The
+  # engine subtracts this list from the toolsets a desktop session folds in by
+  # itself too (tui_gateway/agent_factory.py::_with_session_toolsets). Janitor's
+  # own optional plugins (holographic, Honcho) install through their skills and
+  # `janitor plugins install`, not through this tool.
+  disabled_toolsets:
+    - catalog
   personalities:
     janitor:
       description: "Limpiador de deuda técnica sin paciencia."

@@ -171,6 +171,33 @@ export function probeHomeSource() {
   ].join('\n')
 }
 
+// F10-52: the Models page's «Reiniciar» (hermes:backend:recycle) restarts the
+// local gateway through runGatewayEnsure with a 120 s client deadline. A client
+// that outlives that deadline and its force-kill rejects with `${label} timed out`
+// (label `hermes gateway restart`), and the renderer printed that English text
+// (model-settings.tsx readableError, wiring.tsx notifyError). The label becomes
+// Janitor's command and the rejection is said in Spanish. No classifier reads
+// these messages: src/lib/local-gateway-ensure-failure.ts recognises only the
+// `hermes gateway ensure` ones, which keep their label.
+export const RESTART_LABEL = 'janitor gateway restart'
+
+/** The Spanish message of a failed gateway restart (`label` is RESTART_LABEL). */
+export function janitorRestartFailure(message, label) {
+  if (message === `${label} timed out`) {
+    return 'El gateway de Janitor no terminó de reiniciarse en 2 minutos. Vuelve a intentarlo; si se repite, cierra y abre la app.'
+  }
+
+  if (message === `${label} output exceeded limit`) {
+    return 'El reinicio del gateway de Janitor devolvió una respuesta demasiado larga y se detuvo. Vuelve a intentarlo.'
+  }
+
+  if (message === `Could not run ${label}`) {
+    return 'No se pudo ejecutar el reinicio del gateway de Janitor. Comprueba la instalación en Ajustes ▸ Acerca de.'
+  }
+
+  return message
+}
+
 export const INSTALL_BOOT_PATCHES = [
   // ---- P15: no false boot failure during the install ------------------------
   {
@@ -356,6 +383,39 @@ export const INSTALL_BOOT_PATCHES = [
       '  }\n' +
       '\n' +
       "  // 'system-packages' -> 'System packages'; 'uv' stays 'uv'\n",
+    count: 1
+  },
+
+  // ---- F10-52: gateway restart failures in Spanish ---------------------------
+  {
+    id: 'P15-restart-failure-helper',
+    purpose: 'main.ts: the Spanish message of a failed gateway restart (brand/install-boot.mjs janitorRestartFailure)',
+    file: 'electron/main.ts',
+    find: 'const GATEWAY_RESTART_CLIENT_TIMEOUT_MS = 120_000\n',
+    replace:
+      'const GATEWAY_RESTART_CLIENT_TIMEOUT_MS = 120_000\n\n' +
+      '// Janitor build (F10-52): a restart that fails reaches the renderer (Models page), in Spanish.\n' +
+      `${typedSource(janitorRestartFailure, '(message: string, label: string): string')}\n`,
+    count: 1
+  },
+  {
+    id: 'P15-restart-failure-es',
+    purpose: 'Models page «Reiniciar»: a gateway restart that times out, overflows or cannot start rejects in Spanish, labelled janitor',
+    file: 'electron/main.ts',
+    find:
+      '  const result = await runGatewayOwnerRestart(async args => {\n' +
+      '    const backend = await ensureRuntime(await resolveHermesBackend(args), () => undefined)\n' +
+      '\n' +
+      "    return preflightGateway.run(backend, ownerProfile, { once: preflightOnce, recheck: true, ensureOptions: { timeoutMs: GATEWAY_RESTART_CLIENT_TIMEOUT_MS, label: 'hermes gateway restart' } })\n" +
+      '  }, ownerProfile)\n',
+    replace:
+      '  const result = await runGatewayOwnerRestart(async args => {\n' +
+      '    const backend = await ensureRuntime(await resolveHermesBackend(args), () => undefined)\n' +
+      '\n' +
+      `    return preflightGateway.run(backend, ownerProfile, { once: preflightOnce, recheck: true, ensureOptions: { timeoutMs: GATEWAY_RESTART_CLIENT_TIMEOUT_MS, label: '${RESTART_LABEL}' } })\n` +
+      `  }, ownerProfile).catch((error: unknown) => {\n` +
+      `    throw new Error(janitorRestartFailure(error instanceof Error ? error.message : String(error), '${RESTART_LABEL}'))\n` +
+      '  })\n',
     count: 1
   }
 ]

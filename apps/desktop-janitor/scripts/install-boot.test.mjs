@@ -22,6 +22,7 @@ import {
   BOOT_TIMEOUT_ES,
   INSTALL_BOOT_PATCHES,
   RECONNECT_TIMEOUT_ES,
+  RESTART_LABEL,
   bootWaitSource,
   janitorBootWaitVerdict,
   janitorRetryBootAfterInstall,
@@ -518,6 +519,33 @@ test('the launcher root is read from --version in English and in Spanish (es.yam
   const catalog = fs.readFileSync(path.join(REPO_ROOT, 'janitor', 'locales', 'es.yaml'), 'utf8')
 
   assert.match(catalog, /^ {4}install_dir: "Directorio de instalación: \{path\}"$/m)
+})
+
+test('a gateway restart that fails reaches the Models page in Spanish, labelled janitor (F10-52)', () => {
+  const main = patchedSource('electron/main.ts')
+  const start = main.indexOf('function janitorRestartFailure(')
+  const failure = vm.runInNewContext(
+    `${module.stripTypeScriptTypes(main.slice(start, main.indexOf('\n}\n', start) + 3))}\n;janitorRestartFailure`,
+    {}
+  )
+
+  assert.equal(RESTART_LABEL, 'janitor gateway restart')
+  for (const raw of [`${RESTART_LABEL} timed out`, `${RESTART_LABEL} output exceeded limit`, `Could not run ${RESTART_LABEL}`]) {
+    const said = failure(raw, RESTART_LABEL)
+
+    assert.notEqual(said, raw)
+    assert.doesNotMatch(said, /Hermes|timed out|exceeded|Could not/i)
+    assert.match(said, /gateway de Janitor/)
+  }
+
+  // Anything else (a resolver error, already worded) passes through.
+  assert.equal(failure('Gateway incompatible (x)', RESTART_LABEL), 'Gateway incompatible (x)')
+
+  // Wired: the restart runs with Janitor's label and its rejection is rethrown in Spanish.
+  assert.doesNotMatch(main, /label: 'hermes gateway restart'/)
+  assert.match(main, /label: 'janitor gateway restart' \} \}\)\n {2}\}, ownerProfile\)\.catch\(\(error: unknown\) => \{\n {4}throw new Error\(janitorRestartFailure\(/)
+  // The ensure messages the boot classifier reads by text keep their label.
+  assert.match(fs.readFileSync(path.join(APP_DIR, 'src/lib/local-gateway-ensure-failure.ts'), 'utf8'), /'hermes gateway ensure produced no result'/)
 })
 
 test('every stage of the fork installer manifest has a Spanish label', t => {

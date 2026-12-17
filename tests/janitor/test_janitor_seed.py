@@ -225,6 +225,26 @@ def test_fresh_home_has_nothing_of_a_nous_account(home, monkeypatch):
     assert connector_config().enabled is False
 
 
+def test_fresh_home_desktop_chat_cannot_install_from_upstreams_catalogs(home, monkeypatch, tmp_path):
+    """Directive #19 (F10-52): a desktop session folds the ``catalog`` toolset in by itself
+    (``manage_catalog``: search and install from upstream's Skills Hub and plugin catalog); the
+    seed's ``agent.disabled_toolsets`` takes it out of that fold-in too, and nothing else."""
+    from tui_gateway import agent_factory
+
+    bare = tmp_path / "bare"
+    bare.mkdir()
+    _load(bare, monkeypatch)
+    assert "catalog" in agent_factory._with_session_toolsets(["hermes-cli"], "desktop")  # upstream folds it in
+
+    seed.ensure_home(home)
+    _load(home, monkeypatch)
+
+    toolsets = agent_factory._with_session_toolsets(["hermes-cli"], "desktop")
+    assert "catalog" not in toolsets
+    assert {"hermes-cli", "project", "desktop_ui"} <= set(toolsets)
+    assert agent_factory._load_disabled_toolsets() == ["catalog"]
+
+
 def _intree_default_plugins() -> list:
     from hermes_cli.plugin_catalog import DEFAULT_TIERS, load_catalog
 

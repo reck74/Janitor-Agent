@@ -15,6 +15,10 @@ home seeded before the Hermes v1.0.4 sync lacks what that seed added (plan
   put it in ``plugins.disabled`` (reported);
 * ``plugins.disabled`` gains the default catalog plugins the base refuses (nothing is
   removed from it); one the user lists in ``plugins.enabled`` is kept on and reported;
+* ``agent.disabled_toolsets`` gains ``catalog`` (the desktop chat's ``manage_catalog``, which
+  searches and installs from upstream's Skills Hub and plugin catalog; directive #19, task
+  F10-52) when it lacks it; nothing is removed from the list, and a value that is not a list
+  is reported instead of rewritten;
 * ``janitor.skills`` / ``janitor.catalog_seen``: ``docx``, ``xlsx`` and ``powerpoint`` become
   ``microsoft-office`` and ``notion`` leaves; when that happens the catalog is re-applied
   to that home (``janitor.catalog.reconcile_config``, written in place, so a later
@@ -63,6 +67,7 @@ PLUGIN_LABELS = {
     "qqbot": "qqbot",
     "weixin": "weixin",
 }
+DISABLED_TOOLSETS: tuple[str, ...] = ("catalog",)
 SKILL_REPLACED = {"docx": "microsoft-office", "xlsx": "microsoft-office", "powerpoint": "microsoft-office"}
 SKILL_RETIRED = frozenset({"notion"})
 
@@ -186,6 +191,31 @@ def _plan_plugins(config: dict, home: HomePlan, actions: list[Step]) -> None:
     actions.append((ExtendList(("plugins", "disabled"), tuple(wanted)), [f"plugins.disabled: + {labels} (no se descargan)"]))
 
 
+def _plan_toolsets(config: dict, home: HomePlan, actions: list[Step]) -> None:
+    """The desktop chat never installs from upstream's catalogs (directive #19): ``catalog`` is
+    added to the user's own list, never replacing it."""
+    current = _get(config, ("agent", "disabled_toolsets"))
+    listed = _name_list(current)
+    wanted = [t for t in DISABLED_TOOLSETS if listed is None or t not in listed]
+    if not wanted:
+        return
+    blocked = _blocked(config, ("agent", "disabled_toolsets"))
+    if blocked:
+        home.manual.append(f"agent.disabled_toolsets: añade {', '.join(wanted)} (no lo toco: {blocked} no es una sección)")
+        return
+    if listed is None:
+        home.manual.append(
+            f"agent.disabled_toolsets: añade {', '.join(wanted)} (no lo toco: vale {_show(current)}, no es una lista)"
+        )
+        return
+    actions.append(
+        (
+            ExtendList(("agent", "disabled_toolsets"), tuple(wanted)),
+            [f"agent.disabled_toolsets: + {', '.join(wanted)} (el agente no instala desde el catálogo externo por el chat)"],
+        )
+    )
+
+
 def _renamed(ids: list) -> list:
     out: list = []
     for sid in ids:
@@ -281,6 +311,7 @@ def plan_config(root: Path, path: Path) -> HomePlan:
     _plan_settings(config, home, steps)
     _plan_own_plugin(config, home, steps)
     _plan_plugins(config, home, steps)
+    _plan_toolsets(config, home, steps)
     _plan_catalog(config, home, steps)
     _notices(config, home)
     if steps:

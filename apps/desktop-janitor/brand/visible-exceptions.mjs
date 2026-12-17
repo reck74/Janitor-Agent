@@ -46,12 +46,6 @@ export const ELECTRON_HERMES_EXCEPTIONS = [
     text: 'Hermes Agent not installed yet; bootstrap required',
     reason: 'Sentinel label of the bootstrap-needed backend: the boot runs the installer instead and only the log records it.'
   },
-  {
-    file: 'electron/main.ts',
-    text: 'hermes gateway restart',
-    reason:
-      'Command label of runGatewayEnsure, used only in its internal errors (`Could not run ${label}`); the sibling label `hermes gateway ensure` heads the messages src/lib/local-gateway-ensure-failure.ts recognises by text.'
-  },
   ...[
     'Skipped: this connection uses the Hermes gateway running on the remote (${…}), ',
     'and Desktop does not stop or restart it. Run `hermes update` on the remote; Desktop reconnects when its gateway is back.',

@@ -5,6 +5,7 @@
 //   node apps/desktop-janitor/scripts/build.mjs --typecheck        # upstream's typecheck over the patched tree
 //   node apps/desktop-janitor/scripts/build.mjs --print-config     # the merged electron-builder config, as JSON
 //   node apps/desktop-janitor/scripts/build.mjs --restore [--force] # undo an interrupted build
+//   node apps/desktop-janitor/scripts/build.mjs --force-unlock [--restore] # drop a lock no build holds (reused pid)
 //   e.g. node apps/desktop-janitor/scripts/build.mjs --install --linux AppImage
 //
 // apps/desktop stays byte-identical to upstream. For the duration of the build
@@ -184,31 +185,74 @@ export function buildLockPath(appDir = APP_DIR) {
   return path.join(appDir, LOCK_FILENAME)
 }
 
-/** The pid recorded in a build lock, or null when it is missing or unreadable. */
-export function readBuildLock(lock) {
+/**
+ * When a process started, as the system records it, or null where it cannot be
+ * read (Linux: /proc/<pid>/stat field 22, clock ticks since boot). A lock keeps
+ * its holder's, so a pid the system handed to another process later is not
+ * taken for the build that wrote the lock.
+ */
+export function processStartTime(pid) {
   try {
-    const pid = JSON.parse(fs.readFileSync(lock, 'utf8')).pid
+    const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8')
+    // The command name (field 2) may hold spaces and parentheses: count after the last «)».
+    const fields = stat.slice(stat.lastIndexOf(')') + 2).split(' ')
 
-    return Number.isInteger(pid) && pid > 0 ? pid : null
+    return fields[19] ?? null
   } catch {
     return null
   }
 }
 
+/** What a build lock says: { pid, start } (start null when unknown), or null when it is missing or unreadable. */
+export function readBuildLock(lock) {
+  try {
+    const { pid, start = null } = JSON.parse(fs.readFileSync(lock, 'utf8'))
+
+    return Number.isInteger(pid) && pid > 0 ? { pid, start: typeof start === 'string' ? start : null } : null
+  } catch {
+    return null
+  }
+}
+
+/** Is the process that wrote `holder` still running? A live pid with another start time is a reused pid. */
+export function lockHolderAlive(holder) {
+  if (!holder || !processAlive(holder.pid)) return false
+
+  const start = holder.start === null ? null : processStartTime(holder.pid)
+
+  return start === null || start === holder.start
+}
+
+const forceUnlockHint = '; if no build is running (the system reused that pid), run `node apps/desktop-janitor/scripts/build.mjs --force-unlock`'
+
+const sleepSync = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
+
+// A takeover guard left by a process that died while clearing an orphan is
+// itself cleared once it is this old (clearing takes milliseconds).
+const TAKEOVER_STALE_MS = 10_000
+
 /**
  * Take the exclusive build lock of appDir. The lock is created atomically with
  * its content (hard link of a written temp file), so it is never seen half
- * written. A lock held by a live process refuses; one whose process is gone is
- * an orphan of a killed build and is cleared. Returns release(), idempotent.
+ * written. A lock held by a live process refuses; one whose process is gone (or
+ * whose pid now belongs to a process started later) is an orphan of a killed
+ * build. Clearing it is serialised by a second exclusive file (the takeover
+ * guard): only its holder may delete the lock, after reading it again, so two
+ * builds that both found the orphan never both end up holding the lock, and a
+ * fresh lock is never deleted for a stale one. Returns release(), idempotent.
  */
-export function acquireBuildLock(appDir = APP_DIR, { log = () => {} } = {}) {
+export function acquireBuildLock(appDir = APP_DIR, { log = () => {}, waitMs = 5_000 } = {}) {
   const lock = buildLockPath(appDir)
-  const temp = `${lock}.${process.pid}.tmp`
+  const guard = `${lock}.takeover`
+  const unique = `${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2)}`
+  const temp = `${lock}.${unique}.tmp`
+  const deadline = Date.now() + waitMs
+  const refuse = holder => new Error(`another Janitor desktop build (pid ${holder.pid}) holds ${lock}: wait for it to finish${forceUnlockHint}`)
 
-  fs.writeFileSync(temp, JSON.stringify({ pid: process.pid, createdAt: new Date().toISOString() }))
+  fs.writeFileSync(temp, JSON.stringify({ pid: process.pid, start: processStartTime(process.pid), createdAt: new Date().toISOString() }))
 
   try {
-    for (let attempt = 0; attempt < 3; attempt += 1) {
+    for (;;) {
       try {
         fs.linkSync(temp, lock)
 
@@ -218,7 +262,7 @@ export function acquireBuildLock(appDir = APP_DIR, { log = () => {} } = {}) {
           if (released) return
           released = true
 
-          if (readBuildLock(lock) === process.pid) fs.rmSync(lock, { force: true })
+          if (readBuildLock(lock)?.pid === process.pid) fs.rmSync(lock, { force: true })
         }
       } catch (error) {
         if (error.code !== 'EEXIST') throw error
@@ -226,22 +270,58 @@ export function acquireBuildLock(appDir = APP_DIR, { log = () => {} } = {}) {
 
       const holder = readBuildLock(lock)
 
-      if (holder === process.pid) throw new Error(`this process already holds ${lock}`)
-      if (holder !== null && processAlive(holder)) {
-        throw new Error(`another Janitor desktop build (pid ${holder}) holds ${lock}: wait for it to finish`)
+      if (holder?.pid === process.pid) throw new Error(`this process already holds ${lock}`)
+      if (lockHolderAlive(holder)) throw refuse(holder)
+      if (Date.now() > deadline) throw new Error(`could not take ${lock}: another build keeps clearing it`)
+
+      // An orphan. Only the holder of the takeover guard may delete it.
+      try {
+        fs.linkSync(temp, guard)
+      } catch (error) {
+        if (error.code !== 'EEXIST') throw error
+
+        const age = Date.now() - (fs.statSync(guard, { throwIfNoEntry: false })?.mtimeMs ?? Date.now())
+
+        if (age > TAKEOVER_STALE_MS && !lockHolderAlive(readBuildLock(guard))) fs.rmSync(guard, { force: true })
+        sleepSync(10)
+        continue
       }
 
-      // Re-read right before removing: never delete a lock a live build just took.
-      if (readBuildLock(lock) === holder) {
-        log(`clearing an orphaned build lock (pid ${holder ?? 'unknown'} is gone)`)
+      try {
+        // Read again under the guard: nobody else may delete the lock now, and nobody can
+        // create one while the orphan occupies its name.
+        const again = readBuildLock(lock)
+
+        if (lockHolderAlive(again)) throw refuse(again)
+
+        log(`clearing an orphaned build lock (pid ${again?.pid ?? 'unknown'} is gone)`)
         fs.rmSync(lock, { force: true })
+      } finally {
+        if (readBuildLock(guard)?.pid === process.pid) fs.rmSync(guard, { force: true })
       }
     }
-
-    throw new Error(`could not take ${lock}`)
   } finally {
     fs.rmSync(temp, { force: true })
   }
+}
+
+/**
+ * `--force-unlock`: drop the build lock whoever holds it, for a lock the
+ * system cannot prove stale (a reused pid where start times are unknown).
+ * Returns what the lock said, or null when there was none.
+ */
+export function forceUnlock(appDir = APP_DIR, { log = () => {} } = {}) {
+  const lock = buildLockPath(appDir)
+  const holder = readBuildLock(lock)
+
+  if (!fs.existsSync(lock)) return null
+
+  fs.rmSync(lock, { force: true })
+  log(
+    `removed ${lock} (pid ${holder?.pid ?? 'unknown'}${holder && lockHolderAlive(holder) ? ', still running: make sure it is not a build' : ''})`
+  )
+
+  return holder ?? { pid: null, start: null }
 }
 
 /**
@@ -255,7 +335,7 @@ export function applyOverlay(appDir = APP_DIR, overlayDir = OVERLAY_DIR, { patch
   const release = acquireBuildLock(appDir, { log })
 
   try {
-    recoverInterrupted(appDir, { journalDir, log })
+    recoverInterrupted(appDir, { journalDir, log, ownerChecked: true })
     const writes = computePatchedFiles(appDir, patches)
 
     for (const [source, target] of OVERLAY_FILES) {
@@ -271,7 +351,7 @@ export function applyOverlay(appDir = APP_DIR, overlayDir = OVERLAY_DIR, { patch
       writes.set(BUILDER_CONFIG, Buffer.from(builderConfigWrapper(builderOverrides), 'utf8'))
     }
 
-    const restore = beginTransaction(appDir, writes, { journalDir, log })
+    const restore = beginTransaction(appDir, writes, { journalDir, log, ownerChecked: true })
 
     return () => {
       try {
@@ -303,8 +383,8 @@ export function pendingBuild(appDir = APP_DIR, journalDir = defaultJournalDir(ap
 
   const holder = readBuildLock(buildLockPath(appDir))
 
-  if (holder !== null && holder !== process.pid && processAlive(holder)) {
-    return `a Janitor desktop build (pid ${holder}) holds ${buildLockPath(appDir)}: wait for it to finish.`
+  if (holder && holder.pid !== process.pid && lockHolderAlive(holder)) {
+    return `a Janitor desktop build (pid ${holder.pid}) holds ${buildLockPath(appDir)}: wait for it to finish${forceUnlockHint}.`
   }
 
   return null
@@ -612,6 +692,11 @@ async function main(argv) {
     console.log(printableConfig(janitorBuilderConfig()))
 
     return 0
+  }
+
+  if (argv.includes('--force-unlock')) {
+    if (!forceUnlock(APP_DIR, { log })) log('no build lock to remove')
+    if (!argv.includes('--restore')) return 0
   }
 
   if (argv.includes('--restore')) {

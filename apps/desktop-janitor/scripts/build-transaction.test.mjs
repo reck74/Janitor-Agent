@@ -16,11 +16,13 @@ import {
   acquireBuildLock,
   applyOverlay,
   buildLockPath,
+  forceUnlock,
   INTERRUPT_SIGNALS,
   LOCK_FILENAME,
   OVERLAY_DIR,
   OVERLAY_FILES,
   pendingBuild,
+  processStartTime,
   restoreInterrupted,
   runCheck
 } from './build.mjs'
@@ -226,6 +228,99 @@ test('(c) --check fails with a clear message while a killed build left its journ
     assert.equal(pendingBuild(appDir), null)
     assert.equal(fs.existsSync(buildLockPath(appDir)), false)
   } finally {
+    fs.rmSync(appDir, { recursive: true, force: true })
+  }
+})
+
+test('(b) a lock whose pid the system reused (another start time) is an orphan', { skip: processStartTime(process.pid) === null && 'process start times are not readable here (/proc)' }, () => {
+  const appDir = simulatedApp()
+
+  try {
+    // process.ppid is alive, but the lock says it started at another moment: a reused pid.
+    fs.writeFileSync(buildLockPath(appDir), JSON.stringify({ pid: process.ppid, start: '1' }))
+    assert.notEqual(processStartTime(process.ppid), '1')
+
+    const logs = []
+    const release = acquireBuildLock(appDir, { log: m => logs.push(m) })
+
+    assert.match(logs.join('\n'), new RegExp(`clearing an orphaned build lock \\(pid ${process.ppid} is gone\\)`))
+    assert.equal(JSON.parse(fs.readFileSync(buildLockPath(appDir), 'utf8')).start, processStartTime(process.pid))
+    release()
+
+    // The same pid with its real start time is a live build: refused, with the way out named.
+    fs.writeFileSync(buildLockPath(appDir), JSON.stringify({ pid: process.ppid, start: processStartTime(process.ppid) }))
+    assert.throws(() => acquireBuildLock(appDir), /another Janitor desktop build .*--force-unlock/)
+  } finally {
+    fs.rmSync(appDir, { recursive: true, force: true })
+  }
+})
+
+test('(b) --force-unlock drops a lock the system cannot prove stale; then a build (or --restore) runs', () => {
+  const appDir = simulatedApp()
+  const before = listing(appDir)
+
+  try {
+    // A live pid with no start time recorded: indistinguishable from a running build.
+    fs.writeFileSync(buildLockPath(appDir), JSON.stringify({ pid: process.ppid }))
+    assert.throws(() => applyOverlay(appDir, OVERLAY_DIR, { patches: [PATCH] }), /--force-unlock/)
+    assert.throws(() => restoreInterrupted(appDir), /--force-unlock/)
+    assert.match(pendingBuild(appDir), /--force-unlock/)
+
+    const logs = []
+
+    assert.equal(forceUnlock(appDir, { log: m => logs.push(m) }).pid, process.ppid)
+    assert.match(logs.join('\n'), /still running: make sure it is not a build/)
+    assert.equal(forceUnlock(appDir), null)
+
+    applyOverlay(appDir, OVERLAY_DIR, { patches: [PATCH] })()
+    assert.deepEqual(listing(appDir), before)
+  } finally {
+    fs.rmSync(appDir, { recursive: true, force: true })
+  }
+})
+
+test('(b) builds racing for one orphaned lock never hold it at the same time', async () => {
+  const appDir = simulatedApp()
+  const dead = Number(spawnSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))'], { encoding: 'utf8' }).stdout)
+  const go = path.join(appDir, '..', `${path.basename(appDir)}.go`)
+  const contender = [
+    `const fs = await import('node:fs')`,
+    `const { acquireBuildLock } = await import(${JSON.stringify(BUILD)})`,
+    `while (!fs.existsSync(${JSON.stringify(go)})) await new Promise(r => setTimeout(r, 1))`,
+    `let release`,
+    `try { release = acquireBuildLock(${JSON.stringify(appDir)}) } catch (e) { process.stdout.write(JSON.stringify({ refused: e.message })); process.exit(0) }`,
+    `const from = Date.now()`,
+    `await new Promise(r => setTimeout(r, 300))`,
+    `const to = Date.now()`,
+    `release()`,
+    `process.stdout.write(JSON.stringify({ from, to }))`
+  ].join('\n')
+
+  try {
+    fs.writeFileSync(buildLockPath(appDir), JSON.stringify({ pid: dead }))
+
+    const runs = Array.from({ length: 6 }, () => {
+      const child = spawn(process.execPath, ['--input-type=module', '-e', contender], { stdio: ['ignore', 'pipe', 'inherit'] })
+      let out = ''
+
+      child.stdout.on('data', chunk => (out += chunk))
+
+      return new Promise(resolve => child.once('exit', () => resolve(JSON.parse(out))))
+    })
+
+    await new Promise(r => setTimeout(r, 300))
+    fs.writeFileSync(go, '')
+
+    const results = await Promise.all(runs)
+    const held = results.filter(r => r.from).sort((a, b) => a.from - b.from)
+
+    assert.ok(held.length >= 1, JSON.stringify(results))
+    for (let i = 1; i < held.length; i += 1) assert.ok(held[i].from >= held[i - 1].to, `two builds held the lock at once: ${JSON.stringify(held)}`)
+    for (const r of results.filter(r => r.refused)) assert.match(r.refused, /another Janitor desktop build/)
+    assert.equal(fs.existsSync(buildLockPath(appDir)), false)
+    assert.deepEqual(fs.readdirSync(appDir).filter(name => name.startsWith(LOCK_FILENAME)), [], 'no claimed or temp lock file left')
+  } finally {
+    fs.rmSync(go, { force: true })
     fs.rmSync(appDir, { recursive: true, force: true })
   }
 })

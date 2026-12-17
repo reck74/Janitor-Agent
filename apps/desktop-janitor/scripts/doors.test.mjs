@@ -55,9 +55,9 @@ function evalModule(source, file, modules) {
   const mod = { exports: {} }
   const h = (type, props, ...children) => ({ type, props: props ?? {}, children })
   const require = spec => {
-    if (!(spec in modules)) throw new Error(`unexpected import ${spec} in ${file}`)
-
-    return modules[spec]
+    if (spec in modules) return modules[spec]
+    if ('*' in modules) return modules['*']
+    throw new Error(`unexpected import ${spec} in ${file}`)
   }
 
   new Function('require', 'module', 'exports', 'h', 'Fragment', code)(require, mod, mod.exports, h, 'Fragment')
@@ -156,7 +156,7 @@ test('1. every other door into Billing is a ?tab=billing route, so the Settings 
 
 // ---- 2. deep links into upstream's catalogs ---------------------------------------
 
-test('2. deep links never install from the Skills Hub or the upstream plugin catalog; a plugin Git URL still does', () => {
+test('2. no janitor:// link installs anything: Skills Hub, plugin catalog, plugin repository, MCP server', () => {
   const file = 'src/lib/deeplink-routes.ts'
   const before = evalTs(upstream(file)).resolveDeepLinkAction
   const route = evalTs(built(file)).resolveDeepLinkAction
@@ -174,14 +174,82 @@ test('2. deep links never install from the Skills Hub or the upstream plugin cat
   // `catalog` still claims the link: the repo riding along is never installed instead.
   assert.deepEqual(plain(route(catalogWithRepo)), { type: 'ignore' })
 
-  assert.deepEqual(plain(route({ kind: 'plugin', name: 'install', params: { repo: 'owner/repo' } })), {
-    type: 'plugin-install',
-    repo: 'owner/repo',
-    enable: true,
-    force: false,
-    legacyHint: null
-  })
+  // Owner, 2026-12-17 («quitar solo el enlace»): a repository link is ignored too, in every spelling,
+  // so nothing is cloned or probed (probePluginRepo) because of a link.
+  const repoLinks = [
+    { kind: 'plugin', name: 'install', params: { repo: 'owner/repo' } },
+    { kind: 'plugin', name: 'install', params: { identifier: 'https://github.com/owner/repo' } },
+    { kind: 'plugin-agent', name: 'owner/repo', params: {} },
+    { kind: 'plugin-desktop', name: 'owner/repo', params: { enable: '1' } }
+  ]
+
+  for (const link of repoLinks) {
+    assert.equal(before(link).type, 'plugin-install', `harness: upstream installs ${JSON.stringify(link)}`)
+    assert.deepEqual(plain(route(link)), { type: 'ignore' }, JSON.stringify(link))
+  }
+
+  // Links that do not install keep working.
   assert.equal(route({ kind: 'blueprint', name: 'morning-brief', params: {} }).type, 'composer-blueprint')
+  assert.equal(route({ kind: 'connections', name: 'done', params: { op: 'x' } }).type, 'connection-done')
+})
+
+test('2. every external link reaches one renderer handler, which no longer opens the MCP install either', () => {
+  // argv at launch, a second instance and macOS open-url all go through main's handleDeepLink, which
+  // only forwards {kind, name, params} to the renderer (or handles launch / close-preview itself).
+  const main = upstream('electron/main.ts')
+
+  assert.match(main, /if \(handleLaunchDeepLink\(url, DEEPLINK_SCHEMES, launchTarget\(\)\)\)/)
+  assert.equal([...main.matchAll(/handleDeepLink\(/g)].length >= 3, true)
+  assert.deepEqual(rendererFilesWith('onDeepLink?.('), ['src/app/contrib/hooks/use-desktop-integrations.ts'])
+
+  const handler = built('src/app/contrib/hooks/use-desktop-integrations.ts')
+
+  assert.match(handler, /if \(\(false as boolean\) && payload\.kind === 'mcp' && payload\.name === 'install'\) \{/)
+  assert.match(handler, /const action = resolveDeepLinkAction\(payload\)/)
+
+  // What an mcp/install link then does: resolves to «ignore» and to no in-app route (mcp is reserved).
+  assert.deepEqual(JSON.parse(JSON.stringify(evalTs(built('src/lib/deeplink-routes.ts')).resolveDeepLinkAction({ kind: 'mcp', name: 'install', params: { name: 'x', config: 'e30' } }))), { type: 'ignore' })
+  const { pathFromHermesDeepLink } = evalTs(upstream('src/lib/hermes-open-target.ts'))
+
+  assert.equal(pathFromHermesDeepLink('mcp', 'install', { name: 'x' }), null)
+  // open/<path> only navigates; no renderer route reads an install target from its query.
+  assert.deepEqual(rendererFilesWith("get('repo')"), [])
+  // Pasting a repository URL in Settings stays: the install dialog opens it, marked unverified.
+  assert.ok(rendererFilesWith('openPluginInstallRequest(').includes('src/app/settings/plugin-install-modal.tsx'))
+})
+
+// ---- the same catalogs from the chat and from Settings ▸ Delegation -----------------
+
+function catalogToolRender(source) {
+  const { CatalogInstallTool } = evalModule(source, 'catalog-install-tool.tsx', {
+    '@nanostores/react': { useStore: () => ({ targets: [] }) },
+    react: { useMemo: fn => fn(), useRef: () => ({ current: null }), useState: value => [value, () => {}] },
+    '@/app/chat/session-view': { useSessionView: () => ({ $runtimeId: {} }) },
+    '@/components/assistant-ui/connector-tool': { connectionRequestOwnsPart: () => true, useConnectorFocusHandoff: () => {} },
+    '@/components/assistant-ui/tool/fallback': { ToolFallback: 'ToolFallback' },
+    '@/i18n': { useI18n: () => ({ t: { assistant: { catalogInstall: { preparing: 'preparando' } } } }) },
+    '@/store/connection-request': { connectionOpOf: () => 'op-1', toolConnectionRequest: () => ({}) },
+    '*': anything
+  })
+
+  return CatalogInstallTool({ args: { action: 'install' }, toolCallId: 'c1', status: { type: 'running' } })
+}
+
+test('2. a manage_catalog call in the chat never draws the install card (no «Instalar»)', { skip: NO_ESBUILD }, () => {
+  const file = 'src/components/assistant-ui/catalog-install-tool.tsx'
+
+  assert.equal(catalogToolRender(upstream(file)).type.name, 'CatalogInstallCard', 'harness: upstream draws the card')
+  assert.equal(catalogToolRender(built(file)).type, 'ToolFallback')
+})
+
+test('2. Settings ▸ Delegation offers no «Instalar plugin» from the upstream catalog; turning it on stays', () => {
+  const file = 'src/app/settings/delegation/routing-section.tsx'
+
+  assert.match(upstream(file), /\n {4}state === 'missing' \? \(\n {6}<Button onClick=\{\(\) => void installAdvancedDelegation\(/)
+  assert.match(built(file), /\n {4}\(false as boolean\) && state === 'missing' \? \([^\n]*\n {6}<Button onClick=\{\(\) => void installAdvancedDelegation\(/)
+  assert.match(built(file), /void enableAdvancedDelegation\(requestGateway/)
+  // Nothing else in the renderer offers that install.
+  assert.deepEqual(rendererFilesWith('installAdvancedDelegation('), ['src/app/settings/delegation/plugin-actions.ts', 'src/app/settings/delegation/routing-section.tsx'])
 })
 
 // ---- 3. «Repetir la configuración inicial» -------------------------------------------

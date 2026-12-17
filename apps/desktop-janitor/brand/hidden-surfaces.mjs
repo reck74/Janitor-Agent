@@ -104,8 +104,18 @@ export const HIDDEN_SURFACE_PATCHES = [
   // Hub (installHubSkill) and janitor://plugin/install?catalog=… resolved a name
   // in upstream's curated catalog (backend plugins.catalog.lookup): both are
   // ignored now. A `catalog` param still claims the link outright, so a `repo`
-  // riding along is never installed instead. plugin/install?repo=… (a Git URL
-  // the user confirms) stays, as the Capabilities management actions do.
+  // riding along is never installed instead.
+  //
+  // Owner decision 2026-12-17 («quitar solo el enlace»): no janitor:// link
+  // installs anything. plugin/install?repo=… and its legacy plugin-agent/ and
+  // plugin-desktop/ forms are ignored too, so a link never makes the app clone or
+  // probe a repository (probePluginRepo), and mcp/install?… no longer opens the
+  // MCP install dialog. Every external link (argv at launch, second instance,
+  // macOS open-url) reaches the renderer through the same handler
+  // (use-desktop-integrations.ts → resolveDeepLinkAction); `open/<path>` only
+  // navigates to an in-app route, and no route installs from its parameters.
+  // Installing a plugin by pasting a repository URL in Settings (marked
+  // «sin verificar») stays.
   {
     id: 'P18-no-catalog-deep-link',
     purpose: 'Deep link plugin/install?catalog=…: ignored (upstream curated catalog, directive #19)',
@@ -127,6 +137,85 @@ export const HIDDEN_SURFACE_PATCHES = [
       "    return (false as boolean) && payload.name === 'install' && identifier && identifier === identifier.trim()\n" +
       "      ? { type: 'skill-install', identifier }\n" +
       "      : { type: 'ignore' }\n",
+    count: 1
+  },
+
+  {
+    id: 'P18-no-plugin-repo-deep-link',
+    purpose: 'Deep link plugin/install?repo=…: ignored (owner, 2026-12-17: no link installs; pasting a URL in Settings stays)',
+    file: 'src/lib/deeplink-routes.ts',
+    find: "  if (payload.kind === 'plugin' && payload.name === 'install' && repo) {\n",
+    replace:
+      '  // Janitor build (owner, 2026-12-17): no janitor:// link installs a plugin.\n' +
+      "  if ((false as boolean) && payload.kind === 'plugin' && payload.name === 'install' && repo) {\n",
+    count: 1
+  },
+  {
+    id: 'P18-no-plugin-agent-deep-link',
+    purpose: 'Legacy deep link plugin-agent/<repo>: ignored (owner, 2026-12-17)',
+    file: 'src/lib/deeplink-routes.ts',
+    find: "  if (payload.kind === 'plugin-agent' && repo) {\n",
+    replace: "  if ((false as boolean) && payload.kind === 'plugin-agent' && repo) { // Janitor build: no link installs\n",
+    count: 1
+  },
+  {
+    id: 'P18-no-plugin-desktop-deep-link',
+    purpose: 'Legacy deep link plugin-desktop/<repo>: ignored (owner, 2026-12-17)',
+    file: 'src/lib/deeplink-routes.ts',
+    find: "  if (payload.kind === 'plugin-desktop' && repo) {\n",
+    replace: "  if ((false as boolean) && payload.kind === 'plugin-desktop' && repo) { // Janitor build: no link installs\n",
+    count: 1
+  },
+  {
+    id: 'P18-no-mcp-install-deep-link',
+    purpose: 'Deep link mcp/install?…: no MCP install dialog from a link (no janitor:// link installs anything)',
+    file: 'src/app/contrib/hooks/use-desktop-integrations.ts',
+    find: "      if (payload.kind === 'mcp' && payload.name === 'install') {\n",
+    replace:
+      '      // Janitor build (F10-52): no janitor:// link installs anything; `mcp` is a reserved kind,\n' +
+      '      // so the link then resolves to «ignore» and no navigation.\n' +
+      "      if ((false as boolean) && payload.kind === 'mcp' && payload.name === 'install') {\n",
+    count: 1
+  },
+
+  // ---- the same catalogs from the chat (F10-52) ------------------------------
+  // The seed switches the desktop chat's `catalog` toolset off (manage_catalog:
+  // search + install from upstream's Skills Hub and plugin catalog;
+  // assets/janitor/config.yaml agent.disabled_toolsets, layout v3 for existing
+  // homes). Should a home still have it, its approval card is never drawn: the
+  // call shows as a plain tool row, with no «Instalar».
+  {
+    id: 'P18-no-catalog-install-card',
+    purpose: 'Chat: a manage_catalog call never draws the install approval card (no «Instalar» from upstream catalogs)',
+    file: 'src/components/assistant-ui/catalog-install-tool.tsx',
+    find: '  if (opens && request && connectionRequestOwnsPart(props, request)) {\n',
+    replace:
+      '  // Janitor build (F10-52): no install from upstream\'s catalogs from the chat (directive #19).\n' +
+      '  if ((false as boolean) && opens && request && connectionRequestOwnsPart(props, request)) {\n',
+    count: 1
+  },
+  {
+    id: 'P18-no-catalog-install-spinner',
+    purpose: 'Chat: a running manage_catalog call is a plain tool row too (no «preparing» card waiting for an approval)',
+    file: 'src/components/assistant-ui/catalog-install-tool.tsx',
+    find: "  if (props.result !== undefined || props.status?.type !== 'running') {\n    return <ToolFallback {...props} />\n",
+    replace:
+      "  if ((true as boolean) || props.result !== undefined || props.status?.type !== 'running') {\n" +
+      '    return <ToolFallback {...props} />\n',
+    count: 1
+  },
+
+  // ---- Settings ▸ Delegation: «Instalar plugin» (F10-52) -----------------------
+  // It looked Advanced Delegation up in upstream's plugin catalog and opened its
+  // install. Turning it on (installed but off) and restarting stay.
+  {
+    id: 'P18-no-delegation-catalog-install',
+    purpose: 'Settings ▸ Delegation: no «Instalar plugin» button (it installs from upstream\'s plugin catalog)',
+    file: 'src/app/settings/delegation/routing-section.tsx',
+    find: "    state === 'missing' ? (\n      <Button onClick={() => void installAdvancedDelegation(owner, r.installUnavailable)} size=\"sm\" variant=\"outline\">\n",
+    replace:
+      "    (false as boolean) && state === 'missing' ? ( // Janitor build: no install from upstream's catalog\n" +
+      '      <Button onClick={() => void installAdvancedDelegation(owner, r.installUnavailable)} size="sm" variant="outline">\n',
     count: 1
   },
 

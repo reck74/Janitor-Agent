@@ -90,6 +90,7 @@ def test_the_migration_carries_exactly_what_the_seed_gives_a_new_home():
             node = node[key]
         assert node == value, path
     assert list(v3.REFUSED_PLUGINS) == seed["plugins"]["disabled"]
+    assert list(v3.DISABLED_TOOLSETS) == seed["agent"]["disabled_toolsets"]
     assert seed["skills"]["project_discovery"] is False  # the seed's; v3 only reports it
     assert LAYOUT_VERSION == v3.VERSION
 
@@ -111,6 +112,7 @@ def test_hand_edited_config_gets_the_keys_and_keeps_every_other_byte(home):
     assert config["plugins"]["auto_update_check_hours"] == 0
     assert config["plugins"]["install_defaults"] is False  # no default plugin, also a future one
     assert config["plugins"]["disabled"] == ["spotify", *v3.REFUSED_PLUGINS]
+    assert config["agent"] == {"disabled_toolsets": ["catalog"]}  # no manage_catalog in the desktop chat
     # Comments stay next to what they describe: the escritorio block still opens desktop:,
     # and the closing note is still the last line.
     assert "# ---- escritorio ----\ndesktop:\n" in after
@@ -520,3 +522,48 @@ def test_a_broken_profile_never_leaves_the_other_homes_without_their_catalog(hom
     assert str(broken / "config.yaml") in text and "otro proceso" not in text
     assert str(renamed) in text  # waits for the migration: the catalog would drop `docx`
     assert read_layout_version(home) == 2
+
+
+@pytest.mark.parametrize(
+    ("written", "expected"),
+    [
+        pytest.param("agent:\n  disabled_toolsets:\n    - browser  # mío\n", ["browser", "catalog"], id="user-list-kept"),
+        pytest.param("agent:\n  disabled_toolsets: []\n", ["catalog"], id="empty-list"),
+        pytest.param("agent:\n  max_turns: 60\n", ["catalog"], id="agent-without-the-key"),
+    ],
+)
+def test_catalog_toolset_is_added_to_the_users_list_without_removing_anything(home, written, expected):
+    """Directive #19 (F10-52): the desktop chat's ``manage_catalog`` (upstream's Skills Hub and plugin
+    catalog) is switched off in existing homes too; whatever the user disabled stays disabled."""
+    path = home / "config.yaml"
+    path.write_text(written, encoding="utf-8")
+
+    report = _run(home)
+
+    if "[]" not in written:  # an empty flow list is rewritten as a block list; anything else only grows
+        _only_insertions(written, path.read_text(encoding="utf-8"))
+    assert _config(path)["agent"]["disabled_toolsets"] == expected
+    assert "agent.disabled_toolsets: + catalog" in report
+    assert "agent.disabled_toolsets" not in _run(home)  # a second run has nothing left to add
+
+
+def test_catalog_toolset_already_disabled_is_left_alone(home):
+    written = "agent:\n  disabled_toolsets: [catalog, browser]\n"
+    path = home / "config.yaml"
+    path.write_text(written, encoding="utf-8")
+
+    report = _run(home)
+
+    assert _config(path)["agent"]["disabled_toolsets"] == ["catalog", "browser"]
+    assert "disabled_toolsets" not in report
+
+
+def test_a_disabled_toolsets_that_is_not_a_list_is_reported_not_rewritten(home):
+    written = "agent:\n  disabled_toolsets: browser\n"
+    path = home / "config.yaml"
+    path.write_text(written, encoding="utf-8")
+
+    report = _run(home)
+
+    assert _config(path)["agent"]["disabled_toolsets"] == "browser"
+    assert "a mano: agent.disabled_toolsets: añade catalog" in report
