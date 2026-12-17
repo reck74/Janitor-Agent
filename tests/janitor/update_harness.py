@@ -46,7 +46,7 @@ class Repo:
         path = self.seed / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content, encoding="utf-8")
-        git(self.seed, "add", ".")
+        git(self.seed, "add", "-f", "--", name)  # -f: a published path may be one users ignore
         git(self.seed, "commit", "-q", "-m", message)
         git(self.seed, "push", "-q", "-f", str(self.origin), f"{branch}:{branch}")
         return git(self.seed, "rev-parse", "HEAD")

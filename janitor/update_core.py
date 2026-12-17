@@ -48,6 +48,7 @@ import contextlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -1360,10 +1361,66 @@ class _Updater:
         _git(root, "switch", "-C", branch, "HEAD", check=True)
         _git(root, "branch", f"--set-upstream-to=origin/{branch}", branch)
 
+    def _set_aside_overwritten(self, dest: str) -> None:
+        """Before the checkout moves to ``dest``: what is on disk, untracked (ignored ones
+        included), at a path ``dest`` starts to track -- or at a path in the way of one (an
+        ignored directory where ``dest`` puts a file, a file where it puts a directory) -- is
+        moved to ``<git dir>/janitor-rescue/<run>/``, recorded in the transaction first.
+        git treats ignored files as disposable and a move would overwrite them unsaved; an
+        ignored file ``dest`` does not touch stays where it is."""
+        assert self.tx is not None
+        root, head = self.root, _head(self.root)
+        if not head or head == dest:
+            return
+        listing = _git(root, "diff", "--name-only", "-z", "--no-renames", "--diff-filter=A", head, dest, check=True)
+        at_risk: set[str] = set()
+        for rel in (p for p in listing.stdout.split("\0") if p):
+            parts = rel.split("/")
+            for depth in range(1, len(parts)):
+                prefix = "/".join(parts[:depth])
+                path = root / prefix
+                if (path.is_symlink() or (path.exists() and not path.is_dir())) and \
+                        not _git_ok(root, "cat-file", "-e", f"{head}:{prefix}"):
+                    at_risk.add(prefix)
+                    break
+            else:
+                if (root / rel).exists() or (root / rel).is_symlink():
+                    at_risk.add(rel)
+        if not at_risk:
+            return
+        rescue = _git_dir(root) / "janitor-rescue" / self.run_id
+        for rel in sorted(at_risk):
+            copy = rescue / rel
+            while copy.exists() or copy.is_symlink():
+                copy = copy.with_name(copy.name + ".otra")
+            self._save(rescued=[*(self.tx.get("rescued") or []), {"path": rel, "copy": str(copy)}])
+            copy.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(root / rel), str(copy))
+            _say(f"  ℹ {rel} (no lo sigue git) choca con la versión de destino: lo aparté en {copy}.")
+            _say(f"    Para recuperarlo: mv {copy} {root / rel}  (si esa versión trae el suyo, compáralos antes)")
+
+    def _put_back_set_aside(self) -> None:
+        """After a rollback: what ``_set_aside_overwritten`` moved goes back where it was,
+        when nothing occupies that path now; otherwise it stays in the rescue folder, named."""
+        assert self.tx is not None
+        kept = []
+        for item in self.tx.get("rescued") or []:
+            copy, original = Path(item["copy"]), self.root / item["path"]
+            if not (copy.exists() or copy.is_symlink()):
+                continue
+            if original.exists() or original.is_symlink():
+                kept.append(item)
+                _say(f"  ℹ {item['path']} sigue apartado en {copy}: en su sitio hay otro archivo.")
+                continue
+            original.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(copy), str(original))
+        self._save(rescued=kept)
+
     def _move(self, target: str) -> bool:
         assert self.tx is not None  # recorded by _begin (or _resolve_pending) before any step
         root = self.root
         _say("→ Instalando la versión nueva...")
+        self._set_aside_overwritten(target)
         if _git_ok(root, "merge", "--ff-only", target):
             return True
         _say("  ⚠ La copia local del motor se desvió de la oficial: se reemplaza por la versión oficial...")
@@ -1416,6 +1473,7 @@ class _Updater:
         head = _head(root)
         self._rescue("rollback-head", head, pre)
         self._rescue("rollback-tip", _git_out(root, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}"), pre)
+        self._set_aside_overwritten(pre)
         if _symbolic_head(root) == f"refs/heads/{branch}":
             result = _git(root, "reset", "--hard", pre) if head != pre else None
         else:
@@ -1470,6 +1528,7 @@ class _Updater:
             _say("  No se pudieron apartar tus cambios locales: no se tocó el código.")
             git_ok = False
         if git_ok:
+            self._put_back_set_aside()
             problems, known_selection = self._verify_previous()
             stashes = list(reversed(tx.get("stashes") or []))
             if _apply_stashes(root, stashes):

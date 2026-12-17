@@ -695,3 +695,70 @@ def test_a_step_past_its_time_limit_is_killed_with_everything_it_started(tmp_pat
     wait_until(lambda: not Path(f"/proc/{grandchild}").exists()
                or "Z" in Path(f"/proc/{grandchild}/stat").read_text().split()[2],
                timeout=10, what="the step's own child to die with it")
+
+
+# -- round 4 (review F10-52, X2): ignored files a move would overwrite ---------------------
+
+
+def _set_aside(repo, text: str) -> bool:
+    """``text`` is in a file the update moved to its rescue folder under the git dir."""
+    rescue = repo.root / ".git" / "janitor-rescue"
+    return rescue.is_dir() and any(
+        p.is_file() and text in p.read_text(encoding="utf-8", errors="replace") for p in rescue.rglob("*"))
+
+
+def _global_ignore(env, *patterns: str) -> None:
+    base, _home = env
+    excludes = base / "excludes"
+    excludes.write_text("".join(f"{p}\n" for p in patterns), encoding="utf-8")
+    (base / "gitconfig").write_text(f"[core]\n\texcludesFile = {excludes}\n", encoding="utf-8")
+
+
+def test_a_globally_ignored_file_the_new_version_starts_tracking_is_set_aside(repo, children, env, capsys):
+    _global_ignore(env, ".envrc")
+    (repo.root / ".envrc").write_text("export SECRETO=1\n", encoding="utf-8")
+    new = repo.publish(".envrc", "# el del proyecto\n", "track .envrc")
+
+    assert update("--keep-stash") == 0
+
+    assert repo.head() == new
+    assert (repo.root / ".envrc").read_text(encoding="utf-8") == "# el del proyecto\n"
+    assert _set_aside(repo, "SECRETO=1")
+    assert ".envrc" in capsys.readouterr().out
+
+
+def test_a_file_ignored_by_the_repository_is_set_aside_too(repo, children):
+    repo.publish(".gitignore", "config.local\n", "ignore")
+    git(repo.root, "pull", "-q", "--ff-only")
+    (repo.root / "config.local").write_text("clave=mia\n", encoding="utf-8")
+    repo.publish("config.local", "clave=del-proyecto\n", "track it")
+
+    assert update() == 0
+
+    assert _set_aside(repo, "clave=mia")
+
+
+def test_a_rollback_puts_a_set_aside_ignored_file_back(repo, children, env):
+    _global_ignore(env, ".envrc")
+    pre = repo.head()
+    (repo.root / ".envrc").write_text("export SECRETO=1\n", encoding="utf-8")
+    new = repo.publish(".envrc", "# el del proyecto\n", "track .envrc")
+    children.fail["sync"] = lambda head: head == new
+
+    assert update() == 1
+
+    assert repo.head() == pre
+    assert (repo.root / ".envrc").read_text(encoding="utf-8") == "export SECRETO=1\n"
+
+
+def test_an_ignored_directory_where_the_new_version_puts_a_file_is_set_aside(repo, children, env):
+    _global_ignore(env, "cache/")
+    (repo.root / "cache").mkdir()
+    (repo.root / "cache" / "datos.bin").write_text("datos-del-usuario\n", encoding="utf-8")
+    new = repo.publish("cache", "ahora es un archivo\n", "cache file")
+
+    assert update() == 0
+
+    assert repo.head() == new
+    assert (repo.root / "cache").read_text(encoding="utf-8") == "ahora es un archivo\n"
+    assert _set_aside(repo, "datos-del-usuario")
