@@ -229,11 +229,25 @@ def _catalog_blocker(home: Path) -> Optional[str]:
     return None
 
 
+def _ensure_profiles(root: Path) -> list[str]:
+    """Every profile of ``root`` a Janitor agent (:mod:`janitor.profile_ensure`), under the
+    caller's lock: what it did goes to stderr, what it could not do comes back as notes."""
+    try:
+        from janitor.profile_ensure import ensure_profiles
+
+        report = ensure_profiles(root)
+    except Exception as exc:  # health: allow BLE001 -- the launcher must start; the next start retries
+        return [f"no pude revisar los agentes de {root}: {exc}"]
+    for line in report.lines:
+        print(line, file=sys.stderr)
+    return report.failed
+
+
 def migrate_and_apply_catalog(homes: list[Path], root: Optional[Path] = None, *,
                               wait: Optional[float] = None) -> list[str]:
-    """The layout migration, then the Janitor skill catalog of each of ``homes``, every
-    catalog rewrite under the home's lock. Returns what the user should be told (empty: all
-    done).
+    """The layout migration, then every profile a Janitor agent (:func:`_ensure_profiles`,
+    only once the layout is current), then the Janitor skill catalog of each of ``homes``, every rewrite under the home's lock.
+    Returns what the user should be told (empty: all done).
 
     * Another process holds the lock (migrating, or applying the catalog): nothing is
       applied this time; the next start or update does it.
@@ -253,6 +267,8 @@ def migrate_and_apply_catalog(homes: list[Path], root: Optional[Path] = None, *,
     with MigrationLock(root, wait=limit) as lock:
         if not lock.acquired:
             return [*notes, "otro proceso estaba usando el home; el catálogo de skills se aplica en el próximo arranque"]
+        if outcome is None:  # a home still behind its layout is the migration's first (with its backup)
+            notes += _ensure_profiles(root)
         for home in homes:
             blocker = None if outcome is None else _catalog_blocker(home)
             if blocker:

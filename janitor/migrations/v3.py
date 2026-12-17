@@ -295,8 +295,14 @@ def _render(home: HomePlan, text: str, config: dict, steps: list[Step]) -> None:
     home.new = new_text.encode("utf-8")
 
 
-def plan_config(root: Path, path: Path) -> HomePlan:
-    original = path.read_bytes()
+#: Planner run after this step's own by :func:`plan_config` (``janitor.profile_ensure`` adds
+#: the seed's settings to an agent upstream created): it sees the config and the steps so far.
+Planner = Callable[[dict, HomePlan, list[Step]], None]
+
+
+def plan_config(root: Path, path: Path, *, extra: Optional[Planner] = None) -> HomePlan:
+    """What v3 does to ``path`` (a missing file reads as an empty config), plus ``extra``."""
+    original = path.read_bytes() if path.is_file() else b""
     home = HomePlan(root=root, path=path, original=original)
     try:
         text = original.decode("utf-8")
@@ -313,7 +319,9 @@ def plan_config(root: Path, path: Path) -> HomePlan:
     _plan_plugins(config, home, steps)
     _plan_toolsets(config, home, steps)
     _plan_catalog(config, home, steps)
-    _notices(config, home)
+    if extra is not None:
+        extra(config, home, steps)
+    _notices(yaml_edit.apply_plain(config, [action for action, _ in steps]), home)
     if steps:
         _render(home, text, config, steps)
     return home

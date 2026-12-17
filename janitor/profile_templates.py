@@ -374,6 +374,9 @@ def provision_profile(profile: Path, root: Path, template: str, soul: str, overr
     skin_dst = profile / "skins" / SKIN_FILE
     skin_dst.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(skin_src if skin_src.is_file() else ASSETS_ROOT / SKIN_FILE, skin_dst)
+    from janitor.profile_ensure import mark_done
+
+    mark_done(profile)  # born with Janitor's setup: the start-up pass never revisits it
     return config
 
 
