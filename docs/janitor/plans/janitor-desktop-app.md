@@ -613,6 +613,20 @@ como «no verificada en equipo real»); macOS x64 compilado en un runner arm64 e
 la CI corre con `PYTHONUTF8=1` y puede tapar errores de codificación en Windows; GitHub a veces no
 asigna runner de macOS.
 
+### Fase 10 — Sincronización con upstream: salto a Hermes v1.0.4 (aprobada por el dueño, 2026-12-12)
+
+Plan y tablero propios en [`sincronizacion-upstream-v1.md`](sincronizacion-upstream-v1.md)
+(tareas F10-00 a F10-64). **Aprobada el 2026-12-12**; las decisiones del dueño están en su
+sección 3.1 (instalación como hoy sobre `pm`; reinstalar sobre el mismo home; versión de
+corte `0.21.5-janitor.7`; Linux, Windows y macOS arm64 a la vez; arranque al iniciar sesión;
+Webapp visible y apagada). La base es la `0.21.5-janitor.6`; después se pausan las
+publicaciones hasta terminar el salto, y las tareas decididas sin implementar (F1-34, F8-27
+a F8-30) se hacen sobre la base nueva. La `.6` se publicó el 2026-12-12 y la etapa 0
+empezó el 2026-12-14 (cron del sync pausado). Ese día el dueño cambió el objetivo a `v1.0.4`.
+`main` sigue en Hermes `v2026.9.24`, 44.826 commits por detrás de `v1.0.2`; el sync
+semanal lleva dos corridas en conflicto (issues #115 y #124). Mientras esta fase esté
+abierta, un parche de marca nuevo contra `apps/desktop/` es trabajo que habrá que rehacer.
+
 ### Después
 Windows y macOS (firma de código). WhatsApp como canal.
 

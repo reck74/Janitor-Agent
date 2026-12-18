@@ -12,9 +12,10 @@ name: 🔄 Upstream Sync (NousResearch/hermes-agent)
 # `publish` holds PAT_WORKFLOW (pushing a branch that changes workflows needs
 # it) and only runs git/gh on the fork's own main plus that bundle.
 
+# The weekly schedule is paused while the fork jumps to upstream v1.x (plan
+# docs/janitor/plans/sincronizacion-upstream-v1.md, task F10-01): until that
+# lands every run ends in the same conflict issue. F10-60 restores it.
 on:
-  schedule:
-    - cron: '0 0 * * 1'
   workflow_dispatch:
 
 permissions:
