@@ -127,7 +127,7 @@ export function builtLiterals(appDir, patches, root) {
     const file = path.relative(appDir, full).split(path.sep).join('/')
 
     if (!isShippedSource(file)) continue
-    const source = (patched.get(file) ?? fs.readFileSync(full)).toString('utf8')
+    const source = (patched.get(file) ?? fs.readFileSync(full)).toString('utf8').replace(/\r\n/g, '\n')
 
     for (const literal of classifyLiterals(source, { jsx: file.endsWith('.tsx') }).values) {
       out.push({
@@ -322,7 +322,7 @@ export function rendererLiterals(appDir, patches) {
     if (isOtherLocaleCatalog(literal.file) || OTHER_LOCALE_PATH.test(literal.path)) continue
 
     if (!ranges.has(literal.file)) {
-      const source = (patched.get(literal.file) ?? fs.readFileSync(path.join(appDir, literal.file))).toString('utf8')
+      const source = (patched.get(literal.file) ?? fs.readFileSync(path.join(appDir, literal.file))).toString('utf8').replace(/\r\n/g, '\n')
 
       ranges.set(literal.file, { source, list: otherLocaleRanges(source, { jsx: literal.file.endsWith('.tsx') }) })
     }
@@ -376,7 +376,7 @@ export function catalogNous(appDir, patches) {
   const out = []
 
   for (const file of CATALOG_FILES) {
-    const source = (patched.get(file) ?? fs.readFileSync(path.join(appDir, file))).toString('utf8')
+    const source = (patched.get(file) ?? fs.readFileSync(path.join(appDir, file))).toString('utf8').replace(/\r\n/g, '\n')
     const scope = CATALOG_SCOPES[file]
 
     for (const literal of scopedValues(source, scope)) {

@@ -39,7 +39,7 @@ import {
 
 const patches = allPatches()
 const builtFiles = computePatchedFiles(APP_DIR, patches)
-const built = file => (builtFiles.get(file) ?? fs.readFileSync(path.join(APP_DIR, file))).toString('utf8')
+const built = file => (builtFiles.get(file) ?? fs.readFileSync(path.join(APP_DIR, file))).toString('utf8').replace(/\r\n/g, '\n')
 
 // ---- the two scans over the real tree ----------------------------------------
 

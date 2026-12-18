@@ -19,6 +19,7 @@
 //     brand/inventory/thrown-errors.tsv), Electron role menu items (labelled
 //     by Electron itself).
 
+import { PLUGIN_DESCRIPTION_PATCHES } from './plugin-descriptions.mjs'
 import { RENDERER_COPY, RENDERER_COPY_BY_HAND } from './renderer-copy.mjs'
 
 export const LITERALS = {
@@ -778,7 +779,7 @@ export const LITERALS = {
 
 // F10-49b: renderer copy written straight into components (brand/renderer-copy.mjs),
 // appended after this file's own entries for the same file.
-for (const table of [RENDERER_COPY, RENDERER_COPY_BY_HAND]) {
+for (const table of [RENDERER_COPY, RENDERER_COPY_BY_HAND, PLUGIN_DESCRIPTION_PATCHES]) {
   for (const [file, entries] of Object.entries(table)) LITERALS[file] = [...(LITERALS[file] ?? []), ...entries]
 }
 

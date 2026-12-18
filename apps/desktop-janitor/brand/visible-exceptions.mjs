@@ -146,7 +146,7 @@ export const RENDERER_BRAND_EXCEPTIONS = []
 
 const FREE_TIER = 'Nous free tier: the seed turns guests off (nous.guest: false) and the free tier is hidden (plan 2.2, P9).'
 const NOUS_PROVIDER =
-  'Only with Nous Portal chosen as the model or tool provider, which stays visible as one more provider (owner decision, directive #8).'
+  'Only with Nous Portal chosen as the model or tool provider, which stays visible as one more provider (directive #8; toolsets, Pro models and the credits notice confirmed visible by the owner, 2026-12-18).'
 
 // «Nous» in the Spanish catalogs (scripts/visible-text.mjs catalogNous), by key prefix.
 export const CATALOG_NOUS_EXCEPTIONS = [
