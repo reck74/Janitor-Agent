@@ -4,7 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
 
-import { buildSmokeEnv, checkFirstScreen, keepSandboxLogs, launchArgs } from './smoke-packaged.mjs'
+import { buildSmokeEnv, checkFirstScreen, keepSandboxLogs, launchArgs, prepareSandbox } from './smoke-packaged.mjs'
 
 const INSTALL_SCREEN = 'Configurar Janitor\nInstalar Janitor localmente\nSe instalará en /tmp/x/home/.janitor/hermes-agent'
 
@@ -80,4 +80,24 @@ test('first screen: Hermes in visible text, English, wrong title or no first scr
   assert.equal(fails({ lang: 'en' }).length, 1)
   assert.equal(fails({ title: 'Hermes' }).length, 1)
   assert.equal(fails({ text: 'Cargando…' }).length, 1)
+})
+
+// Windows: Electron resolves userData from the shell's known folders, expanded from the
+// environment; an AppData folder that does not exist made the packaged app die at load with
+// «Failed to get 'userData' path» (F10-57, Windows smoke). Every folder the sandbox env names
+// exists before the app starts.
+test('the sandbox profile exists on disk before the app starts, AppData included on Windows', () => {
+  for (const platform of ['win32', 'linux']) {
+    const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'janitor-smoke-sandbox-'))
+
+    try {
+      const env = buildSmokeEnv({ PATH: '/usr/bin' }, sandbox, platform)
+      prepareSandbox(env, platform)
+      const keys = ['HOME', 'HERMES_DESKTOP_USER_DATA_DIR', 'TMPDIR']
+      if (platform === 'win32') keys.push('USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'TEMP', 'TMP')
+      for (const key of keys) assert.ok(fs.statSync(env[key]).isDirectory(), `${platform}: ${key}=${env[key]}`)
+    } finally {
+      fs.rmSync(sandbox, { recursive: true, force: true })
+    }
+  }
 })

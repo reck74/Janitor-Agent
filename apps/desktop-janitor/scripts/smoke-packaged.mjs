@@ -113,6 +113,23 @@ export function keepSandboxLogs(sandbox, outDir) {
   return kept
 }
 
+/**
+ * The sandbox `env` points the app at, created on disk. On Windows that includes the profile's
+ * AppData\Roaming and AppData\Local: Electron resolves `appData` (and with it `userData`) through
+ * the shell's known folders, which expand %USERPROFILE%/%APPDATA% and fail for a folder that does
+ * not exist — the app then dies at load with «Failed to get 'userData' path» (upstream's favicon
+ * cache reads it at module level). A real profile always has them; the sandbox must too.
+ */
+export function prepareSandbox(env, platform = process.platform) {
+  const keys = ['HOME', 'HERMES_DESKTOP_USER_DATA_DIR', 'TMPDIR']
+  if (platform === 'win32') keys.push('USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'TEMP', 'TMP')
+  const dirs = [...new Set(keys.map(key => env[key]).filter(Boolean))]
+
+  for (const dir of dirs) fs.mkdirSync(dir, { recursive: true })
+
+  return dirs
+}
+
 /** Branding and language checks on the first screen. Returns a list of failures. */
 export function checkFirstScreen({ title, lang, text }) {
   const failures = []
@@ -146,7 +163,8 @@ async function main(executable, outDir) {
 
   fs.mkdirSync(outDir, { recursive: true })
   const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'janitor-smoke-'))
-  for (const dir of ['home', 'user-data', 'tmp']) fs.mkdirSync(path.join(sandbox, dir), { recursive: true })
+  const env = buildSmokeEnv(process.env, sandbox)
+  prepareSandbox(env)
 
   const log = message => {
     const line = `[${new Date().toISOString()}] ${message}`
@@ -172,7 +190,7 @@ async function main(executable, outDir) {
     app = await _electron.launch({
       executablePath: executable,
       args: launchArgs(process.platform, path.join(outDir, 'electron.log')),
-      env: buildSmokeEnv(process.env, sandbox),
+      env,
       timeout: 120_000
     })
 

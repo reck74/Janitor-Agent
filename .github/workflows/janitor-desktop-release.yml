@@ -507,6 +507,9 @@ jobs:
             $env:USERPROFILE = $home2; $env:HOME = $home2
             $env:APPDATA = Join-Path $home2 'AppData\Roaming'; $env:LOCALAPPDATA = Join-Path $home2 'AppData\Local'
             $env:TEMP = Join-Path $sandbox 'tmp'; $env:TMP = $env:TEMP
+            # Like smoke-packaged.mjs (prepareSandbox): Electron resolves userData through
+            # the known folders, which fail for an AppData folder that does not exist.
+            New-Item -ItemType Directory -Force -Path $env:APPDATA, $env:LOCALAPPDATA | Out-Null
             $env:HERMES_HOME = Join-Path $home2 '.janitor'
             $env:HERMES_DESKTOP_USER_DATA_DIR = Join-Path $sandbox 'user-data'
             $env:ELECTRON_ENABLE_LOGGING = '1'
