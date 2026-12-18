@@ -186,7 +186,9 @@ export function appUpdatePatches(publicKeyPem = readUpdatePublicKey()) {
         '    publishedVersion: string | null\n' +
         '    needsApp: boolean\n' +
         '    error: string | null\n' +
-        '  }\n',
+        '  }\n' +
+        '  /** Janitor build (F10-35): the engine refused this target, it needs a reinstall. */\n' +
+        '  janitorReinstall?: boolean\n',
       count: 1
     },
     {
@@ -220,6 +222,9 @@ export function appUpdatePatches(publicKeyPem = readUpdatePublicKey()) {
         '      onClick: () => {\n        snoozeUpdateToast()\n        openUpdateOverlayFor(target)\n      }\n    },\n',
       replace:
         '  if ($updateApply.get().applying) {\n    return\n  }\n\n' +
+        '  // Janitor build (F10-35): this target was refused (it needs a reinstall): no notice,\n' +
+        '  // no unattended start; the button in Ajustes still runs it and shows the refusal.\n' +
+        '  if (status.janitorReinstall) {\n    return\n  }\n\n' +
         '  // Janitor build (P22): the user chose not to be asked.\n' +
         "  if (target === 'client' && $janitorAutoUpdate.get() && !janitorAutoUpdateStarted) {\n" +
         '    janitorAutoUpdateStarted = true\n' +

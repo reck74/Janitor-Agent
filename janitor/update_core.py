@@ -10,9 +10,11 @@ Aligned with the official Hermes ``_cmd_update_impl`` in
 The 12-step pipeline:
 
   1. Hangup protection (captures IO state for restore on exit)
-  2. Pre-update backup (optional via ``_run_pre_update_backup``)
-  3. Discard npm lockfile / CRLF churn, then fetch + branch detection +
-     auto-stash + branch switch
+  2. Update lock (``hermes_cli.update_lock``)
+  3. Fetch, then the install-line check (F10-35: a release of a later line
+     is refused with exit 2 before anything on disk changes), then the
+     pre-update backup, npm lockfile / CRLF churn cleanup, branch detection,
+     auto-stash and branch switch
   4. Behind-count: if HEAD == origin/branch, skip pull/deps/lazy refresh
      and continue to step 8 (Node repair) for the "already up to date" path.
   5. Pull with ``--ff-only`` fallback to ``reset --hard origin/<branch>``;
@@ -485,8 +487,13 @@ def get_hermes_home() -> Path:
 # ---------------------------------------------------------------------------
 
 
-def _check_only(branch: str) -> int:
-    """Read-only mode: fetch + rev-list + report behind-count."""
+def _check_only(branch: str, commit: Optional[str] = None, verdict_file: Optional[str] = None) -> int:
+    """Read-only mode: fetch + rev-list + report behind-count.
+
+    Also says, with exit code 2, when what would be installed (``commit``, else
+    the channel's tip) needs a reinstall (``_refuse_new_install_line``): the
+    desktop hand-off asks this before it installs a new app.
+    """
     git_cmd = _git_cmd()
     project_root = PROJECT_ROOT
     git_dir = project_root / ".git"
@@ -509,8 +516,19 @@ def _check_only(branch: str) -> int:
         print(_NO_RELEASE_MESSAGE)
         return 0
 
+    if commit and not _commit_published(git_cmd, project_root, branch, commit):
+        print(_COMMIT_NOT_PUBLISHED_MESSAGE.format(short=commit[:10], branch=branch))
+        return 1
+    target = commit or _resolve_commit(git_cmd, project_root, f"origin/{branch}")
+    if target is None:
+        print(_UNREADABLE_RELEASE_MESSAGE.format(url=_FORK_RELEASES_URL))
+        return 1
+    refusal = _refuse_new_install_line(git_cmd, project_root, target, verdict_file)
+    if refusal is not None:
+        return refusal
+
     result = subprocess.run(
-        git_cmd + ["rev-list", f"HEAD..origin/{branch}", "--count"],
+        git_cmd + ["rev-list", f"HEAD..{target}", "--count"],
         cwd=project_root,
         capture_output=True,
         text=True, encoding="utf-8", errors="replace",
@@ -659,6 +677,177 @@ def _commit_published(git_cmd: list[str], cwd: Path, branch: str, commit: str) -
         cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace",
     )
     return published()
+
+
+# ---------------------------------------------------------------------------
+# Install lines (plan Fase 10, D3/D3b, F10-35)
+# ---------------------------------------------------------------------------
+#
+# The code that installs a release is the previous release's (directive #13),
+# and it only knows how to install releases of its own line. A release of a
+# later line (today: Hermes v1 with ``pm``, no venv, layout v3) is installed
+# with the new app, never pulled over this one. The line of what the channel
+# published is read from the fetched tree with git only, before anything
+# changes and without running any of its code:
+#
+#   - explicit: ``install_line`` (a positive integer) in the release's
+#     ``janitor/desktop-compat.json``. Every later cut just raises it;
+#   - structural: a ``pm/`` directory is line 2, none is line 1, so the
+#     first cut is caught even in a tree that does not declare it.
+#
+# The line is the higher of the two: a stale explicit value never hides ``pm/``.
+#
+# A ``desktop-compat.json`` that is present but unreadable, or a tree git
+# cannot list, is never installed blind.
+
+INSTALL_LINE = 1  # the line this code installs: 0.21.5-janitor.N
+_INSTALL_LINE_FILE = "janitor/desktop-compat.json"
+_INSTALL_LINE_KEY = "install_line"
+_LINE_2_DIRECTORY = "pm"  # Hermes v1's package manager; no 0.21.5 tree has it
+
+# Exit code of a refusal (lock held, unsupported mode, release of a later line).
+_UPDATE_EXIT_REFUSED = 2
+
+# Both refusals start with a line holding "exige reinstalar": the desktop hand-off
+# shows the engine's text from that line on. The verdict itself reaches the
+# hand-off through ``--verdict-file``, never by matching this text.
+#
+# An app install (``<home>/hermes-agent``): the new app installs over this one and
+# reuses the home (plan D3).
+_REINSTALL_MESSAGE = (
+    "✗ Alto ahí: la versión publicada de Janitor exige reinstalar. No se instala encima de esta.\n"
+    "  Cambia el motor entero y esta versión no sabe instalarla, así que no he tocado nada.\n"
+    "  Lo que toca hacer, y no tiene más ciencia:\n"
+    "    1. Descarga la app nueva: {url}\n"
+    "    2. Instálala encima de esta: en Windows y macOS, su instalador; AppImage, cambia\n"
+    "       el archivo por el nuevo; Arch, pacman -U.\n"
+    "    3. Ábrela y deja que prepare el motor nuevo. No borres {home}.\n"
+    "  Tu configuración, tu memoria y tus sesiones siguen en {home}: este aviso no las toca.\n"
+    "  Y no insistas con `janitor update`: va a decir lo mismo cada vez."
+)
+# The pre-app terminal install (``<home>/janitor-core``): the new installer refuses
+# its home, so it is set aside, not reused (docs/janitor/desinstalar-instalacion-antigua.md).
+_REINSTALL_TERMINAL_MESSAGE = (
+    "✗ Alto ahí: la versión publicada de Janitor exige reinstalar, y la tuya es la antigua\n"
+    "  por terminal (janitor-core). La nueva ni la adopta ni la migra. No he tocado nada.\n"
+    "  Lo que toca, en este orden:\n"
+    "    1. Apaga el bot (sus unidades hermes-gateway* de systemd --user) y los\n"
+    "       contenedores janitor- si usas alguno.\n"
+    "    2. Aparta el home: mv {home} {home}.antiguo\n"
+    "    3. Quita ~/.local/bin/janitor y el export HERMES_HOME de tu .bashrc/.zshrc.\n"
+    "    4. Instala la app nueva: {url}\n"
+    "  Tus sesiones antiguas NO pasan a la nueva: se quedan en {home}.antiguo.\n"
+    "  Claves, SOUL.md y memoria se copian a mano. Guía: {guide}"
+)
+_TERMINAL_UNINSTALL_GUIDE = (
+    "https://github.com/reck74/Janitor-Agent/blob/main/docs/janitor/desinstalar-instalacion-antigua.md"
+)
+_LEGACY_TERMINAL_DIR = "janitor-core"
+_UNREADABLE_RELEASE_MESSAGE = (
+    "✗ No se pudo comprobar si la versión publicada se puede instalar encima de esta.\n"
+    "  No he tocado nada. Vuelve a ejecutar `janitor update` más tarde; si se repite,\n"
+    "  descarga la app nueva: {url}"
+)
+
+
+def _git_text(git_cmd: list[str], cwd: Path, *args: str) -> Optional[str]:
+    result = subprocess.run(
+        git_cmd + list(args), cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace",
+    )
+    return result.stdout if result.returncode == 0 else None
+
+
+def _published_install_line(git_cmd: list[str], cwd: Path, ref: str) -> tuple[Optional[int], str]:
+    """``(line, release_url)`` of the tree at ``ref``; ``line`` is ``None`` when
+    it cannot be told (git cannot read the tree, or its compat file is unreadable).
+    ``release_url`` is the one that tree names, else the fork's releases page."""
+    listing = _git_text(
+        git_cmd, cwd, "ls-tree", "-z", "--full-tree", ref, "--", _INSTALL_LINE_FILE, _LINE_2_DIRECTORY
+    )
+    if listing is None:
+        return None, _FORK_RELEASES_URL
+    entries: dict[str, tuple[str, str]] = {}
+    for record in (listing or "").split("\0"):
+        meta, _, path = record.partition("\t")
+        fields = meta.split()
+        if len(fields) == 3:
+            entries[path] = (fields[1], fields[2])
+
+    line = 2 if entries.get(_LINE_2_DIRECTORY, ("",))[0] == "tree" else 1
+    payload = _compat_payload(git_cmd, cwd, entries.get(_INSTALL_LINE_FILE))
+    if payload is _ABSENT:  # no compat file: the structure alone decides
+        return line, _FORK_RELEASES_URL
+    url = _release_url_from(payload) if isinstance(payload, dict) else _FORK_RELEASES_URL
+    explicit = payload.get(_INSTALL_LINE_KEY, line) if isinstance(payload, dict) else None
+    if isinstance(explicit, bool) or not isinstance(explicit, int) or explicit < 1:
+        # Unreadable: unknown, unless the structure already says "reinstall".
+        return (line if line > INSTALL_LINE else None), url
+    return max(line, explicit), url
+
+
+def _compat_payload(git_cmd: list[str], cwd: Path, entry: Optional[tuple[str, str]]) -> Any:
+    """The parsed compat file of a tree listing ``entry`` (type, object id):
+    ``_ABSENT`` when the tree has none, ``_UNREADABLE`` when it cannot be parsed."""
+    if entry is None:
+        return _ABSENT
+    blob = _git_text(git_cmd, cwd, "cat-file", "blob", entry[1]) if entry[0] == "blob" else None
+    try:
+        return json.loads(blob) if blob is not None else _UNREADABLE
+    except ValueError:
+        return _UNREADABLE
+
+
+_ABSENT = object()
+_UNREADABLE = object()
+
+
+def _refuse_new_install_line(
+    git_cmd: list[str], cwd: Path, ref: str, verdict_file: Optional[str] = None
+) -> Optional[int]:
+    """Print why and return the exit code when the tree at ``ref`` (a resolved
+    commit) must not be installed over this one; ``None`` when it belongs to this
+    line. A refusal also writes ``verdict_file`` (the desktop hand-off's signal)."""
+    line, url = _published_install_line(git_cmd, cwd, ref)
+    if line is None:
+        print(_UNREADABLE_RELEASE_MESSAGE.format(url=url))
+        return 1
+    if line <= INSTALL_LINE:
+        return None
+    home = Path(cwd).resolve().parent
+    if Path(cwd).name == _LEGACY_TERMINAL_DIR or (home / _LEGACY_TERMINAL_DIR).is_dir():
+        text = _REINSTALL_TERMINAL_MESSAGE.format(url=url, home=_home_display(home), guide=_TERMINAL_UNINSTALL_GUIDE)
+    else:
+        text = _REINSTALL_MESSAGE.format(url=url, home=_home_display(home))
+    print(text)
+    if verdict_file:
+        _write_verdict(Path(verdict_file), ref)
+    return _UPDATE_EXIT_REFUSED
+
+
+def _home_display(home: Path) -> str:
+    """The Janitor home as the user types it: ``~/…`` on POSIX, the full path on Windows."""
+    if os.name == "nt":
+        return str(home)
+    try:
+        return "~/" + home.relative_to(Path.home().resolve()).as_posix()
+    except ValueError:
+        return str(home)
+
+
+def _write_verdict(path: Path, commit: str) -> None:
+    """The refused target, for the desktop hand-off and the app (it stops offering it)."""
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"reinstall_required": True, "commit": commit}) + "\n", encoding="utf-8")
+    except OSError as exc:
+        print(f"  ⚠ No se pudo dejar constancia del rechazo para la app: {exc}")
+
+
+def _resolve_commit(git_cmd: list[str], cwd: Path, ref: str) -> Optional[str]:
+    """The commit ``ref`` names now, once: everything after the fetch uses this sha,
+    so a channel that moves meanwhile cannot slip another tree in."""
+    sha = (_git_text(git_cmd, cwd, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}") or "").strip()
+    return sha if _COMMIT_RE.fullmatch(sha) else None
 
 
 def _pull_with_fallback(
@@ -1528,6 +1717,9 @@ def parse_update_args(argv: list[str]):
         help="Instala exactamente esta versión (40 hexadecimales), no la punta de la rama; "
              "lo pasa la app con el commit de su manifiesto firmado",
     )
+    # The desktop hand-off's signal (F10-35): written only when the published
+    # release needs a reinstall, so a refusal is never told apart by its exit code.
+    parser.add_argument("--verdict-file", default=None, help=argparse.SUPPRESS)
     parser.add_argument(
         "--no-gateway-restart", action="store_true",
         help="Actualiza código y dependencias, pero deja los gateways en marcha con el código anterior",
@@ -1785,10 +1977,15 @@ def _read_desktop_compat(project_root: Path) -> tuple[Optional[int], str]:
     contract = payload.get("contract")
     if isinstance(contract, bool) or not isinstance(contract, int):
         contract = None
+    return contract, _release_url_from(payload)
+
+
+def _release_url_from(payload: dict) -> str:
+    """A compat file's ``release_url`` when it names a page of the fork itself."""
     url = payload.get("release_url")
-    if not (isinstance(url, str) and url.startswith(_FORK_URL_PREFIX) and url.isprintable() and " " not in url):
-        url = _FORK_RELEASES_URL
-    return contract, url
+    if isinstance(url, str) and url.startswith(_FORK_URL_PREFIX) and url.isprintable() and " " not in url:
+        return url
+    return _FORK_RELEASES_URL
 
 
 def _app_update_notice(before: Optional[int], project_root: Path) -> Optional[str]:
@@ -1853,7 +2050,8 @@ def run_janitor_update(args) -> int:
 
     Returns:
         Process exit code: 0 = updated, 1 = failed, 2 = another update holds
-        the shared update lock or an unsupported read-only mode was requested,
+        the shared update lock, an unsupported read-only mode was requested or
+        the published release needs a reinstall (``_refuse_new_install_line``),
         130 = cancelled.
     """
     unsupported = [
@@ -1877,8 +2075,7 @@ def run_janitor_update(args) -> int:
     if commit is not None and not _COMMIT_RE.fullmatch(str(commit)):
         print("✗ `--commit` debe ser un commit completo: 40 hexadecimales en minúscula.")
         return 2
-    # Only passed on when set, so the stubs of the unpinned flow keep their shape.
-    pin = {"commit": commit} if commit else {}
+    verdict_file = getattr(args, "verdict_file", None) or None
     gateway_exit_code_written = False
 
     _update_io_state = _call(
@@ -1894,7 +2091,7 @@ def run_janitor_update(args) -> int:
     update_lock = None
     try:
         if check_only:
-            return _check_only(branch)
+            return _check_only(branch, commit, verdict_file)
 
         update_lock, refusal = _acquire_update_lock()
         if refusal is not None:
@@ -1908,12 +2105,6 @@ def run_janitor_update(args) -> int:
         print("⚕ Actualizando Janitor...")
         print()
 
-        # If a previous run left a well-formed marker, surface its stash
-        # ref so we can restore it LAST when this run produces nothing new.
-        persisted_stash_ref = _read_persisted_marker()
-
-        _call("_run_pre_update_backup", args, fallback=lambda _a: None)
-
         project_root = PROJECT_ROOT
         git_dir = project_root / ".git"
         if not git_dir.exists():
@@ -1922,13 +2113,9 @@ def run_janitor_update(args) -> int:
 
         git_cmd = _git_cmd()
 
-        # Before any stash: npm rewrites package-lock.json on every Node
-        # repair and CRLF checkouts read as modified. Stashing that churn
-        # makes the next run's restore collide with the lockfile npm just
-        # rewrote again.
-        _call("_discard_lockfile_churn", git_cmd, project_root, fallback=lambda *a: None)
-        _call("_normalize_managed_eol", git_cmd, project_root, fallback=lambda *a: None)
-
+        # Everything up to the install-line check only reads (the fetch writes
+        # nothing but remote-tracking refs): a release this code must not
+        # install is refused before the backup, the churn cleanup and the stash.
         if not _fetch(git_cmd, project_root):
             return 1
 
@@ -1955,6 +2142,31 @@ def run_janitor_update(args) -> int:
                     _write_gateway_exit_code(True)
                     gateway_exit_code_written = True
                 return 0
+
+        # The channel is read once: from here on the update installs exactly this
+        # commit (checked, counted, merged or reset to), with no further download,
+        # so a `stable` that moves during the backup cannot slip another tree in.
+        target = commit or _resolve_commit(git_cmd, project_root, f"origin/{branch}")
+        if target is None:
+            print(_UNREADABLE_RELEASE_MESSAGE.format(url=_FORK_RELEASES_URL))
+            return 1
+        pin = {"commit": target}
+        refusal = _refuse_new_install_line(git_cmd, project_root, target, verdict_file)
+        if refusal is not None:
+            return refusal
+
+        # If a previous run left a well-formed marker, surface its stash
+        # ref so we can restore it LAST when this run produces nothing new.
+        persisted_stash_ref = _read_persisted_marker()
+
+        _call("_run_pre_update_backup", args, fallback=lambda _a: None)
+
+        # Before any stash: npm rewrites package-lock.json on every Node
+        # repair and CRLF checkouts read as modified. Stashing that churn
+        # makes the next run's restore collide with the lockfile npm just
+        # rewrote again.
+        _call("_discard_lockfile_churn", git_cmd, project_root, fallback=lambda *a: None)
+        _call("_normalize_managed_eol", git_cmd, project_root, fallback=lambda *a: None)
 
         current_branch = _current_branch(git_cmd, project_root)
 

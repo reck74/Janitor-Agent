@@ -25,6 +25,8 @@ import path from 'node:path'
 export const UPDATE_ORIGIN = 'https://github.com/reck74/Janitor-Agent'
 export const MANIFEST_NAME = 'janitor-update.json'
 export const SIGNATURE_NAME = 'janitor-update.json.sig'
+// Written by the engine (scripts/desktop-update/posix.sh, windows.ps1) in the state folder.
+export const REINSTALL_NAME = 'reinstalar.json'
 export const MANIFEST_SCHEMA = 1
 export const MANIFEST_MAX_BYTES = 256 * 1024
 export const MANIFEST_TIMEOUT_MS = 30_000
@@ -430,6 +432,22 @@ export async function downloadInstaller({ manifest, installer, dir, fetchImpl, o
 const STATE_FILE = 'estado.json'
 
 /** The newest delivery this install accepted (0 when none, or the file is unreadable). */
+/**
+ * The channel commit the engine refused because it needs a reinstall (F10-35):
+ * `janitor update --verdict-file` writes REINSTALL_NAME in this folder when the
+ * relay asked and the published release belongs to a later install line. null
+ * when there is none or it cannot be read.
+ */
+export function readReinstallTarget(dir) {
+  try {
+    const data = JSON.parse(fs.readFileSync(path.join(dir, REINSTALL_NAME), 'utf8'))
+
+    return data?.reinstall_required === true && typeof data.commit === 'string' && COMMIT_RE.test(data.commit) ? data.commit : null
+  } catch {
+    return null
+  }
+}
+
 export function readAcceptedSequence(dir) {
   try {
     const value = JSON.parse(fs.readFileSync(path.join(dir, STATE_FILE), 'utf8'))?.maxSequence
@@ -669,7 +687,12 @@ export function createDesktopUpdater(deps) {
 
         if (info.error) deps.log(`[janitor-update] app check: ${info.error}`)
 
-        return { ...status, janitorApp: info, updateAvailable: Boolean(status?.updateAvailable || info.needsApp) }
+        // F10-35: the engine already refused this very target (it needs a reinstall). The
+        // renderer then neither announces it nor starts it unattended; the button still
+        // works and shows the refusal again. A newer target is offered as usual.
+        const janitorReinstall = typeof status?.targetSha === 'string' && status.targetSha === readReinstallTarget(stateDir)
+
+        return { ...status, janitorApp: info, janitorReinstall, updateAvailable: Boolean(status?.updateAvailable || info.needsApp) }
       } catch (error) {
         deps.log(`[janitor-update] app check failed: ${error?.message ?? error}`)
 

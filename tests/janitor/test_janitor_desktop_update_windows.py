@@ -38,6 +38,12 @@ public static class FakePython {
             Console.WriteLine("--keep-stash");
             return 0;
         }
+        int verdict = Array.IndexOf(args, "--verdict-file");
+        if (verdict >= 0 && verdict + 1 < args.Length
+                && Environment.GetEnvironmentVariable("JANITOR_FAKE_VERDICT") == "1") {
+            Directory.CreateDirectory(Path.GetDirectoryName(args[verdict + 1]));
+            File.WriteAllText(args[verdict + 1], "{\"reinstall_required\": true, \"commit\": \"" + new string('b', 40) + "\"}");
+        }
         string code = (args.Length >= 3 && args[2] == "update")
             ? Environment.GetEnvironmentVariable("JANITOR_FAKE_UPDATE_EXIT") : null;
         return string.IsNullOrEmpty(code) ? 0 : int.Parse(code);
@@ -89,7 +95,8 @@ def _compile_fake_python(output: Path) -> None:
 
 
 def run_windows_handoff(
-    tmp_path: Path, *extra: str, update_exit: int = 0, branch: Optional[str] = "stable", launcher: bool = True
+    tmp_path: Path, *extra: str, update_exit: int = 0, branch: Optional[str] = "stable", launcher: bool = True,
+    verdict: bool = False,
 ) -> dict:
     """Run the hand-off on a fake Janitor checkout (``janitor\\cli.py``); return its exit,
     result file and the argv seen. ``branch=None`` omits -Branch; ``launcher=False``
@@ -108,7 +115,8 @@ def run_windows_handoff(
     log = tmp_path / "argv.log"
 
     env = {k: v for k, v in os.environ.items() if not k.startswith("HERMES_")}
-    env.update({"JANITOR_FAKE_PY_LOG": str(log), "JANITOR_FAKE_UPDATE_EXIT": str(update_exit)})
+    env.update({"JANITOR_FAKE_PY_LOG": str(log), "JANITOR_FAKE_UPDATE_EXIT": str(update_exit),
+                "JANITOR_FAKE_VERDICT": "1" if verdict else ""})
     proc = subprocess.run(
         [_powershell(), "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(WINDOWS_PS1),
          "-InstallRoot", str(checkout), *(["-Branch", branch] if branch else []), "-NoUi", *extra],
@@ -184,3 +192,25 @@ def test_incomplete_janitor_install_never_runs_upstreams_updater(tmp_path):
     assert seen["code"] == 0, seen["output"]
     assert not any("hermes_cli.main" in call or "--force" in call for call in seen["calls"]), seen["calls"]
     assert len(update_calls(seen)) == 1, seen["calls"]
+
+
+@pytest.mark.windows_only
+def test_a_release_that_needs_a_reinstall_brings_the_gateways_back_and_says_so(tmp_path):
+    """F10-35: exit 2 with the verdict file. The app stopped every gateway before the
+    hand-off; nothing changed, so they are started again, and the message is the
+    reinstall one with the real home (no unexpanded %USERPROFILE%)."""
+    seen = run_windows_handoff(tmp_path, update_exit=2, verdict=True)
+    assert seen["code"] == 2, seen["output"]
+    (update,) = update_calls(seen)
+    assert parse_update_args(update[3:]).verdict_file.endswith("reinstalar.json"), update
+    assert seen["calls"][-1] == ["-m", "janitor.cli", "gateway", "start", "--all"], seen["calls"]
+    message = seen["result"]["message"]
+    assert "exige reinstalar" in message and str(tmp_path / "home") in message, message
+    assert "%USERPROFILE%" not in message, message
+
+
+@pytest.mark.windows_only
+def test_exit_2_without_the_verdict_stays_the_lock_refusal(tmp_path):
+    seen = run_windows_handoff(tmp_path, update_exit=2)
+    assert not any(call[2:3] == ["gateway"] for call in seen["calls"]), seen["calls"]
+    assert "otra actualización de Janitor en curso" in seen["result"]["message"], seen["result"]

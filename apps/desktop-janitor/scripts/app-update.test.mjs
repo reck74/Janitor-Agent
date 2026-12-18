@@ -26,6 +26,8 @@ import {
   installerFor,
   prepareUpdate,
   readAcceptedSequence,
+  readReinstallTarget,
+  REINSTALL_NAME,
   releaseAssetUrl,
   sequenceForVersion,
   verifyManifest
@@ -646,4 +648,39 @@ test('the Arch package is recognised by who owns the running binary, asked once'
   await instance.install()
   assert.equal(first.kind, 'pacman')
   assert.deepEqual(owners, ['/opt/janitor-desktop/Janitor'])
+})
+
+// ---- F10-35: a target the engine refused because it needs a reinstall ---------------
+
+test('a target the engine refused (it needs a reinstall) is marked, so the app neither announces nor starts it alone', { skip: NEEDS_POSIX }, async () => {
+  served = {}
+
+  const { instance } = updater('reinstalar', { env: appImageEnv('reinstalar') })
+  const stateDir = path.join(tmp, 'home', 'reinstalar', 'desktop-update')
+  const behind = { ...ENGINE_CURRENT, updateAvailable: true, behind: 7 }
+
+  assert.equal((await instance.augmentStatus(behind)).janitorReinstall, false)
+
+  fs.mkdirSync(stateDir, { recursive: true })
+  fs.writeFileSync(path.join(stateDir, REINSTALL_NAME), JSON.stringify({ reinstall_required: true, commit: COMMIT }))
+
+  const refused = await instance.augmentStatus(behind)
+
+  assert.equal(refused.janitorReinstall, true)
+  // Still an update: the button in Ajustes runs it and the engine shows the refusal again.
+  assert.equal(refused.updateAvailable, true)
+  // A newer target (the channel moved on) is offered as usual.
+  assert.equal((await instance.augmentStatus({ ...behind, targetSha: 'd'.repeat(40) })).janitorReinstall, false)
+})
+
+test('an unreadable or foreign refusal file marks nothing', () => {
+  const dir = path.join(tmp, 'reinstalar-roto')
+
+  fs.mkdirSync(dir, { recursive: true })
+  assert.equal(readReinstallTarget(dir), null)
+
+  for (const content of ['{no', JSON.stringify({ reinstall_required: false, commit: COMMIT }), JSON.stringify({ reinstall_required: true, commit: 'main' })]) {
+    fs.writeFileSync(path.join(dir, REINSTALL_NAME), content)
+    assert.equal(readReinstallTarget(dir), null, content)
+  }
 })

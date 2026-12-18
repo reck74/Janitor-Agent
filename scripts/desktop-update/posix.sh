@@ -751,10 +751,6 @@ if [ "$(uname)" = "Darwin" ]; then
     log "TCC anchor self-heal could not repair the venv ($TCC_HEAL_STATE)"
   fi
 fi
-# JANITOR: the app first (plan 4.1). If it was due and did not install, the engine is not touched.
-if ! janitor_install_app; then  # JANITOR:
-  FINAL_CODE="$JANITOR_APP_FAIL_CODE" FINAL_MSG="$JANITOR_APP_FAIL_MSG"; exit "$FINAL_CODE"  # JANITOR:
-fi  # JANITOR:
 tcc_pick_update_invoke "$INSTALL_ROOT/venv/bin"
 if [ "${UPDATE_INVOKE[0]}" != "$HERMES_BIN" ]; then
   log "venv/bin/python3 still unbootable; invoking the update via ${UPDATE_INVOKE[*]}"
@@ -775,6 +771,29 @@ cd "$INSTALL_ROOT" || {
   log "$FINAL_MSG"; exit 3
 }
 export PYTHONUNBUFFERED=1
+# JANITOR: a release that needs a reinstall (F10-35) is refused before the app or the engine
+# JANITOR: is touched: `janitor update --check` writes the verdict file only for that (its
+# JANITOR: exit 2 alone is not the signal). A new app is not installed over a release the
+# JANITOR: check could not vouch for either (no network, unreadable mark); an engine-only
+# JANITOR: update goes on and the update says why it failed. The verdict file stays for the
+# JANITOR: app: it stops offering that target on its own.
+JANITOR_VERDICT_ARGS=()  # JANITOR:
+JANITOR_VERDICT_FILE="$HERMES_HOME/desktop-update/reinstalar.json"  # JANITOR:
+if janitor_is_checkout; then  # JANITOR:
+  JANITOR_VERDICT_ARGS=(--verdict-file "$JANITOR_VERDICT_FILE")  # JANITOR:
+  rm -f "$JANITOR_VERDICT_FILE" 2>/dev/null  # JANITOR:
+  JANITOR_CHECK_OUT="$("${UPDATE_INVOKE[@]}" update --check --branch "$BRANCH" ${JANITOR_TARGET_COMMIT:+--commit "$JANITOR_TARGET_COMMIT"} "${JANITOR_VERDICT_ARGS[@]}" 2>&1)"; JANITOR_CHECK_CODE=$?  # JANITOR:
+  printf '%s\n' "$JANITOR_CHECK_OUT" >> "$LOG" 2>/dev/null  # JANITOR:
+  if [ "$JANITOR_CHECK_CODE" -eq 2 ] && janitor_reinstall_verdict; then  # JANITOR:
+    FINAL_CODE=2 FINAL_MSG="$(janitor_reinstall_message "$JANITOR_CHECK_OUT")"; log "release needs a reinstall: nothing changed"; exit 2  # JANITOR:
+  elif [ "$JANITOR_CHECK_CODE" -ne 0 ] && [ -n "$JANITOR_APP_INSTALLER" ]; then  # JANITOR:
+    FINAL_CODE="$JANITOR_CHECK_CODE" FINAL_MSG="$(janitor_check_failure_message "$JANITOR_CHECK_OUT")"; log "release check failed: nothing changed"; exit "$FINAL_CODE"  # JANITOR:
+  fi  # JANITOR:
+fi  # JANITOR:
+# JANITOR: the app first (plan 4.1). If it was due and did not install, the engine is not touched.
+if ! janitor_install_app; then  # JANITOR:
+  FINAL_CODE="$JANITOR_APP_FAIL_CODE" FINAL_MSG="$JANITOR_APP_FAIL_MSG"; exit "$FINAL_CODE"  # JANITOR:
+fi  # JANITOR:
 # --keep-stash: never re-apply local source edits after the update (they stay
 # parked in git stash). Probe --help first: older installed backends don't
 # know the flag and argparse would abort with exit 2, which collides with the
@@ -804,7 +823,7 @@ if [ -n "$JANITOR_TARGET_COMMIT" ]; then  # JANITOR:
 fi  # JANITOR:
 log "running: ${UPDATE_INVOKE[*]} update --yes $GATEWAY_FLAG $KEEP_STASH --branch $BRANCH $COMMIT_FLAG"  # JANITOR: + commit pin
 publish_stage "Actualizando código y dependencias"  # JANITOR: Spanish stage (shim window)
-OUT="$("${UPDATE_INVOKE[@]}" update --yes $GATEWAY_FLAG $KEEP_STASH --branch "$BRANCH" $COMMIT_FLAG 2>&1)"; CODE=$?  # JANITOR: + commit pin
+OUT="$("${UPDATE_INVOKE[@]}" update --yes $GATEWAY_FLAG $KEEP_STASH --branch "$BRANCH" $COMMIT_FLAG ${JANITOR_VERDICT_ARGS[@]+"${JANITOR_VERDICT_ARGS[@]}"} 2>&1)"; CODE=$?  # JANITOR: + commit pin, verdict file
 printf '%s\n' "$OUT" >> "$LOG" 2>/dev/null
 log "hermes update exit code: $CODE"
 
@@ -826,7 +845,7 @@ if [ "$CODE" -ne 0 ] && [ "$CODE" -ne 2 ]; then
   fi
   log "retrying once (freshly pulled fix loads on the second run)"
   publish_stage "Reintentando la actualización"  # JANITOR: Spanish stage (shim window)
-  OUT="$("${UPDATE_INVOKE[@]}" update --yes $GATEWAY_FLAG $KEEP_STASH --branch "$BRANCH" $COMMIT_FLAG 2>&1)"; CODE=$?  # JANITOR: + commit pin
+  OUT="$("${UPDATE_INVOKE[@]}" update --yes $GATEWAY_FLAG $KEEP_STASH --branch "$BRANCH" $COMMIT_FLAG ${JANITOR_VERDICT_ARGS[@]+"${JANITOR_VERDICT_ARGS[@]}"} 2>&1)"; CODE=$?  # JANITOR: + commit pin, verdict file
   printf '%s\n' "$OUT" >> "$LOG" 2>/dev/null
   log "retry exit code: $CODE"
 fi
@@ -849,6 +868,8 @@ else
   FINAL_CODE="$CODE" FINAL_MSG="La actualización falló (salida $CODE). Ejecuta janitor debug share en un terminal para enviar un informe."  # JANITOR: Spanish copy
   # JANITOR: exit 2 = `janitor update` refused because another live update holds the lock (directive 13).
   [ "$CODE" -eq 2 ] && FINAL_MSG="No se actualizó: ya hay otra actualización de Janitor en curso. Espera a que termine y vuelve a intentarlo."  # JANITOR:
+  # JANITOR: exit 2 with the verdict file is the refusal of a release that needs a reinstall (F10-35).
+  [ "$CODE" -eq 2 ] && janitor_is_checkout && janitor_reinstall_verdict && FINAL_MSG="$(janitor_reinstall_message "$OUT")"  # JANITOR:
   # The bricked-venv class is fixable and must not read as a generic exit 1:
   # a dead interpreter with a failed/impossible heal means retrying can never
   # succeed — tell the user what is actually wrong (#95759).
