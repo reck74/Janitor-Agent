@@ -461,6 +461,7 @@ function Get-JanitorUnreadableLineMessage {
 # JANITOR: unless a top-level pm/ already says "later line".
 function Get-JanitorInstallLine {
     param([string]$Ref)
+    $ErrorActionPreference = "Continue"  # JANITOR: function-local; git's stderr is never a terminating error here (PS 5.1)
     $global:LASTEXITCODE = 0
     & git -c windows.appendAtomically=false cat-file -e "$Ref^{tree}" 2>$null
     if ($LASTEXITCODE -ne 0) { return 2 }
@@ -471,9 +472,14 @@ function Get-JanitorInstallLine {
     if ($LASTEXITCODE -eq 0) {
         $raw = (& git -c windows.appendAtomically=false cat-file -p "${Ref}:janitor/desktop-compat.json" 2>$null | Out-String)
         $unreadable = if ($line -gt 1) { 1 } else { 2 }
-        if ($raw.StartsWith([string][char]0xFEFF) -or $raw.StartsWith(([string][char]0xEF) + [char]0xBB + [char]0xBF)) { return $unreadable }
+        # JANITOR: ordinal: .NET compares strings by culture, where U+FEFF is ignorable, so a
+        # JANITOR: culture StartsWith(U+FEFF) is true for ANY text (the CI failure of F10-35). The
+        # JANITOR: BOM is looked for as the console decoded its bytes (UTF-8: U+FEFF; OEM 437: three chars).
+        $bomText = [Console]::OutputEncoding.GetString([byte[]](0xEF, 0xBB, 0xBF))
+        $ordinal = [System.StringComparison]::Ordinal
+        if ($raw.StartsWith([string][char]0xFEFF, $ordinal) -or ($bomText -and $raw.StartsWith($bomText, $ordinal))) { return $unreadable }
         $compact = $raw -replace '\s', ''
-        if (-not ($compact.StartsWith('{') -and $compact.EndsWith('}'))) { return $unreadable }
+        if (-not ($compact.StartsWith("{", $ordinal) -and $compact.EndsWith("}", $ordinal))) { return $unreadable }
         if ($compact.Contains('"install_line":')) {
             if ($compact -notmatch '"install_line":([1-9][0-9]*)[,}]') { return $unreadable }
             $explicit = $Matches[1]
@@ -500,6 +506,7 @@ function Assert-JanitorThisLine {
 # JANITOR: the same for what is checked out, in the current folder; a tree without a HEAD
 # JANITOR: (a ZIP install whose fetch failed) has nothing to check and is left as before.
 function Assert-JanitorHeadThisLine {
+    $ErrorActionPreference = "Continue"  # JANITOR: function-local; git's stderr is never a terminating error here (PS 5.1)
     & git -c windows.appendAtomically=false rev-parse --verify --quiet HEAD 2>$null | Out-Null
     if ($LASTEXITCODE -eq 0) { Assert-JanitorThisLine "HEAD" }
 }
@@ -509,6 +516,7 @@ function Assert-JanitorHeadThisLine {
 # JANITOR: $script:JanitorRefusal says why: 1 later line, 2 unreadable).
 $script:JanitorRefusal = 1
 function Get-JanitorInstallTarget {
+    $ErrorActionPreference = "Continue"  # JANITOR: function-local; git's stderr is never a terminating error here (PS 5.1)
     $tip = ((& git -c windows.appendAtomically=false rev-parse --verify --quiet "origin/$Branch^{commit}" 2>$null) | Out-String).Trim()
     $script:JanitorRefusal = 2
     if ($tip) {

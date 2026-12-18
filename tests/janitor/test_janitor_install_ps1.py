@@ -336,3 +336,84 @@ def test_repository_stage_refuses_a_checkout_of_another_repo(tmp_path):
     assert git("rev-parse", "HEAD") == head
     assert git("stash", "list") == ""
     assert (install / "local-edit.txt").is_file()
+
+
+# --- Windows: install lines (F10-35), the real reader against a real git repo ----------------
+
+_COMPAT_CASES = {
+    "the-real-file": (REPO_ROOT / "janitor" / "desktop-compat.json").read_text(encoding="utf-8"),
+    "broken": "{not json",
+    "list": "[1]",
+    "null": "null",
+    "bom": "﻿" + json.dumps({"install_line": 1}),
+    "string": json.dumps({"install_line": "2"}),
+    "zero": json.dumps({"install_line": 0}),
+    "true": json.dumps({"install_line": True}),
+    "negative": json.dumps({"install_line": -1}),
+    "float": json.dumps({"install_line": 2.0}),
+    "fraction": json.dumps({"install_line": 1.5}),
+    "huge": json.dumps({"install_line": 10**30}),
+    "one": json.dumps({"install_line": 1}),
+    "two": json.dumps({"install_line": 2}),
+    "absent": json.dumps({"contract": 1}),
+    "crlf-pretty": '{\r\n  "contract": 1,\r\n  "install_line": 1\r\n}\r\n',
+}
+
+
+def _git(cwd: Path, *args: str) -> str:
+    env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.invalid",
+               GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@example.invalid")
+    return subprocess.run(["git", *args], cwd=cwd, env=env, check=True, capture_output=True, text=True).stdout.strip()
+
+
+@pytest.mark.windows_only
+@pytest.mark.parametrize("case", sorted(_COMPAT_CASES))
+def test_the_install_line_reader_agrees_with_the_engine_under_ps51(tmp_path, case):
+    """The CI failure of F10-35: under Windows PowerShell 5.1 the reader called the REAL
+    compat file unreadable (a culture StartsWith(U+FEFF) is true for any text). Same
+    cases as the engine's, read by Get-JanitorInstallLine in a dot-sourced install.ps1
+    (global ErrorActionPreference as the script sets it), compared with Python."""
+    from janitor.update_core import _git_cmd, _published_install_line
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-q")
+    (repo / "janitor").mkdir()
+    (repo / "janitor" / "desktop-compat.json").write_bytes(_COMPAT_CASES[case].encode("utf-8"))
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-q", "-m", case)
+    sha = _git(repo, "rev-parse", "HEAD")
+
+    got = _dot_source(
+        repo, f"@{{ verdict = (Get-JanitorInstallLine '{sha}') }} | ConvertTo-Json -Compress", _env(tmp_path / ".janitor")
+    )
+
+    engine_line = _published_install_line(_git_cmd(), repo, sha)[0]
+    expected = 2 if engine_line is None else (0 if engine_line <= 1 else 1)
+    assert got["verdict"] == expected, (case, got, engine_line)
+
+
+@pytest.mark.windows_only
+def test_a_missing_compat_file_and_a_pm_package_are_read_without_raising(tmp_path):
+    """No compat file (git prints nothing to stdout) is line 1; a top-level pm/ is a later line."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-q")
+    (repo / "README").write_text("x\n", encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-q", "-m", "plain")
+    plain = _git(repo, "rev-parse", "HEAD")
+    (repo / "pm").mkdir()
+    (repo / "pm" / "__init__.py").write_text("", encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-q", "-m", "pm")
+    later = _git(repo, "rev-parse", "HEAD")
+
+    got = _dot_source(
+        repo,
+        f"@{{ plain = (Get-JanitorInstallLine '{plain}'); later = (Get-JanitorInstallLine '{later}');"
+        " head = (Test-JanitorSameInstallLine 'HEAD') } | ConvertTo-Json -Compress",
+        _env(tmp_path / ".janitor"),
+    )
+
+    assert got == {"plain": 0, "later": 1, "head": False}, got
