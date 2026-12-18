@@ -21,6 +21,26 @@
 // navegador integrado, dictado, Correo electrónico, gateway, backend).
 
 export const ES_OVERRIDES = [
+  // F10-49b: live voice copy without the Nous account route, which the build hides
+  // (P18-no-nous-voice-route; plan 2.2). The other routes are named as they are.
+  {
+    path: 'composer.voiceEngineLiveNeedsKey',
+    en: 'GPT-Live: sign in to Nous or ChatGPT, or add an OpenAI API key',
+    from: 'GPT-Live: inicia sesión en Nous o ChatGPT, o añade una clave API de OpenAI',
+    es: 'GPT-Live: inicia sesión con ChatGPT o añade una clave API de OpenAI'
+  },
+  {
+    path: 'composer.voiceEngineNotInNous',
+    en: 'GPT-Live runs on your Nous account (paid access), your ChatGPT sign-in or an OpenAI key; the other live voices run on your own xAI, Google or ElevenLabs account. Speech-to-text + Hermes voice works with Nous.',
+    from: 'GPT-Live usa tu cuenta de Nous (acceso de pago), tu sesión de ChatGPT o una clave de OpenAI; las demás voces en vivo usan tu propia cuenta de xAI, Google o ElevenLabs. La transcripción + la voz de Hermes funcionan con Nous.',
+    es: 'GPT-Live usa tu sesión de ChatGPT o una clave de OpenAI; las demás voces en vivo usan tu propia cuenta de xAI, Google o ElevenLabs. La voz a texto con la voz de Janitor funciona con los proveedores que configures.'
+  },
+  {
+    path: 'composer.voiceAccessDescription',
+    en: "Live voices run on your subscription sign-in, your own API key or (GPT-Live) your Nous account. Under Auto your own sign-in goes first, then your API key, then Nous credits, each used when the one before can\\'t take the call.",
+    from: 'Las voces en vivo usan tu suscripción, tu propia clave API o (GPT-Live) tu cuenta de Nous. En Auto va primero tu propia suscripción, luego tu clave API y luego los créditos de Nous, cada uno cuando el anterior no puede atender la llamada.',
+    es: 'Las voces en vivo usan tu suscripción o tu propia clave API. En Auto va primero tu propia suscripción y luego tu clave API, cada una cuando la anterior no puede atender la llamada.'
+  },
   {
     path: 'settings.config.alwaysExternalLinksTitle',
     en: 'Always open links in external browser',
@@ -1136,7 +1156,8 @@ export const ES_OVERRIDES = [
   {
     path: 'catalog.tiers.official.blurb',
     en: 'Built and maintained by Nous Research.',
-    es: 'Creados y mantenidos por Nous Research.'
+    // F10-49b: the official plugins ship with the engine; the vendor is not a name the user meets.
+    es: 'Vienen con el motor de Janitor y los mantiene su proyecto de origen.'
   },
   {
     path: 'catalog.tiers.verified.title',
@@ -1146,7 +1167,7 @@ export const ES_OVERRIDES = [
   {
     path: 'catalog.tiers.verified.blurb',
     en: 'From the company behind the integration, verified by Nous.',
-    es: 'De la empresa que está detrás de la integración, verificados por Nous.'
+    es: 'De la empresa que está detrás de la integración, verificados por el proyecto de origen.'
   },
   {
     path: 'catalog.moreToExplore',

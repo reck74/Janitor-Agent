@@ -12,12 +12,30 @@ import path from 'node:path'
 import { test } from 'node:test'
 import vm from 'node:vm'
 
-import { ELECTRON_HERMES_EXCEPTIONS, SPANISH_HERMES_EXCEPTIONS } from '../brand/visible-exceptions.mjs'
+import {
+  CATALOG_NOUS_EXCEPTIONS,
+  ELECTRON_HERMES_EXCEPTIONS,
+  RENDERER_BRAND_EXCEPTIONS,
+  RENDERER_ENGLISH_EXCEPTIONS,
+  SPANISH_HERMES_EXCEPTIONS
+} from '../brand/visible-exceptions.mjs'
 
 import { allPatches } from './brand-patches.mjs'
 import { APP_DIR } from './build.mjs'
 import { computePatchedFiles } from './patch-engine.mjs'
-import { againstExceptions, builtLiterals, electronHermes, looksSpanish, spanishHermes } from './visible-text.mjs'
+import {
+  againstExceptions,
+  builtLiterals,
+  catalogNous,
+  electronHermes,
+  looksEnglish,
+  looksSpanish,
+  nousAgainstExceptions,
+  rendererBrand,
+  rendererEnglish,
+  rendererLiterals,
+  spanishHermes
+} from './visible-text.mjs'
 
 const patches = allPatches()
 const builtFiles = computePatchedFiles(APP_DIR, patches)
@@ -219,4 +237,127 @@ test('the seed commit of a folder the app turns into a repo is signed by Janitor
 
   assert.match(ops, /'-c',\n\s+'user\.email=janitor@localhost',\n\s+'-c',\n\s+'user\.name=Janitor',\n\s+'commit',/)
   assert.doesNotMatch(ops, /user\.(name|email)=hermes/i)
+})
+
+// ---- F10-49b: what a first launch still showed (brand words, English, Nous) ----
+
+const renderer = rendererLiterals(APP_DIR, patches)
+
+test('no «Hermes» or «Nous» where the renderer shows text, nor as a short name, outside the declared exceptions', () => {
+  const { unexpected, stale } = againstExceptions(rendererBrand(renderer), RENDERER_BRAND_EXCEPTIONS)
+
+  assert.deepEqual(
+    unexpected,
+    [],
+    'brand word on screen (label, aria-label, title, placeholder, option, theme or default name) — rebrand it in brand/renderer-copy.mjs, or declare it in brand/visible-exceptions.mjs'
+  )
+  assert.deepEqual(stale, [], 'RENDERER_BRAND_EXCEPTIONS entries that match nothing — remove them')
+})
+
+test('no English where the renderer shows text (JSX text, visible attributes, option fields), outside the declared exceptions', () => {
+  const { unexpected, stale } = againstExceptions(rendererEnglish(renderer), RENDERER_ENGLISH_EXCEPTIONS)
+
+  assert.deepEqual(
+    unexpected,
+    [],
+    'English written straight into a component — translate it in brand/renderer-copy.mjs (or move it to the catalog), or declare it in brand/visible-exceptions.mjs'
+  )
+  assert.deepEqual(stale, [], 'RENDERER_ENGLISH_EXCEPTIONS entries that match nothing — remove them')
+})
+
+test('«Nous» in the Spanish catalogs only where its surface is hidden or Nous Portal is the provider', () => {
+  const { unexpected, stale } = nousAgainstExceptions(catalogNous(APP_DIR, patches), CATALOG_NOUS_EXCEPTIONS)
+
+  assert.deepEqual(unexpected, [], 'a Nous account, credits or support line on a reachable screen — hide its surface or reword it, or declare its key prefix with the switch that hides it')
+  assert.deepEqual(stale, [], 'CATALOG_NOUS_EXCEPTIONS prefixes that match nothing — remove them')
+})
+
+test('every renderer and catalog exception gives a reason', () => {
+  for (const entry of [...RENDERER_ENGLISH_EXCEPTIONS, ...RENDERER_BRAND_EXCEPTIONS, ...CATALOG_NOUS_EXCEPTIONS]) {
+    assert.ok(entry.reason && entry.reason.length > 30, `${entry.file} ${entry.text ?? entry.prefix}`)
+  }
+})
+
+test('the renderer scans catch a planted brand word or English string with its path, and skip other languages and code', () => {
+  const tree = {
+    'src/store/nuevo.ts': [
+      "export const DEFAULT_NAME = 'Hermes'",
+      "export const HEADER = 'X-Hermes-Session-Token'",
+      "export const MODES = [{ id: 'light', label: 'Light' }, { id: 'dark', label: 'Oscuro' }]",
+      "export const ROWS = [{ title: 'Toggle status bar', keywords: ['status bar'] }]",
+      "const fr = { title: 'Ouvrir Hermes', label: 'All agents' }",
+      "export const KEY = t('settings.mcp.reloadFailed')"
+    ].join('\n'),
+    'src/app/nueva/pagina.tsx': [
+      'export function Pagina() {',
+      '  return (',
+      '    <section aria-label="Your agents" title="Agentes">',
+      '      <Button>',
+      '        Open in Settings',
+      '      </Button>',
+      '      <span>AI accounts &amp; keys</span>',
+      '      <p>Abre la configuración</p>',
+      '      <Tip label="Classic Hermes" />',
+      '    </section>',
+      '  )',
+      '}'
+    ].join('\n')
+  }
+  const { brand, english } = withTree(tree, dir => {
+    const literals = rendererLiterals(dir, [])
+
+    return { brand: rendererBrand(literals), english: rendererEnglish(literals) }
+  })
+
+  assert.deepEqual(
+    brand.map(f => `${f.file}:${f.line} ${f.text}`),
+    ['src/app/nueva/pagina.tsx:9 Classic Hermes', 'src/store/nuevo.ts:1 Hermes']
+  )
+  assert.deepEqual(
+    english.map(f => `${f.file}:${f.line} ${f.text.trim()}`),
+    [
+      'src/app/nueva/pagina.tsx:3 Your agents',
+      'src/app/nueva/pagina.tsx:4 Open in Settings',
+      'src/app/nueva/pagina.tsx:7 AI accounts &amp; keys',
+      'src/store/nuevo.ts:3 Light',
+      'src/store/nuevo.ts:4 Toggle status bar'
+    ]
+  )
+})
+
+test('English detection: UI English yes; Spanish, ids, keys and code no', () => {
+  for (const en of ['Your agents', 'Toggle layout edit mode', 'Light', 'Random artwork', 'Search ${…} tabs']) {
+    assert.ok(looksEnglish(en), en)
+  }
+
+  for (const other of ['Acceso a carpeta', 'Cargando emoji…', 'settings.mcp.reloadFailed', 'sidebar-left', 'https://example.com', 'Emoji', 'MiniMax']) {
+    assert.ok(!looksEnglish(other), other)
+  }
+})
+
+test('Settings ▸ Sistema offers no debug upload to Nous, Uso no portal billing link, Voz no Nous route', () => {
+  assert.match(built('src/app/command-center/maintenance.tsx'), /\{false && \(<OpRow\n {10}description=\{mm\.debugShareDesc\}/)
+  assert.match(built('src/app/settings/usage/index.tsx'), /\{false && \(<Button\n[^\n]*\n {14}onClick=\{\(\) => openExternal\(billingUrl\)\}/)
+  assert.match(built('src/app/settings/live-voice-access.tsx'), /const nousRoute = false && Boolean\(signIn\?\.nous\)/)
+})
+
+test('the default agent and the app read as Janitor, not Hermes', () => {
+  assert.match(built('src/store/profile.ts'), /export const DEFAULT_AGENT_DISPLAY_NAME = 'Janitor'/)
+  assert.match(built('src/plugins/hermes-bots/labels.ts'), /return 'Janitor'/)
+  assert.doesNotMatch(built('src/plugins/hermes-bots/group-chat.ts'), /'Hermes'/)
+  assert.match(built('src/store/browser-tab-title.ts'), /const APP_NAME = 'Janitor'/)
+})
+
+test('catalog ids shown as chips read in Spanish (Bundled → Incluido) and unknown ids keep the upstream form', () => {
+  const data = built('src/app/capabilities/catalog/catalog-data.ts')
+  const start = data.indexOf('const JANITOR_CATALOG_WORDS')
+  const end = data.indexOf('\n\n', data.indexOf('export const catalogLabel'))
+  const js = module.stripTypeScriptTypes(data.slice(start, end)).replace(/^export /gm, '')
+  const { catalogLabel } = vm.runInNewContext(`${js}\n;({ catalogLabel })`)
+
+  assert.equal(catalogLabel('bundled'), 'Incluido')
+  assert.equal(catalogLabel('entrypoint'), 'Paquete instalado')
+  assert.equal(catalogLabel('disk'), 'Disco')
+  assert.equal(catalogLabel('browse.sh'), 'browse.sh')
+  assert.equal(catalogLabel('smart-lights'), 'Smart Lights')
 })

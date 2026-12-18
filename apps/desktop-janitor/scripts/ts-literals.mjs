@@ -20,7 +20,8 @@ const REGEX_PREFIX_KEYWORDS = new Set(['return', 'typeof', 'case', 'do', 'else',
  *   type 'jsx'      — only with { jsx: true } (.tsx): one JSX element;
  *                     `inner` = its attribute strings, its text children (as
  *                     'string' tokens with quote null) and the tokens of every
- *                     `{…}` it holds, in source order
+ *                     `{…}` it holds, in source order; each attribute value
+ *                     is a 'jsxattr' token { name, inner }
  * Comments and whitespace are skipped.
  */
 export function tokenize(source, { jsx = false } = {}) {
@@ -109,12 +110,15 @@ export function tokenize(source, { jsx = false } = {}) {
 
       while (i < source.length && /[\w:-]/.test(source[i])) i++
       if (i === attrStart) throw new NotJsx()
+      const name = source.slice(attrStart, i)
       skipSpace()
 
       if (source[i] !== '=') continue
       i++
       skipSpace()
       const quote = source[i]
+      // The value's tokens, wrapped so the classifier knows which attribute holds them.
+      const value = { type: 'jsxattr', name, start: i, end: i, inner: [] }
 
       if (quote === '"' || quote === "'") {
         const s = i
@@ -122,13 +126,16 @@ export function tokenize(source, { jsx = false } = {}) {
 
         if (close < 0) throw new NotJsx()
         i = close + 1
-        inner.push({ type: 'string', start: s, end: i, quote, inner: [s + 1, close] })
+        value.inner.push({ type: 'string', start: s, end: i, quote, inner: [s + 1, close] })
       } else if (quote === '{') {
         i++
-        inner.push(...readUntilClosingBrace())
+        value.inner.push(...readUntilClosingBrace())
       } else if (quote === '<') {
-        element(inner)
+        element(value.inner)
       } else throw new NotJsx()
+
+      value.end = i
+      inner.push(value)
     }
   }
 
@@ -160,7 +167,7 @@ export function tokenize(source, { jsx = false } = {}) {
       const s = i
 
       while (i < source.length && source[i] !== '<' && source[i] !== '{') i++
-      if (source.slice(s, i).trim()) inner.push({ type: 'string', start: s, end: i, quote: null, inner: [s, i] })
+      if (source.slice(s, i).trim()) inner.push({ type: 'string', start: s, end: i, quote: null, jsxText: true, inner: [s, i] })
     }
   }
 
@@ -449,7 +456,8 @@ export function classifyLiterals(source, options = {}) {
           start: token.start,
           end: token.end,
           segments: [token.inner],
-          calls: frame.calls
+          calls: frame.calls,
+          ...(token.jsxText ? { jsxText: true } : {})
         })
       } else if (token.type === 'template') {
         const path = uniquePath(join(pathHere()))
@@ -460,6 +468,9 @@ export function classifyLiterals(source, options = {}) {
         }
       } else if (token.type === 'jsx') {
         walk(token.inner, pathHere(), frame.calls)
+      } else if (token.type === 'jsxattr') {
+        // `<X aria-label="…">`: the attribute is the literal's key (`@aria-label`).
+        walk(token.inner, [...pathHere(), `@${token.name}`], frame.calls)
       }
     }
   }
@@ -511,10 +522,10 @@ export function skeleton(source, options = {}) {
         out.push('<tpl>')
         for (const expr of token.exprs) emit(expr)
         out.push('</tpl>')
-      } else if (token.type === 'jsx') {
-        out.push('<jsx>')
+      } else if (token.type === 'jsx' || token.type === 'jsxattr') {
+        out.push(`<${token.type}${token.name ? ` ${token.name}` : ''}>`)
         emit(token.inner)
-        out.push('</jsx>')
+        out.push(`</${token.type}>`)
       } else out.push(source.slice(token.start, token.end))
     }
   }
@@ -558,12 +569,17 @@ export function rewriteLiterals(source, literals, rewrite) {
 // `approval: esApproval`, `simplifiedAgents: simplifiedAgentsCopy['es']`).
 // linkCatalog follows those references statically and returns the catalog as
 // the app sees it: every key path and every literal, each with the file that
-// holds it. References to non-relative imports (`@/app/...`) stay opaque.
+// holds it. Relative and `@/` (src alias) imports are followed; package
+// imports stay opaque.
 
 const posixDirname = file => file.split('/').slice(0, -1).join('/')
 
 function resolveImport(fromFile, specifier, exists) {
-  const base = [...posixDirname(fromFile).split('/'), ...specifier.split('/')].reduce((parts, part) => {
+  // `@/x` is the app's alias for `src/x` (tsconfig paths): en.ts takes its
+  // settings field copy from '@/app/settings/constants'.
+  const from = specifier.startsWith('@/') ? ['src'] : posixDirname(fromFile).split('/')
+  const rest = specifier.startsWith('@/') ? specifier.slice(2) : specifier
+  const base = [...from, ...rest.split('/')].reduce((parts, part) => {
     if (part === '..') parts.pop()
     else if (part !== '.' && part !== '') parts.push(part)
 
@@ -635,7 +651,10 @@ function constObjectStart(tokens, name) {
       else if (v === '=' && depth === 0) break
     }
 
-    return tokens[j + 1]?.value === '{' ? j + 1 : -1
+    if (tokens[j + 1]?.value === '{') return j + 1
+
+    // `const X = wrap({…})` (defineFieldCopy, defineLocale): the object is the call's argument.
+    return tokens[j + 1]?.type === 'ident' && tokens[j + 2]?.value === '(' && tokens[j + 3]?.value === '{' ? j + 3 : -1
   }
 
   return -1
@@ -685,7 +704,7 @@ export function linkCatalog(readSource, rootFile, exportName) {
     if (constObjectStart(unit.tokens, name) < 0) {
       const imported = unit.imports.get(name)
 
-      if (!imported || !imported.specifier.startsWith('.')) return
+      if (!imported || !(imported.specifier.startsWith('.') || imported.specifier.startsWith('@/'))) return
       const resolved = resolveImport(file, imported.specifier, exists)
 
       if (!resolved) return

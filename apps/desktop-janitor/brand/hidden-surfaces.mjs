@@ -619,5 +619,76 @@ export const HIDDEN_SURFACE_PATCHES = [
       '    // Janitor build: the docs site is upstream\'s, not Janitor\'s (decision D6).\n' +
       '    false && <Button onClick={() => openExternalLink(DOCS_URL)} size="sm" type="button" variant="ghost">\n',
     count: 1
+  },
+
+  // ---- F10-49b: Nous account, credits and support seen on a first launch ----
+  {
+    id: 'P18-no-debug-share-nous',
+    purpose: 'Settings ▸ Sistema ▸ Mantenimiento: no «Enviar a Nous» (a debug bundle uploaded to Nous staff storage; plan 2.2)',
+    file: 'src/app/command-center/maintenance.tsx',
+    find:
+      '        <OpRow\n' +
+      '          description={mm.debugShareDesc}\n' +
+      '          disabled={sharing}\n' +
+      '          label={sharing ? mm.debugShareRunning : mm.debugShare}\n' +
+      '          onRun={() => void shareDebug()}\n' +
+      '        />\n',
+    replace:
+      '        {/* Janitor build: debug bundles are not uploaded to Nous (plan 2.2); `janitor debug share --local` stays. */}\n' +
+      '        {false && (<OpRow\n' +
+      '          description={mm.debugShareDesc}\n' +
+      '          disabled={sharing}\n' +
+      '          label={sharing ? mm.debugShareRunning : mm.debugShare}\n' +
+      '          onRun={() => void shareDebug()}\n' +
+      '        />)}\n',
+    count: 1
+  },
+  {
+    id: 'P18-no-usage-portal-billing',
+    purpose: 'Settings ▸ Uso: no «La facturación y los créditos se gestionan en el portal» link to the Nous portal',
+    file: 'src/app/settings/usage/index.tsx',
+    find:
+      '            <Button\n' +
+      '              className="mt-3 text-(--portal-text-brand)"\n' +
+      '              onClick={() => openExternal(billingUrl)}\n' +
+      '              size="xs"\n' +
+      '              type="button"\n' +
+      '              variant="text"\n' +
+      '            >\n' +
+      '              {cc.portalBilling}\n' +
+      '              <ExternalLink className="size-3.5" />\n' +
+      '            </Button>\n',
+    replace:
+      '            {/* Janitor build: billing and credits are Nous account flows (plan 2.2). */}\n' +
+      '            {false && (<Button\n' +
+      '              className="mt-3 text-(--portal-text-brand)"\n' +
+      '              onClick={() => openExternal(billingUrl)}\n' +
+      '              size="xs"\n' +
+      '              type="button"\n' +
+      '              variant="text"\n' +
+      '            >\n' +
+      '              {cc.portalBilling}\n' +
+      '              <ExternalLink className="size-3.5" />\n' +
+      '            </Button>)}\n',
+    count: 1
+  },
+  {
+    id: 'P18-no-nous-voice-route',
+    purpose:
+      'Settings ▸ Voz: live voices never offer the Nous route (no «Solo créditos de Nous», no Nous credits row, no «Necesita iniciar sesión en Nous»)',
+    file: 'src/app/settings/live-voice-access.tsx',
+    find: "  const nousRoute = Boolean(signIn?.nous) && typeof held.nous === 'boolean'\n",
+    replace:
+      '  // Janitor build: Nous account and credits are hidden (plan 2.2); the subscription and API key routes stay.\n' +
+      "  const nousRoute = false && Boolean(signIn?.nous) && typeof held.nous === 'boolean'\n",
+    count: 1
+  },
+  {
+    id: 'P18-no-design-system-row',
+    purpose: '⌘K: no «Sistema de diseño» row (a developer reference page of components with English sample copy)',
+    file: 'src/app/redesign/design-system/palette.ts',
+    find: '    dispose = $portalShell.get()\n',
+    replace: '    // Janitor build: the component reference is a developer page, not part of the product.\n    dispose = false && $portalShell.get()\n',
+    count: 1
   }
 ]

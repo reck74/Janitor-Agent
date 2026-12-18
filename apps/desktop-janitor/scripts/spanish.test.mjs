@@ -86,6 +86,15 @@ test('a new untranslated upstream string fails the check with its key path, wher
   assert.deepEqual(identical.map(i => i.path), ['boot.plantedSame'])
 })
 
+test('the linker follows `@/` imports and `const X = wrap({…})`: en.ts settings field copy is checked too (F10-49b)', () => {
+  // en.ts takes fieldLabels/fieldDescriptions from '@/app/settings/constants' (defineFieldCopy({…}));
+  // before F10-49b the linker stopped there, so a label es lacked rendered in English unseen.
+  const en = linkEnglish(disk).keys.map(k => k.path)
+
+  assert.ok(en.some(path => path.startsWith('settings.fieldLabels.stt.')), 'settings.fieldLabels.* not linked')
+  assert.ok(en.some(path => path.startsWith('settings.fieldDescriptions.')), 'settings.fieldDescriptions.* not linked')
+})
+
 test('the linker follows every composition form es.ts and en.ts use', () => {
   const en = new Set(linkEnglish(disk).keys.map(k => k.path))
   const es = linkSpanish(disk)

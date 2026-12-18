@@ -19,6 +19,8 @@
 //     brand/inventory/thrown-errors.tsv), Electron role menu items (labelled
 //     by Electron itself).
 
+import { RENDERER_COPY, RENDERER_COPY_BY_HAND } from './renderer-copy.mjs'
+
 export const LITERALS = {
   'electron/main.ts': [
     // Default app name (P5 sets the title-bar/window defaults; this is the
@@ -772,6 +774,12 @@ export const LITERALS = {
       'throw new Error(`El gateway de Janitor no está disponible para el perfil "${route.key}"`)'
     ]
   ]
+}
+
+// F10-49b: renderer copy written straight into components (brand/renderer-copy.mjs),
+// appended after this file's own entries for the same file.
+for (const table of [RENDERER_COPY, RENDERER_COPY_BY_HAND]) {
+  for (const [file, entries] of Object.entries(table)) LITERALS[file] = [...(LITERALS[file] ?? []), ...entries]
 }
 
 // Files with brand text that stay as they are, and why.
