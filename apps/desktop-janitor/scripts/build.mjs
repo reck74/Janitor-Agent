@@ -146,17 +146,37 @@ export function upstreamBuilderConfig(appDir = APP_DIR, file = BUILDER_CONFIG) {
  * the values computed at build time (version; desktopName from productName).
  * Plain JSON: the wrapper embeds it.
  */
-export function janitorBuilderOverrides(overlayDir = OVERLAY_DIR, version = janitorAppVersion()) {
+/** The package author electron-builder takes the copyright holder and Windows' company name from. */
+export function packageAuthor(appDir = APP_DIR) {
+  const author = readJson(path.join(appDir, 'package.json')).author
+
+  return typeof author === 'string' ? author : author?.name ?? ''
+}
+
+/**
+ * electron-builder's default copyright is `Copyright © <year> <author>`. On Windows it reaches
+ * makensis on the command line (VIAddVersionKey LegalCopyright) through the NSIS bundle's
+ * makensis.cmd, and the «©» does not survive cmd.exe: makensis reads `unterminated string` and
+ * the installer is never built. The same text in ASCII, same holder (the package author).
+ */
+export function asciiCopyright(author, year = new Date().getFullYear()) {
+  return `Copyright (C) ${year} ${author}`.trim()
+}
+
+export function janitorBuilderOverrides(overlayDir = OVERLAY_DIR, version = janitorAppVersion(), appDir = APP_DIR) {
   const overrides = readJson(path.join(overlayDir, 'electron-builder.janitor.json'))
 
   // Linux: the .desktop file Electron announces (Wayland app_id, launcher
   // grouping) is the one the Arch package installs, Janitor.desktop with
   // StartupWMClass=Janitor (packaging/arch). Upstream sets its own appId here.
-  return mergeBuilderConfig(overrides, { extraMetadata: { version, desktopName: `${overrides.productName}.desktop` } })
+  return mergeBuilderConfig(
+    { copyright: asciiCopyright(packageAuthor(appDir)) },
+    mergeBuilderConfig(overrides, { extraMetadata: { version, desktopName: `${overrides.productName}.desktop` } })
+  )
 }
 
 export function janitorBuilderConfig(appDir = APP_DIR, overlayDir = OVERLAY_DIR, version = janitorAppVersion()) {
-  return mergeBuilderConfig(upstreamBuilderConfig(appDir), janitorBuilderOverrides(overlayDir, version))
+  return mergeBuilderConfig(upstreamBuilderConfig(appDir), janitorBuilderOverrides(overlayDir, version, appDir))
 }
 
 /** The electron-builder.config.cjs written for the build: upstream's config with Janitor's merged in. */

@@ -17,12 +17,14 @@ import {
   RELEASE_TARGETS,
   UPSTREAM_BUILDER_CONFIG,
   applyOverlay,
+  asciiCopyright,
   buildEnv,
   builderConfigWrapper,
   describeTargets,
   janitorBuilderConfig,
   janitorBuilderOverrides,
   mergeBuilderConfig,
+  packageAuthor,
   packagingPlan,
   printableConfig,
   readJson,
@@ -149,7 +151,11 @@ test('the packaged identity is Janitor\'s on every platform', () => {
     if (key !== 'msix') visit(value, key)
   }
 
-  assert.deepEqual(offenders, [])
+  // Accepted, and only with exactly this value: the copyright names the package author, as
+  // electron-builder's default did implicitly (it is written out only to drop the «©» that
+  // makensis.cmd cannot take); the holder, like Windows' CompanyName, is the owner's call.
+  const accepted = `copyright=${asciiCopyright(packageAuthor())}`
+  assert.deepEqual(offenders.filter(entry => entry !== accepted), [])
   assert.deepEqual(merged.protocols, [{ name: 'Protocolo de Janitor', schemes: ['janitor'] }])
 })
 
@@ -390,4 +396,37 @@ test('--typecheck refuses clearly without upstream\'s typecheck script or withou
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
   }
+})
+
+// On Windows electron-builder hands these values to makensis on its command line (-D defines and
+// -XVIAddVersionKey "…") through the NSIS bundle's makensis.cmd, i.e. through cmd.exe: a «©» there
+// broke the first NSIS build («unterminated string parsing line at <command line>:43», the
+// LegalCopyright key). Printable ASCII only, no double quote, no trailing backslash.
+test('every value makensis gets on its command line survives cmd.exe', () => {
+  const config = janitorBuilderConfig()
+  const meta = config.extraMetadata ?? {}
+  const values = {
+    productName: config.productName,
+    'extraMetadata.productName': meta.productName,
+    'extraMetadata.description': meta.description,
+    'extraMetadata.version': meta.version,
+    copyright: config.copyright,
+    'win.legalTrademarks': config.win?.legalTrademarks,
+    'package author (CompanyName)': packageAuthor(),
+    'nsis.shortcutName': config.nsis?.shortcutName,
+    'nsis.uninstallDisplayName': config.nsis?.uninstallDisplayName
+  }
+
+  for (const [name, value] of Object.entries(values)) {
+    if (value == null) continue
+    assert.match(String(value), /^[\x20-\x7e]*$/, `${name} is not printable ASCII: ${JSON.stringify(value)}`)
+    assert.doesNotMatch(String(value), /"|\\$/, `${name} has a double quote or ends in a backslash: ${JSON.stringify(value)}`)
+  }
+
+  assert.ok(config.copyright, 'the build sets its own copyright (electron-builder\'s default carries a «©»)')
+})
+
+test('the ASCII copyright keeps the package author as holder', () => {
+  assert.equal(asciiCopyright('Nous Research', 2026), 'Copyright (C) 2026 Nous Research')
+  assert.ok(janitorBuilderConfig().copyright.endsWith(packageAuthor()))
 })
