@@ -15,23 +15,6 @@ import sys
 from unittest.mock import patch
 
 
-def test_bootstrap_module_is_packaged_for_janitor_entrypoint(tmp_path):
-    """The installed distribution exposes the bootstrap the ``janitor`` script reaches.
-
-    Imported from outside the checkout, so it proves the ``janitor`` package is
-    installed rather than found through the current directory.
-    """
-    result = subprocess.run(
-        [sys.executable, "-c", "import janitor.update_bootstrap as m; print(callable(m.run_update))"],
-        cwd=tmp_path,
-        capture_output=True,
-        text=True,
-    )
-
-    assert result.returncode == 0, result.stderr
-    assert result.stdout.strip() == "True"
-
-
 def test_update_intercept_runs_before_hermes_imports():
     """The early ``update`` intercept fires BEFORE the module-level
     ``from hermes_cli.config import DEFAULT_CONFIG`` line in ``janitor.cli``.
@@ -75,7 +58,7 @@ def test_update_intercept_runs_before_hermes_imports():
     )
     r = subprocess.run(
         [sys.executable, "-c", probe],
-        capture_output=True, text=True,
+        capture_output=True, text=True, check=False,
     )
     out = r.stdout
     assert sentinel_marker not in out, (
@@ -173,7 +156,7 @@ def _run_launcher_update(tmp_path, *update_args):
     return subprocess.run(
         [sys.executable, "-c", probe],
         capture_output=True, text=True,
-        env={**__import__("os").environ, "HOME": str(tmp_path)},
+        env={**__import__("os").environ, "HOME": str(tmp_path)}, check=False,
     )
 
 

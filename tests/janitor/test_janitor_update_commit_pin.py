@@ -1,111 +1,83 @@
 """``janitor update --commit <sha>`` (plan F9-12, directive #13).
 
-The app's signed manifest names the engine commit of a release. The update
-must land on exactly that commit, not on whatever the channel's tip is by the
-time it runs, and the pin is checked against what the channel published before
-any code is activated. Real git throughout; everything else is stubbed.
+The app's signed manifest names the engine commit of a release. The update lands on
+exactly that commit, accepted only when the channel published it, never goes back to
+a commit HEAD is already past, and always leaves the checkout on the channel branch.
+Real git; only the child processes are simulated (harness in update_harness, fixtures in conftest).
 """
 
 from __future__ import annotations
 
-from pathlib import Path
-
-import pytest
+from tests.janitor.update_harness import BRANCH, git, update
 
 import janitor.update_core as juc
-from tests.janitor.test_janitor_desktop_update import (  # noqa: F401  (checkout is a fixture)
-    _git,
-    _stub_everything_but_git,
-    checkout,
-)
 
 
-def _push_commit(tmp_path: Path, name: str, branch: str = "main") -> str:
-    """One more commit on the origin's ``branch``; returns its sha."""
-    seed = tmp_path / "seed"
-    _git(seed, "checkout", "-B", branch)
-    (seed / f"{name}.txt").write_text(name, encoding="utf-8")
-    _git(seed, "add", ".")
-    _git(seed, "commit", "-m", name)
-    _git(seed, "push", str(tmp_path / "origin.git"), branch)
-    return _git(seed, "rev-parse", "HEAD")
+def test_the_engine_lands_on_the_pinned_commit_when_the_channel_moved_on(repo, children):
+    pinned = repo.publish("two.txt", "2\n", "two")
+    newer = repo.publish("three.txt", "3\n", "three")
+
+    assert update("--commit", pinned) == 0
+
+    assert repo.head() == pinned != newer
+    assert not (repo.root / "three.txt").exists()
+    assert repo.branch() == f"refs/heads/{BRANCH}"
 
 
-def _update(*argv: str) -> int:
-    return juc.run_janitor_update(juc.parse_update_args(["--yes", "--keep-stash", "--branch", "main", *argv]))
+def test_a_commit_the_channel_never_published_changes_nothing(repo, children, capsys):
+    before = repo.head()
+    foreign = repo.publish("elsewhere.txt", "x\n", "elsewhere", branch="other")
 
+    assert update("--commit", foreign) == 2  # refused before anything changed (directive 13)
 
-@pytest.fixture
-def stubbed(checkout, tmp_path, monkeypatch):
-    (checkout / "tracked.txt").write_text("v1\n", encoding="utf-8")  # a clean tree
-    _stub_everything_but_git(monkeypatch, checkout, tmp_path / "home", [])
-    return checkout
-
-
-def test_the_engine_lands_on_the_pinned_commit_when_the_channel_moved_on(stubbed, tmp_path):
-    """The channel advanced while the app was downloading: the manifest's commit wins."""
-    pinned = _git(tmp_path / "seed", "rev-parse", "HEAD")
-    newer = _push_commit(tmp_path, "three")
-
-    assert _update("--commit", pinned) == 0
-
-    assert _git(stubbed, "rev-parse", "HEAD") == pinned != newer
-    assert not (stubbed / "three.txt").exists()
-
-
-def test_a_commit_the_channel_never_published_changes_nothing(stubbed, tmp_path, capsys):
-    before = _git(stubbed, "rev-parse", "HEAD")
-    foreign = _push_commit(tmp_path, "elsewhere", branch="other")
-
-    assert _update("--commit", foreign) == 1
-
-    assert _git(stubbed, "rev-parse", "HEAD") == before
+    assert repo.head() == before
+    assert children.calls == []
     assert "no está publicada" in capsys.readouterr().out
 
 
-def test_an_unknown_commit_changes_nothing(stubbed):
-    before = _git(stubbed, "rev-parse", "HEAD")
+def test_a_detached_head_lands_on_the_pin_attached_to_the_channel(repo, children):
+    git(repo.root, "checkout", "-q", "--detach", "HEAD")
+    pinned = repo.publish("two.txt", "2\n", "two")
 
-    assert _update("--commit", "0" * 40) == 1
+    assert update("--commit", pinned) == 0
 
-    assert _git(stubbed, "rev-parse", "HEAD") == before
+    assert repo.head() == pinned
+    assert repo.branch() == f"refs/heads/{BRANCH}"
 
 
-def test_a_pin_older_than_the_installed_engine_never_goes_back(stubbed, capsys):
-    older = _git(stubbed, "rev-parse", "HEAD")
-    assert _update() == 0
-    current = _git(stubbed, "rev-parse", "HEAD")
-    assert current != older
+def test_a_pin_head_is_already_past_never_goes_back_and_still_attaches(repo, children, capsys):
+    older = repo.publish("two.txt", "2\n", "two")
+    newest = repo.publish("three.txt", "3\n", "three")
+    git(repo.root, "fetch", "-q", "origin")
+    git(repo.root, "checkout", "-q", "--detach", newest)
 
-    assert _update("--commit", older) == 0
+    assert update("--commit", older) == 0
 
-    assert _git(stubbed, "rev-parse", "HEAD") == current
+    assert repo.head() == newest
+    assert repo.branch() == f"refs/heads/{BRANCH}"
     assert "No se baja de versión" in capsys.readouterr().out
+    assert "prepare" not in children.steps()  # nothing moves, so nothing is paused
 
 
-def test_repeating_the_same_pin_is_a_no_op_that_succeeds(stubbed, tmp_path):
-    """The same delivery can be run again to finish one cut halfway."""
-    pinned = _git(tmp_path / "seed", "rev-parse", "HEAD")
+def test_attaching_rescues_a_local_channel_tip_the_origin_never_had(repo, children):
+    (repo.root / "mio.txt").write_text("mío\n", encoding="utf-8")
+    git(repo.root, "add", ".")
+    git(repo.root, "commit", "-q", "-m", "mío")
+    local_tip = repo.head()
+    git(repo.root, "checkout", "-q", "--detach", repo.first)
+    pinned = repo.publish("two.txt", "2\n", "two")
 
-    assert _update("--commit", pinned) == 0
-    assert _update("--commit", pinned) == 0
+    assert update("--commit", pinned) == 0
 
-    assert _git(stubbed, "rev-parse", "HEAD") == pinned
-
-
-@pytest.mark.parametrize("value", ["main", "HEAD", "abc123", "--upload-pack=x", "A" * 40, "0" * 41])
-def test_only_a_full_lowercase_sha_is_accepted(value):
-    with pytest.raises(SystemExit) as exit_info:
-        juc.parse_update_args(["--commit", value])
-    assert exit_info.value.code == 2
+    assert repo.head() == pinned
+    rescued = git(repo.root, "for-each-ref", "--format=%(objectname)", "refs/janitor/rescue/").split()
+    assert local_tip in rescued
 
 
-def test_a_malformed_pin_from_the_patched_entry_point_is_refused(stubbed):
-    """cmd_update's namespace bypasses argparse: the core checks the value itself."""
-    import argparse
+def test_the_pinned_commit_equal_to_head_is_already_current(repo, children, capsys):
+    head = repo.head()
 
-    before = _git(stubbed, "rev-parse", "HEAD")
+    assert update("--commit", head) == 0
 
-    assert juc.run_janitor_update(argparse.Namespace(commit="origin/main", branch="main")) == 2
-
-    assert _git(stubbed, "rev-parse", "HEAD") == before
+    assert repo.head() == head
+    assert juc._UP_TO_DATE_MESSAGE in capsys.readouterr().out

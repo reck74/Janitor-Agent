@@ -9,4 +9,4 @@ Icon=janitor-desktop
 Terminal=false
 StartupWMClass=Janitor
 Categories=Development;
-MimeType=x-scheme-handler/hermes;
+MimeType=x-scheme-handler/janitor;

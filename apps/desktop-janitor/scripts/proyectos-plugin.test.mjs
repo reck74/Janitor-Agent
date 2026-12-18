@@ -423,9 +423,23 @@ test('a backend error shows its own Spanish message, and a silent failure a gene
     'La carpeta de proyectos no puede ser la raíz del disco'
   )
   // What the web server says by itself (an older engine without the route) is not Janitor's text.
-  for (const own of ['404: {"detail":"Not Found"}', '405: {"detail":"Method Not Allowed"}', '404: {"detail":"No such API endpoint: /x"}']) {
+  for (const own of [
+    '404: {"detail":"Not Found"}',
+    '405: {"detail":"Method Not Allowed"}',
+    '404: {"detail":"No such API endpoint: /x"}',
+    // Hermes v1.0's plugin host, when the call goes to another agent's backend.
+    `504: {"detail":"plugin 'janitor' did not answer within 60s"}`,
+    `502: {"detail":"plugin 'janitor' could not run in this profile's plugin host"}`
+  ]) {
     assert.equal(plugin.restDetail(ipc(own)), '', own)
   }
+
+  // Since v1.0 `ctx.rest` goes to the focused chat's agent: one without Janitor in plugins.enabled
+  // refuses, and that one the user can fix, so it is said in Spanish.
+  const refused = plugin.restDetail(ipc(`404: {"detail":"plugin 'janitor' is not enabled in this profile"}`))
+  assert.equal(refused, plugin.NOT_ENABLED_TEXT)
+  assert.match(refused, /plugins\.enabled/)
+  assert.doesNotMatch(refused, /hermes/i)
 
   const failed = pane({ projects: { isError: true, error: new Error('500: {"detail":"/raiz/proyectos.yaml tiene un error de formato; corrígelo o bórralo"}') } })
   assert.ok(failed.text.includes('/raiz/proyectos.yaml tiene un error de formato; corrígelo o bórralo'))
@@ -452,6 +466,218 @@ test('nothing the tab can show says Hermes or is left in English', () => {
     assert.ok(screen.text.length > 0)
     assert.doesNotMatch(screen.all, /hermes/i)
     assert.doesNotMatch(screen.all, /\b(loading|retry|choose|folder|projects?|sessions?|error|not found|failed)\b/i)
+  }
+})
+
+
+// --- F10-45: the classic shell and the v1.0 redesign -----------------------------
+
+/** A document whose <html data-shell> can change, and the MutationObserver the app would give. */
+function fakeShell(shell) {
+  const observers = []
+  const doc = { documentElement: { getAttribute: name => (name === 'data-shell' ? shell : null) } }
+  class Observer {
+    constructor(callback) {
+      this.callback = callback
+      observers.push(this)
+    }
+    observe(target, options) {
+      this.target = target
+      this.options = options
+    }
+    disconnect() {
+      this.disconnected = true
+    }
+  }
+  const flip = next => {
+    shell = next
+    observers.filter(o => !o.disconnected).forEach(o => o.callback([]))
+  }
+
+  return { doc, Observer, observers, flip }
+}
+
+/** register() with a real-looking ctx: disposers that remove, and onDispose. */
+function registeredLive() {
+  const live = new Map()
+  const disposers = []
+  let next = 0
+  const add = cs => {
+    const keys = cs.map(c => {
+      const key = next++
+      live.set(key, c)
+      return key
+    })
+
+    return () => keys.forEach(key => live.delete(key))
+  }
+  const ctx = {
+    register: c => add([c]),
+    registerMany: add,
+    onDispose: fn => disposers.push(fn),
+    setTimeout: () => () => {},
+    os: {},
+    rest: async () => ({})
+  }
+
+  plugin.default.register(ctx)
+
+  return { now: () => [...live.values()], dispose: () => disposers.forEach(fn => fn()) }
+}
+
+function withDocument(shell, run) {
+  const saved = { document: globalThis.document, MutationObserver: globalThis.MutationObserver }
+  globalThis.document = shell.doc
+  globalThis.MutationObserver = shell.Observer
+
+  try {
+    return run()
+  } finally {
+    globalThis.document = saved.document
+    globalThis.MutationObserver = saved.MutationObserver
+  }
+}
+
+test('the shell is read from <html data-shell>, and without a DOM it is the classic one', () => {
+  assert.equal(plugin.isPortalShell(fakeShell('portal').doc), true)
+  assert.equal(plugin.isPortalShell(fakeShell(null).doc), false)
+  assert.equal(plugin.isPortalShell(undefined), false)
+
+  const shell = fakeShell(null)
+  const disposed = []
+  const atom = plugin.shellAtom(fn => disposed.push(fn), shell.doc, shell.Observer)
+  const seen = []
+  atom.listen(value => seen.push(value))
+
+  assert.equal(atom.get(), false)
+  assert.deepEqual(shell.observers[0].options, { attributeFilter: ['data-shell'], attributes: true })
+  shell.flip('portal')
+  assert.equal(atom.get(), true)
+  assert.equal(atom.value, true)
+  shell.flip('portal')
+  assert.deepEqual(seen, [true], 'an unrelated mutation is not a switch')
+  disposed.forEach(fn => fn())
+  assert.equal(shell.observers[0].disconnected, true)
+})
+
+test('«Proyectos» is a docked tab in the classic shell and a page with its navigation row in the redesign, never both', () => {
+  const classic = plugin.projectsPlacement(false, { pane: () => 'pane', page: () => 'page' })
+  assert.deepEqual(classic.map(c => c.area), [sdk.PANES_AREA])
+  assert.deepEqual(classic[0].data.dock, { pane: 'sessions', pos: 'center', enforce: true })
+  assert.equal(classic[0].render(), 'pane')
+
+  const portal = plugin.projectsPlacement(true, { pane: () => 'pane', page: () => 'page' })
+  assert.deepEqual(portal.map(c => c.area), [sdk.ROUTES_AREA, sdk.SIDEBAR_NAV_AREA])
+  const [route, nav] = portal
+  assert.equal(route.data.path, plugin.PROJECTS_PATH)
+  assert.equal(route.render(), 'page')
+  assert.deepEqual(nav.data, { codicon: 'project', label: 'Proyectos', path: plugin.PROJECTS_PATH })
+  // A contributed path is one segment and never one of the app's own routes.
+  assert.match(plugin.PROJECTS_PATH, /^\/[a-z]+$/)
+  assert.notEqual(plugin.PROJECTS_PATH, plugin.PROJECT_PATH)
+})
+
+test('register() places «Proyectos» for the shell on screen and moves it when the user switches', () => {
+  const shell = fakeShell('portal')
+  const { now, dispose } = withDocument(shell, registeredLive)
+  const projects = () =>
+    now()
+      .filter(c => c.id === plugin.PROJECTS_PANE_ID || c.id.startsWith('proyectos-'))
+      .filter(c => c.area !== sdk.PALETTE_AREA)
+      .map(c => c.area)
+
+  assert.deepEqual(projects(), [sdk.ROUTES_AREA, sdk.SIDEBAR_NAV_AREA])
+  assert.deepEqual(
+    now().filter(c => c.area === sdk.SIDEBAR_NAV_AREA).map(c => c.data.label),
+    ['Proyectos', 'Servicios', 'Skills', 'Plantillas', 'Obreros']
+  )
+
+  shell.flip(null)
+  assert.deepEqual(projects(), [sdk.PANES_AREA])
+  assert.ok(!now().some(c => c.data?.path === plugin.PROJECTS_PATH))
+
+  shell.flip('portal')
+  assert.deepEqual(projects(), [sdk.ROUTES_AREA, sdk.SIDEBAR_NAV_AREA])
+
+  // Unloading the plugin stops following the shell.
+  dispose()
+  assert.equal(shell.observers.every(o => o.disconnected), true)
+})
+
+test('«Abrir Proyectos» in the palette goes to the page in the redesign and reveals the tab in classic', () => {
+  for (const [value, expected] of [
+    ['portal', { navigated: plugin.PROJECTS_PATH, revealed: undefined }],
+    [null, { navigated: undefined, revealed: `janitor:${plugin.PROJECTS_PANE_ID}` }]
+  ]) {
+    const { now } = withDocument(fakeShell(value), registeredLive)
+    const command = now().find(c => c.area === sdk.PALETTE_AREA && c.data.id === 'janitor.proyectos.open')
+
+    sdk.world.navigated = undefined
+    sdk.host.revealPane = id => {
+      sdk.world.revealed = id
+    }
+    sdk.world.revealed = undefined
+    command.data.run()
+    assert.deepEqual({ navigated: sdk.world.navigated, revealed: sdk.world.revealed }, expected, String(value))
+    delete sdk.host.revealPane
+  }
+})
+
+test('the redesign\'s list page has its own title, needs no pane visibility and never says Hermes', () => {
+  const { now } = withDocument(fakeShell('portal'), registeredLive)
+  const route = now().find(c => c.area === sdk.ROUTES_AREA && c.data.path === plugin.PROJECTS_PATH)
+
+  globalThis.__hooks = { slots: [], cursor: 0 }
+  sdk.world.cache = {
+    [connectionKey()]: { data: { mode: 'local' }, isSuccess: true },
+    [PROJECTS_KEY]: { data: { carpeta: '/p', proyectos: [PROJECT] } }
+  }
+  sdk.world.visible = false
+  const view = render(route.render())
+  sdk.world.visible = true
+
+  assert.equal(view.text[0], 'Proyectos')
+  assert.ok(view.text.includes('Tienda en línea'))
+  // A page is on screen while mounted: it refreshes even if the classic tab would be hidden.
+  assert.equal(sdk.world.queries[PROJECTS_KEY].refetchInterval, plugin.PROJECTS_REFRESH_MS)
+  assert.doesNotMatch(view.text.join(' | '), /hermes/i)
+})
+
+test('a project\'s page in the redesign leads back to the list, and says where to pick one', () => {
+  const { now } = withDocument(fakeShell('portal'), registeredLive)
+  const route = now().find(c => c.area === sdk.ROUTES_AREA && c.data.path === plugin.PROJECT_PATH)
+
+  globalThis.__hooks = { slots: [], cursor: 0 }
+  sdk.world.cache = {}
+  const view = render(route.render())
+  const back = view.buttons.find(b => b.children === '← Proyectos')
+
+  assert.ok(back)
+  sdk.world.navigated = undefined
+  back.onClick()
+  assert.equal(sdk.world.navigated, plugin.PROJECTS_PATH)
+  assert.match(plugin.pickProjectText(true), /barra de navegación/)
+  assert.match(plugin.pickProjectText(false), /pestaña Proyectos/)
+
+  // Classic keeps the tab beside the page: no back button.
+  const classic = withDocument(fakeShell(null), registeredLive).now()
+  globalThis.__hooks = { slots: [], cursor: 0 }
+  const plain = render(classic.find(c => c.area === sdk.ROUTES_AREA && c.data.path === plugin.PROJECT_PATH).render())
+  assert.ok(!plain.buttons.some(b => b.children === '← Proyectos'))
+})
+
+test('the remote check follows the agent ctx.rest goes to: the focused chat\'s owner first', () => {
+  assert.deepEqual(plugin.restRoute({ connectionId: 'srv-2', profile: 'inv' }, 'local', 'default'), { connectionId: 'srv-2', profile: 'inv' })
+  assert.deepEqual(plugin.restRoute(null, 'local', 'default'), { connectionId: 'local', profile: 'default' })
+  assert.deepEqual(plugin.restRoute({ connectionId: '', profile: 'inv' }, null, 'default'), { connectionId: null, profile: 'default' })
+
+  sdk.host.state.focusedSessionOwner = { get: () => ({ connectionId: 'srv-2', profile: 'inv' }) }
+
+  try {
+    pane({ connection: { mode: 'remote' } })
+    assert.ok(Object.keys(sdk.world.queries).includes('plugin:janitor/conexion/srv-2/inv'))
+  } finally {
+    delete sdk.host.state.focusedSessionOwner
   }
 })
 
@@ -817,12 +1043,13 @@ test('the page says what opening another agent\'s session does, only when one is
 })
 
 test('a new session is born in the project folder, with the chosen agent named, titled and then opened', async () => {
+  // cwd_explicit: since Hermes v1.0 a named agent's terminal.cwd replaces a cwd sent without it.
   const date = new Date(2026, 10, 30, 9, 5, 7)
 
   sdk.world.calls = []
   assert.deepEqual(await plugin.startProjectSession(ADOPTED, 'inv', date), { id: 'stored-1', titled: true })
   assert.deepEqual(sdk.world.calls, [
-    ['request', 'session.create', { cwd: '/p/tienda', profile: 'inv' }],
+    ['request', 'session.create', { cwd: '/p/tienda', cwd_explicit: true, profile: 'inv' }],
     ['request', 'session.title', { session_id: 'run-1', title: 'Tienda en línea · 30/11 09:05:07', profile: 'inv' }],
     ['openSession', 'stored-1', { profile: 'inv' }]
   ])
@@ -1323,7 +1550,7 @@ test('a new session goes to the team member picked, and an agent out of the team
   sdk.world.calls = []
   await view.button('Nueva sesión en este proyecto').onClick()
   await settle()
-  assert.deepEqual(sdk.world.calls[0], ['request', 'session.create', { cwd: '/p/tienda', profile: 'inv' }])
+  assert.deepEqual(sdk.world.calls[0], ['request', 'session.create', { cwd: '/p/tienda', cwd_explicit: true, profile: 'inv' }])
 
   // The picked agent leaves the team while the page is open: the pick falls back to who is left.
   const without = { ...ADOPTED, equipo: [{ agente: 'default', rol: 'principal' }] }
@@ -1363,7 +1590,7 @@ test('a team of one that is not the main agent offers and uses only that agent',
   sdk.world.calls = []
   await view.button('Nueva sesión en este proyecto').onClick()
   await settle()
-  assert.deepEqual(sdk.world.calls[0], ['request', 'session.create', { cwd: '/p/tienda', profile: 'inv' }])
+  assert.deepEqual(sdk.world.calls[0], ['request', 'session.create', { cwd: '/p/tienda', cwd_explicit: true, profile: 'inv' }])
   sdk.world.restByPath = null
 })
 
@@ -1408,7 +1635,7 @@ test('a new session notes the project in the chosen agent\'s list of projects fi
   await settle()
   assert.deepEqual(sdk.world.calls.slice(0, 2), [
     ['reflejo', 'POST', { agente: 'inv' }],
-    ['request', 'session.create', { cwd: '/p/tienda', profile: 'inv' }]
+    ['request', 'session.create', { cwd: '/p/tienda', cwd_explicit: true, profile: 'inv' }]
   ])
   const after = view.again()
   assert.doesNotMatch(after.all, /no se pudo anotar/)
@@ -1518,7 +1745,7 @@ test('with a team of two, the held notice and its button belong to the agent hel
 
   await view.button('Abrir la sesión igualmente').onClick()
   await settle()
-  assert.deepEqual(sdk.world.calls[0], ['request', 'session.create', { cwd: '/p/tienda', profile: 'inv' }])
+  assert.deepEqual(sdk.world.calls[0], ['request', 'session.create', { cwd: '/p/tienda', cwd_explicit: true, profile: 'inv' }])
   assert.deepEqual(sdk.world.calls.at(-1), ['openSession', 'stored-1', { profile: 'inv' }])
   sdk.world.restByPath = null
 })
@@ -1843,7 +2070,7 @@ test('approving shows every file and both warnings first, and sends the fingerpr
     assert.ok(view.text.includes(warning), warning)
   }
   // What the guard does not cover is said before approving: other ways a team agent can load the copy.
-  assert.match(plugin.SKILLS_WARNINGS[0], /trabajo programado.*precargadas.*canal.*el propio agente.*nunca el repositorio/)
+  assert.match(plugin.SKILLS_WARNINGS[0], /precargadas.*canal.*ni en trabajos programados.*nunca el repositorio/)
   assert.match(plugin.SKILLS_WARNINGS[1], /otros archivos del repositorio/)
   assert.match(plugin.SKILLS_WARNINGS[2], /proveedor de IA/)
   // What is left out is shown during the review too, with its reason.
@@ -2094,7 +2321,7 @@ test('a bad name is refused on the page, and the engine is not asked', async () 
 })
 
 test('a creation that stopped half-way shows the engine reason and reads agents and project again', async () => {
-  const reason = 'El agente «obra» se creó, pero no entró en el equipo: Adopta el proyecto antes de crearle un agente. Sigue en la pantalla Agentes'
+  const reason = 'El agente «obra» se creó, pero no entró en el equipo: Adopta el proyecto antes de crearle un agente. Sigue en la pantalla Plantillas'
   sdk.world.restByPath = {
     [AGENT_PATH]: options => {
       if (!options.body.confirmar) {

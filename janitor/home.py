@@ -12,11 +12,12 @@ import os
 from pathlib import Path
 
 # Bumped when the on-disk layout of ~/.janitor changes in a way that needs a
-# migration (see janitor/migrations/). 2 is the baseline: every home the
-# desktop app / scripts/install.sh seeds is stamped with it. Lower numbers
-# belonged to the old terminal installs, which are uninstalled, not migrated
-# (plan decision 2.9).
-LAYOUT_VERSION = 2
+# migration (see janitor/migrations/). 2 is the baseline every home the
+# desktop app / scripts/install.sh seeded before Hermes v1.0.4 carries; 3 adds
+# the settings of the v1.0.4 seed to existing homes (janitor/migrations/v3.py).
+# Lower numbers belonged to the old terminal installs, which are uninstalled,
+# not migrated (plan decision 2.9).
+LAYOUT_VERSION = 3
 LAYOUT_MARKER = ".layout_version"
 
 REPO_ROOT = Path(__file__).resolve().parent.parent

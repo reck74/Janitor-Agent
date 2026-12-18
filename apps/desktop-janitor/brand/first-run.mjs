@@ -6,16 +6,23 @@
 // upload diagnostics to Nous. Same contract as brand/patches.mjs: exact anchor,
 // exact count, a miss fails the build naming the patch id.
 //
-// Upstream first-run flow these patches act on (guest onboarding off):
+// Upstream first-run flow these patches act on (v1.0.4, task F10-44):
 //   boot overlay (install / "Preparing") → DesktopOnboardingOverlay
 //   (components/onboarding/index.tsx) → Picker: featured provider row (Nous),
 //   optional local-models row, "Other providers" disclosure (Fireworks, the
 //   OAuth providers sorted by providers.tsx PROVIDER_ORDER, OpenRouter),
-//   "choose later" and "I have an API key" (ApiKeyForm, curated
-//   API_KEY_OPTIONS first) → model confirm → app.
-// The intro film and the guided onboarding chat (components/onboarding-chat/,
-// store/onboarding-script.ts) only run with guest onboarding on, which
-// P9-no-guest-onboarding makes impossible.
+//   "choose later" and "I have an API key" (KeyFormStep: a Nous row above
+//   ApiKeyForm, curated API_KEY_OPTIONS first) → model confirm → app. In the
+//   redesign shell (upstream's default) first run then offers the setup guide
+//   dialog (onboarding/guide.tsx: appearance, model, optional metrics); in the
+//   classic shell it opened the conversational onboarding chat
+//   (store/onboarding-run.ts), which P9-no-onboarding-chat switches off.
+//
+// The Nous free tier is driven by the backend since v1.0: `nous.guest: false`
+// in the seed (assets/janitor/config.yaml) keeps `free_tier.status` disabled,
+// so the free-model panel, the guest sign-in chips, the connector nudge and the
+// terms bar never show. The old electron/guest-onboarding.ts switch is gone
+// upstream; there is nothing left to patch for it in the renderer.
 
 // Honest copy: MiniMax needs the user's own key; no subscription, no model count.
 export const MINIMAX_PITCH = 'Proveedor recomendado para Janitor. Necesita tu propia clave API de MiniMax.'
@@ -24,6 +31,25 @@ export const MINIMAX_PITCH = 'Proveedor recomendado para Janitor. Necesita tu pr
 export const MISSING_KEY_PATTERN = '/No usable credentials found for /i'
 export const MISSING_KEY_NOTICE =
   'El proveedor configurado todavía no tiene clave API. Pega tu clave de MiniMax (recomendado) o elige otro proveedor.'
+
+// F10-52: every door into Settings ▸ Billing (⌘K, `?tab=billing` links from the
+// status bar, the agent directory, the STT «view plans» button, a slash command
+// or a janitor://open/settings?tab=billing deep link) lands on the same view; it
+// shows the Nous billing page only with a Nous account (or its free tier) behind
+// it, like the nav. Without one the view goes to Providers, the way upstream
+// sends a hidden Web Access tab to Gateways; while the state is still loading
+// nothing is drawn (never the Nous sign-in pitch). Injected as its own source.
+export const BILLING_REDIRECT_SOURCE = [
+  '/** Janitor build (F10-52): where `?tab=billing` goes when the Nous billing page has nothing to show. */',
+  "function janitorBillingRedirect(requestedTab: string | null, status: string): 'providers' | null {",
+  "  if (requestedTab !== 'billing' || status === 'loading') {",
+  '    return null',
+  '  }',
+  '',
+  "  return status === 'normal' || status === 'free_tier' ? null : 'providers'",
+  '}',
+  ''
+].join('\n')
 
 export const FIRST_RUN_PATCHES = [
   // ---- MiniMax first -------------------------------------------------------
@@ -68,18 +94,18 @@ export const FIRST_RUN_PATCHES = [
     purpose:
       "First-run notice: the backend's raw English \"No usable credentials found for provider 'x'…\" becomes a plain Spanish prompt",
     file: 'src/components/onboarding/index.tsx',
-    find: '          {reason ? <ReasonNotice reason={reason} /> : null}\n',
+    find: '        {reason ? <ReasonNotice reason={reason} /> : null}\n',
     replace:
-      '          {reason ? (\n' +
-      '            <ReasonNotice\n' +
-      '              reason={\n' +
-      '                // Janitor build: a missing key is the normal first-run state, not an error to quote.\n' +
-      `                ${MISSING_KEY_PATTERN}.test(reason)\n` +
-      `                  ? '${MISSING_KEY_NOTICE}'\n` +
-      '                  : reason\n' +
-      '              }\n' +
-      '            />\n' +
-      '          ) : null}\n',
+      '        {reason ? (\n' +
+      '          <ReasonNotice\n' +
+      '            reason={\n' +
+      '              // Janitor build: a missing key is the normal first-run state, not an error to quote.\n' +
+      `              ${MISSING_KEY_PATTERN}.test(reason)\n` +
+      `                ? '${MISSING_KEY_NOTICE}'\n` +
+      '                : reason\n' +
+      '            }\n' +
+      '          />\n' +
+      '        ) : null}\n',
     count: 1
   },
   {
@@ -136,54 +162,54 @@ export const FIRST_RUN_PATCHES = [
     replace: "  'minimax-oauth': 0,\n  'openai-codex': 1,\n  nous: 98, // Janitor build: Nous is not promoted (plan 2.2)",
     count: 1
   },
-
-  // ---- Nous free tier off --------------------------------------------------
   {
-    id: 'P9-no-guest-onboarding',
-    purpose: 'HERMES_GUEST_ONBOARDING=1 / --guest-onboarding are ignored: the Nous free tier, intro film and guided chat never turn on',
-    file: 'electron/guest-onboarding.ts',
-    find: "  return env[GUEST_ONBOARDING_ENV] === '1' || argv.includes(GUEST_ONBOARDING_FLAG)\n",
+    id: 'P9-no-nous-key-form-row',
+    purpose: 'Key form ("I have an API key"): no featured Nous Portal row above it; MiniMax heads the curated options',
+    file: 'src/components/onboarding/index.tsx',
+    find: '  const nous = localEndpoint ? null : (providers.find(p => p.id === FEATURED_ID) ?? NOUS_FALLBACK)\n',
     replace:
-      '  // Janitor build: the Nous free tier never turns on (plan 2.2), whatever env or argv say.\n' +
-      '  void argv\n' +
-      '  void env\n' +
-      '\n' +
-      '  return false\n',
+      '  // Janitor build: no featured Nous row above the key form (plan 2.2); MiniMax heads the options.\n' +
+      '  const nous = localEndpoint || true ? null : (providers.find(p => p.id === FEATURED_ID) ?? NOUS_FALLBACK)\n',
+    count: 1
+  },
+
+  // ---- No guided setup chat --------------------------------------------------
+  {
+    id: 'P9-no-onboarding-chat',
+    purpose:
+      'Classic shell: first run never opens the conversational onboarding chat (decision D6); the redesign already uses the setup guide dialog',
+    file: 'src/store/onboarding-run.ts',
+    find: '  if ($setupGuideOnboarding.get()) {\n    return false\n  }\n',
+    replace:
+      '  // Janitor build: no guided setup chat in either shell (decision D6, task F10-44).\n' +
+      // `as boolean`: a literal `true` would make TypeScript read the rest as unreachable.
+      '  if ((true as boolean) || $setupGuideOnboarding.get()) {\n' +
+      '    return false\n' +
+      '  }\n',
     count: 1
   },
 
   // ---- Hermes Cloud not offered --------------------------------------------
+  // Since v1.0 both shells draw the mode cards from one render function
+  // (settings/gateway-mode-section.tsx); the cards are filtered there.
   {
     id: 'P9-cloud-mode-card',
-    purpose: 'Gateway settings: the "Hermes Cloud" mode card only shows while a cloud connection is already active',
-    file: 'src/app/settings/gateway-settings.tsx',
-    find:
-      '          <ModeCard\n' +
-      "            active={state.mode === 'cloud'}\n" +
-      '            description={g.cloudDesc}\n' +
-      '            disabled={state.envOverride}\n' +
-      '            icon={Cloud}\n' +
-      "            onSelect={() => setState(current => ({ ...current, mode: 'cloud' }))}\n" +
-      '            title={g.cloudTitle}\n' +
-      '          />\n',
+    purpose:
+      'Gateway settings: the Hermes Cloud and SSH mode cards only show while that mode is already active (both shells)',
+    file: 'src/app/settings/gateway-mode-section.tsx',
+    find: '  const render = (id: GatewayMode) => (\n    <ModeCard\n',
     replace:
-      "          {/* Janitor build: Nous's hosted cloud is a third-party service; not offered (plan 4.4). */}\n" +
-      "          {state.mode === 'cloud' ? (\n" +
-      '            <ModeCard\n' +
-      "              active={state.mode === 'cloud'}\n" +
-      '              description={g.cloudDesc}\n' +
-      '              disabled={state.envOverride}\n' +
-      '              icon={Cloud}\n' +
-      "              onSelect={() => setState(current => ({ ...current, mode: 'cloud' }))}\n" +
-      '              title={g.cloudTitle}\n' +
-      '            />\n' +
-      '          ) : null}\n',
+      '  const render = (id: GatewayMode) =>\n' +
+      "    // Janitor build: Nous's hosted cloud is a third-party service (plan 4.4) and SSH mode starts an\n" +
+      '    // upstream `hermes` on the remote: neither is offered, an active one keeps its card.\n' +
+      "    (id === 'cloud' || id === 'ssh') && mode !== id ? null : (\n" +
+      '    <ModeCard\n',
     count: 1
   },
   {
     id: 'P9-cloud-mode-grid',
-    purpose: 'Gateway settings: the two offered mode cards (local, remote) fill the grid; Cloud/SSH only add a card when already active',
-    file: 'src/app/settings/gateway-settings.tsx',
+    purpose: 'Gateway settings (classic): the two offered mode cards (local, remote) fill the grid',
+    file: 'src/app/settings/gateway-mode-section.tsx',
     find: '<div className="grid auto-rows-fr grid-cols-1 gap-2 sm:grid-cols-2 min-[72rem]:grid-cols-4">',
     replace: '<div className="grid auto-rows-fr grid-cols-1 gap-2 sm:grid-cols-2">',
     count: 1
@@ -191,7 +217,7 @@ export const FIRST_RUN_PATCHES = [
   {
     id: 'P9-cloud-connection-kind',
     purpose: 'Connections: a new connection is local or remote (no Cloud, no SSH); existing cloud/SSH entries still list and edit',
-    file: 'src/app/settings/connections-registry.tsx',
+    file: 'src/app/settings/connection-editor.tsx',
     find: "(['local', 'cloud', 'remote', 'ssh'] as const)",
     replace: "(['local', 'remote'] as const)",
     count: 1
@@ -206,36 +232,9 @@ export const FIRST_RUN_PATCHES = [
   // installer only creates `janitor` (~/.janitor). So against a Janitor host it
   // cannot start, and against an upstream install it would connect to Hermes,
   // not Janitor. Not verified with Janitor: not offered (settings.gateway.
-  // sshErrNotInstalled says so for an existing SSH setup).
-  {
-    id: 'P9-ssh-mode-card',
-    purpose: 'Gateway settings: the SSH mode card only shows while an SSH connection is already active',
-    file: 'src/app/settings/gateway-settings.tsx',
-    find:
-      '          <ModeCard\n' +
-      "            active={state.mode === 'ssh'}\n" +
-      '            description={g.sshDesc}\n' +
-      '            disabled={state.envOverride}\n' +
-      '            hint={g.sshTrustHint}\n' +
-      '            icon={Terminal}\n' +
-      "            onSelect={() => setState(current => ({ ...current, mode: 'ssh' }))}\n" +
-      '            title={g.sshTitle}\n' +
-      '          />\n',
-    replace:
-      '          {/* Janitor build: SSH mode starts an upstream `hermes` on the remote; not supported yet. */}\n' +
-      "          {state.mode === 'ssh' ? (\n" +
-      '            <ModeCard\n' +
-      "              active={state.mode === 'ssh'}\n" +
-      '              description={g.sshDesc}\n' +
-      '              disabled={state.envOverride}\n' +
-      '              hint={g.sshTrustHint}\n' +
-      '              icon={Terminal}\n' +
-      "              onSelect={() => setState(current => ({ ...current, mode: 'ssh' }))}\n" +
-      '              title={g.sshTitle}\n' +
-      '            />\n' +
-      '          ) : null}\n',
-    count: 1
-  },
+  // sshErrNotInstalled says so for an existing SSH setup). The SSH card is
+  // filtered by P9-cloud-mode-card and the connection kind by
+  // P9-cloud-connection-kind.
 
   // ---- No diagnostics upload to Nous ---------------------------------------
   {
@@ -262,10 +261,13 @@ export const FIRST_RUN_PATCHES = [
     purpose: 'Failed-turn card: drop "Send diagnostics" (Copy diagnostics and Open logs stay)',
     file: 'src/components/assistant-ui/thread/assistant-message.tsx',
     find:
-      '      <button className="aui-error-action" onClick={() => requestSendDiagnostics(diagnosticsText())} type="button">\n' +
-      '        <Upload className="size-3" />\n' +
-      '        {copy.errorSendDiagnostics}\n' +
-      '      </button>\n',
+      '        <button\n' +
+      '          className="aui-error-details-link"\n' +
+      '          onClick={() => requestSendDiagnostics(diagnosticsText())}\n' +
+      '          type="button"\n' +
+      '        >\n' +
+      '          {copy.errorSendDiagnostics}\n' +
+      '        </button>\n',
     replace: '',
     count: 1
   },
@@ -278,11 +280,16 @@ export const FIRST_RUN_PATCHES = [
     count: 1
   },
   {
-    id: 'P9-no-diagnostics-turn-error-icon',
-    purpose: 'Unused after P9-no-diagnostics-turn-error',
-    file: 'src/components/assistant-ui/thread/assistant-message.tsx',
-    find: '  Upload,\n',
-    replace: '',
+    id: 'P9-no-diagnostics-update-error',
+    purpose: 'Failed app update: drop "Send diagnostics" (the update output stays visible and copyable)',
+    file: 'src/app/update-error-report.tsx',
+    find:
+      '      {!report ? (\n' +
+      '        <Button onClick={startReport} variant="text">\n' +
+      '          {t.errors.sendDiagnostics}\n' +
+      '        </Button>\n' +
+      '      ) : ',
+    replace: '      {!report ? null /* Janitor build: no diagnostics upload to Nous */ : ',
     count: 1
   },
 
@@ -321,6 +328,119 @@ export const FIRST_RUN_PATCHES = [
     file: 'src/app/settings/index.tsx',
     find: '      billingView,\n      canViewPlans,\n      keysView,',
     replace: '      billingView,\n      canViewPlans,\n      janitorShowBilling,\n      keysView,',
+    count: 1
+  },
+  // The redesign (upstream's default shell since v1.0) opens Settings on a home
+  // page whose «Cuenta» section always listed Billing: same rule there.
+  {
+    id: 'P9-billing-home-import',
+    purpose: 'Settings home (redesign): read the billing state the classic nav already reads',
+    file: 'src/app/settings/settings-home.tsx',
+    find: "import { PLUGINS_NAV_ICON, usePluginSettingsEntries } from './plugin-settings'\n",
+    replace:
+      "import { deriveBillingView, useBillingState, useSubscriptionState } from './billing/use-billing-state'\n" +
+      "import { PLUGINS_NAV_ICON, usePluginSettingsEntries } from './plugin-settings'\n",
+    count: 1
+  },
+  {
+    id: 'P9-billing-home-flag',
+    purpose: 'Settings home (redesign): the Billing row is shown only when a Nous account (or its free tier) is behind it',
+    file: 'src/app/settings/settings-home.tsx',
+    find: '  const pluginEntries = usePluginSettingsEntries()\n',
+    replace:
+      '  const pluginEntries = usePluginSettingsEntries()\n' +
+      '  // Janitor build: without a Nous sign-in the page is only a Nous sign-in pitch.\n' +
+      '  const billingStatus = deriveBillingView(useBillingState().data, useSubscriptionState().data).status\n' +
+      "  const janitorShowBilling = billingStatus === 'normal' || billingStatus === 'free_tier'\n",
+    count: 1
+  },
+  {
+    id: 'P9-billing-home-row',
+    purpose: 'Settings home (redesign): wrap the Billing row in janitorShowBilling',
+    file: 'src/app/settings/settings-home.tsx',
+    find:
+      '        {\n' +
+      "          id: 'billing',\n" +
+      '          label: labels.billing,\n' +
+      '          description: copy.rows.billing,\n' +
+      '          icon: Users,\n' +
+      "          onSelect: () => openTab('billing')\n" +
+      '        },\n',
+    replace:
+      '        ...(janitorShowBilling\n' +
+      '          ? [\n' +
+      '              {\n' +
+      "                id: 'billing' as const,\n" +
+      '                label: labels.billing,\n' +
+      '                description: copy.rows.billing,\n' +
+      '                icon: Users,\n' +
+      "                onSelect: () => openTab('billing')\n" +
+      '              }\n' +
+      '            ]\n' +
+      '          : []),\n',
+    count: 1
+  },
+  {
+    id: 'P9-billing-redirect-helper',
+    purpose: 'Settings: the rule that sends ?tab=billing to Providers without a Nous account (F10-52)',
+    file: 'src/app/settings/index.tsx',
+    find: '/** The Settings pages that carry the page hero band',
+    replace: `${BILLING_REDIRECT_SOURCE}\n/** The Settings pages that carry the page hero band`,
+    count: 1
+  },
+  {
+    id: 'P9-billing-redirect',
+    purpose: 'Settings: ?tab=billing from any door (⌘K, links, deep link) goes to Providers when the page would only be a Nous sign-in',
+    file: 'src/app/settings/index.tsx',
+    find: "  const janitorShowBilling = billingPresentation.status === 'normal' || billingPresentation.status === 'free_tier'\n",
+    replace:
+      "  const janitorShowBilling = billingPresentation.status === 'normal' || billingPresentation.status === 'free_tier'\n" +
+      '\n' +
+      '  useEffect(() => {\n' +
+      '    const janitorTarget = janitorBillingRedirect(requestedTab, billingPresentation.status)\n' +
+      '\n' +
+      '    if (janitorTarget) {\n' +
+      '      setActiveView(janitorTarget)\n' +
+      '    }\n' +
+      '  }, [billingPresentation.status, requestedTab, setActiveView])\n',
+    count: 1
+  },
+  {
+    id: 'P9-billing-view-guard',
+    purpose: 'Settings: the Billing view draws the Nous page only with a Nous account behind it (nothing while loading or redirecting)',
+    file: 'src/app/settings/index.tsx',
+    find: "  ) : activeView === 'billing' ? (\n    <BillingSettings />\n",
+    replace: "  ) : activeView === 'billing' ? (\n    janitorShowBilling ? <BillingSettings /> : null\n",
+    count: 1
+  },
+  {
+    id: 'P9-billing-no-palette',
+    purpose: '⌘K: no «Facturación» destination (the page is the Nous account\'s; Settings keeps it when one is signed in)',
+    file: 'src/app/command-palette/settings-destinations.ts',
+    find: '    ...DESTINATIONS.filter(entry => portal || !entry.portalOnly).map(entry => {\n',
+    replace:
+      '    ...DESTINATIONS.filter(entry => portal || !entry.portalOnly)\n' +
+      "      .filter(entry => entry.key !== 'billing') // Janitor build (F10-52): Nous billing is not a ⌘K destination\n" +
+      '      .map(entry => {\n',
+    count: 1
+  },
+
+  // ---- F10-52: «Repetir la configuración inicial» only where it can run -----
+  // P9-no-onboarding-chat makes startOnboarding() refuse in the classic shell, so
+  // the Settings row (Avanzado) could only fail there. The redesign reruns the
+  // setup guide dialog, which works: the row stays in that shell.
+  {
+    id: 'P9-no-rerun-onboarding-classic',
+    purpose: 'Classic shell: Settings does not offer «Repetir la configuración inicial» (the guided chat is off, the button always failed)',
+    file: 'src/app/settings/onboarding-settings.tsx',
+    find: '  return (\n    <ListRow\n',
+    replace:
+      '  // Janitor build (F10-52): without the guided chat (P9-no-onboarding-chat) only the setup guide reruns.\n' +
+      '  if (!setupGuide) {\n' +
+      '    return null\n' +
+      '  }\n' +
+      '\n' +
+      '  return (\n    <ListRow\n',
     count: 1
   }
 ]

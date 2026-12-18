@@ -60,6 +60,7 @@ with its own skills, keys and empty memory — nothing is shared with the main a
 | Create a specialist | `janitor plantillas crear investigador`, `janitor plantillas crear creador-proyectos [--nombre NOMBRE]` or `janitor plantillas crear constructor [--nombre NOMBRE]` (works inside existing projects; the app also creates it from a project, see Proyectos) |
 | Create a plain agent | `janitor profile create <nombre>`: born as a Janitor agent (persona, language, skin, the skills of the catalog's `main` template, no upstream skill pack); its `model` block is copied from the active agent, but no keys are copied: the user adds the provider's key to that agent |
 | Talk to a specialist | `janitor -p <perfil>` |
+| An agent got upstream's skill pack it never asked for (created before Janitor could stop it) | `janitor limpiar-skills <perfil> --dry-run` shows which ones are upstream's and which the user edited; the user runs it without `--dry-run` and confirms (or adds `--yes`): only the untouched ones go to `<perfil>/.papelera/`, nothing is deleted. Never run it with `--yes` on the user's behalf |
 | Install an optional app | `janitor services deploy <name>` |
 | App state / stop / start | `janitor services status [name]`, `janitor services stop <name>`, `janitor services start <name>` |
 | Remove an app (keeps data volumes) | `janitor services uninstall <name>` |
@@ -121,7 +122,7 @@ pulsar uno se abre su página.
   sesiones en él. Si la ficha cambia (un `git pull`, por ejemplo), queda «por revisar» y deja de
   aplicarse hasta que el usuario la acepte otra vez. Editar la ficha no adopta; «Retirar la
   adopción» no borra nada del disco.
-- **Equipo**: agentes que ya existen (pantalla Agentes, `janitor plantillas crear` o «Crear agente
+- **Equipo**: agentes que ya existen (pantalla Plantillas, `janitor plantillas crear` o «Crear agente
   para este proyecto»), cada uno con su rol; por defecto, el principal. Solo ellos reciben la ficha, con su rol, al empezar una
   sesión en el proyecto, y solo ellos se ofrecen para abrirla.
 - **Sesiones**: la página lista las de esa carpeta de todos los agentes; se elige un agente del
@@ -169,9 +170,8 @@ pulsar uno se abre su página.
   repositorios (`skills.project_discovery`, apagada en los homes nuevos), confíe en el proyecto
   (`skills.trusted_project_dirs`) o lea sus carpetas de skills por `skills.external_dirs`; la app
   dice qué cambiar y el usuario lo cambia a mano. Lo que la app avisa antes de aprobar, y tú le
-  dices igual si pregunta: fuera del chat del proyecto, un trabajo programado con skills (que
-  puedes crear tú con `cronjob`), las skills precargadas de una sesión o la skill automática de un
-  canal cargan la copia aprobada sin pasar por ese filtro, también desde otra carpeta (nunca el
+  dices igual si pregunta: fuera del chat del proyecto, las skills precargadas de una sesión o la
+  skill automática de un canal cargan la copia aprobada sin pasar por ese filtro, también desde otra carpeta (nunca el
   repo, nunca un agente fuera del equipo); un script de una skill puede llamar a archivos vivos
   del repo; el contenido viaja al proveedor de IA. Si alguien edita la copia a mano, Janitor
   suele notarlo y deja de servirla en el chat, pero eso detecta descuidos, no protege de quien
@@ -184,7 +184,7 @@ pulsar uno se abre su página.
   uno de los que trae el motor; si ese proveedor necesita clave, el usuario se la configura con
   `janitor -p <agente> model`. Con un proveedor personalizado no copia nada y el agente arranca
   con el modelo preconfigurado de Janitor, sin clave; el plan lo dice antes de crear. Si el nombre ya
-  existe, no lo toca ni lo añade solo: se añade desde «Equipo». La pantalla Agentes y
+  existe, no lo toca ni lo añade solo: se añade desde «Equipo». La pantalla Plantillas y
   `janitor plantillas crear constructor` crean el mismo tipo de agente pero sí copian la clave
   del proveedor del principal, y no lo meten en ningún equipo.
 
@@ -204,7 +204,7 @@ instalación: solo tras confirmación. Y no toques `~/.janitor/proyectos.yaml` n
 la app (no hay suborden de `janitor proyectos` para eso): tú no lo intentas por ninguna otra vía. Apagar `skills.project_discovery` en la
 configuración de un agente es un cambio como cualquier otro: lo enseñas y esperas su
 confirmación. Una skill `janitor:<id>--<nombre>` no la cargues fuera de una sesión de su
-proyecto: en el chat te lo bloquea Janitor, y en un trabajo programado no te lo impide nada, pero
+proyecto: Janitor te lo bloquea en el chat, en una tarea del tablero y en un trabajo programado;
 el usuario la aprobó para ese proyecto.
 
 ## Pitfalls

@@ -43,7 +43,7 @@ def _indice(home: Path, monkeypatch, herramientas) -> set:
     sync_skills(quiet=True)
     prompt = build_skills_system_prompt(available_tools=set(herramientas), available_toolsets={"terminal", "file"})
     block = prompt.split("<available_skills>", 1)[1].split("</available_skills>", 1)[0]
-    return set(re.findall(r"^\s+- ([^:\s]+):", block, re.M))
+    return set(re.findall(r"^\s+- ([^:\s]+):", block, re.MULTILINE))
 
 
 # ── Contrato entre el texto de la skill y el motor ──────────────────────────
@@ -131,14 +131,14 @@ def test_los_campos_de_salida_que_cita_existen(tmp_path):
 def test_el_encargo_de_ejemplo_lo_acepta_el_validador_real():
     from janitor.obreros.encargo import validar
 
-    bloques = re.findall(r"^```json\n(.*?)^```", DOC.read_text(encoding="utf-8"), re.M | re.S)
+    bloques = re.findall(r"^```json\n(.*?)^```", DOC.read_text(encoding="utf-8"), re.MULTILINE | re.DOTALL)
     assert bloques, "la skill ya no trae un encargo de ejemplo: revisa esta prueba"
     for bloque in bloques:
         validar(json.loads(bloque))
 
 
 def test_la_descripcion_cumple_las_normas():
-    import yaml
+    import hermes_yaml as yaml
 
     fm = yaml.safe_load(DOC.read_text(encoding="utf-8").split("---", 2)[1])
     assert fm["name"] == SKILL

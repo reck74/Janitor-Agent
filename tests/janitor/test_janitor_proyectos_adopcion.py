@@ -277,7 +277,7 @@ def test_al_cambiar_de_carpeta_de_proyectos_las_adopciones_de_la_anterior_no_se_
     assert adopcion.vigente_en(str(ruta)) is not None
 
 
-@pytest.mark.linux_only
+@pytest.mark.platforms("linux")
 def test_la_ficha_vale_tambien_en_una_sesion_abierta_por_el_enlace(raiz, tmp_path):
     real = tmp_path / "real"
     real.mkdir()
@@ -353,7 +353,7 @@ def test_la_ficha_no_se_aplica_a_una_ruta_que_solo_pasa_por_el_proyecto(proyecto
     assert adopcion.vigente_en(f"{foo}\x00") is None
 
 
-@pytest.mark.linux_only
+@pytest.mark.platforms("linux")
 def test_un_enlace_dentro_de_un_proyecto_que_lleva_a_otro_es_el_otro(proyectos, tmp_path):
     foo = _proyecto(proyectos, "foo", "nombre: Foo\n")
     bar = _proyecto(proyectos, "bar", "nombre: Bar\n")
@@ -372,7 +372,9 @@ def test_un_enlace_dentro_de_un_proyecto_que_lleva_a_otro_es_el_otro(proyectos, 
 def test_una_ficha_con_miles_de_niveles_es_una_ficha_inservible_no_un_fallo(proyectos):
     ruta = _proyecto(proyectos, "foo", "nombre: Foo\n")
     _adoptar("foo")
-    _escribir_ficha(ruta, "x: " + "[" * 20000 + "]" * 20000 + "\n")
+    # Bajo una clave que la ficha usa: el cargador YAML del motor (v1.0.4) ya lee este anidamiento sin
+    # RecursionError, así que bajo una clave desconocida se ignoraría y la ficha quedaría válida.
+    _escribir_ficha(ruta, "roles: " + "[" * 20000 + "]" * 20000 + "\n")
 
     examen = adopcion.examinar("foo")
 
@@ -446,7 +448,7 @@ def test_un_estado_con_la_carpeta_mal_escrita_se_trata_como_sin_carpeta(raiz):
             llamada()
 
 
-@pytest.mark.linux_only
+@pytest.mark.platforms("linux")
 def test_mirar_un_proyecto_no_lee_sus_archivos_de_instrucciones(proyectos, tmp_path):
     ruta = _proyecto(proyectos, "foo")
     os.mkfifo(ruta / "AGENTS.md")
@@ -544,7 +546,7 @@ def test_todo_lo_que_carga_el_motor_esta_en_la_lista_de_instrucciones(tmp_path, 
     assert [i.ruta for i in halladas if i.legible] == del_motor
 
 
-@pytest.mark.linux_only
+@pytest.mark.platforms("linux")
 def test_un_archivo_que_no_se_deja_leer_no_tapa_al_que_el_motor_si_carga(tmp_path):
     if os.geteuid() == 0:
         pytest.skip("root lee cualquier archivo")

@@ -15,7 +15,7 @@ import sys
 from pathlib import Path
 
 import pytest
-import yaml
+import hermes_yaml as yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SKILL_DIR = REPO_ROOT / "janitor" / "skills" / "system" / "janitor-maintenance"
@@ -51,7 +51,7 @@ def _report(findings: list[dict], probes: dict[str, str], when: str = "2026-11-2
 
 def test_frontmatter_follows_authoring_standards():
     text = (SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")
-    fm = yaml.safe_load(re.match(r"^---\n(.*?)\n---\n", text, re.S).group(1))
+    fm = yaml.safe_load(re.match(r"^---\n(.*?)\n---\n", text, re.DOTALL).group(1))
     assert fm["name"] == SKILL_DIR.name
     assert len(fm["description"]) <= 60 and fm["description"].endswith(".")
     assert fm["platforms"] == ["linux"]
@@ -119,7 +119,7 @@ def env(tmp_path: Path) -> dict:
 
 def _run(env: dict, *args: str) -> subprocess.CompletedProcess:
     return subprocess.run([sys.executable, str(SCRIPT), *args], capture_output=True, text=True,
-                          env=env, timeout=300)
+                          env=env, timeout=300, check=False)
 
 
 def test_rotation_and_diff_with_a_canned_audit(tmp_path, env):
@@ -157,7 +157,7 @@ def test_without_profile_home_it_refuses_instead_of_guessing(env):
     assert "HERMES_HOME" in proc.stderr
 
 
-@pytest.mark.linux_only
+@pytest.mark.platforms("linux")
 def test_real_audit_writes_only_the_state_dir(tmp_path, env):
     before = sorted(p.relative_to(tmp_path) for p in tmp_path.rglob("*"))
     proc = _run(env, "--skip", "home_usage,docker,updates")

@@ -13,7 +13,7 @@ mismo proceso, y antes de crear el agente o de hacer ninguna petición al provee
    después no los vuelve a registrar). Así el ``register()`` de un plugin ya ha corrido cuando se comprueba.
 2. Se comprueba el estado que el motor va a usar, con sus propias funciones: el home resuelto
    (``get_hermes_home``) es el del agente que Janitor comprobó; el yolo está apagado
-   (``tools.approval._yolo_active``; el motor lo congela al importar ese módulo, aquí); la
+   (``approval.gate._yolo_active``; el motor lo congela al importar ese módulo, aquí); la
    terminal efectiva (``tools.terminal_tool._get_env_config``) es local y trabaja en la copia; el
    modo de aprobaciones no es ``off``; en una sesión de una sola consulta no hay contexto de cron
    ni de gateway, rige ``approvals.single_query_mode`` y ese modo deniega; y, como prueba final, el
@@ -67,8 +67,8 @@ def comprobar(home_esperado: str, copia: str) -> str | None:
     if not _misma(home, home_esperado):
         return (f"el motor resolvió su home en {home} y no en el del agente ({home_esperado}): algún .env o variable "
                 "lo cambió (por ejemplo HERMES_HOME)")
-    from tools import approval
-    from tools import approval_context as contexto
+    from approval import context as contexto
+    from approval import gate as approval
     from tools import terminal_tool
 
     if approval._yolo_active():
@@ -124,12 +124,12 @@ def preparar(carpeta: Path, orden: list[str]) -> str | None:
     if not datos or not isinstance(datos.get("home_agente"), str) or not isinstance(datos.get("carpeta"), str):
         return "el registro del trabajo no se puede leer"
     sys.argv = ["janitor", *orden]
-    import janitor.cli  # noqa: F401 — carga .env y configuración con los cargadores del motor
+    import janitor.cli  # carga .env y configuración con los cargadores del motor
 
     try:
         # Vuelve a cargar los .env con prioridad al importarse, y su ``model_tools`` carga los plugins
         # del agente (``discover_plugins``, idempotente): el register() de cada uno corre antes de comprobar.
-        import run_agent  # noqa: F401
+        import run_agent
     except (ImportError, AttributeError) as exc:
         return f"Janitor no pudo cargar el motor para comprobarlo ({type(exc).__name__}: {exc})"
     return verificar(datos["home_agente"], datos["carpeta"])

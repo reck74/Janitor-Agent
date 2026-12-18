@@ -15,10 +15,12 @@ vía (la semilla la apaga con ``skills.project_discovery: false``). En su lugar:
 3. El plugin registra cada skill copiada como ``janitor:<id>--<nombre>``; la sección de
    prompt la anuncia solo en sesiones cuya carpeta es ese proyecto, y una guardia de la
    herramienta ``skill_view`` impide que el agente la cargue desde el chat en otra carpeta.
-   Solo se registra en los agentes del equipo. Un agente del equipo sí puede cargar la copia
-   aprobada (nunca el repositorio) fuera del proyecto por vías del motor que no pasan por la
-   guardia: trabajos programados, skills precargadas y la skill automática de un canal
-   (``janitor/plugin/proyectos_skills.py`` lo detalla).
+   La guardia decide por la copia que serviría el motor, no por la forma del nombre, y
+   también impide precargarlas en tareas del tablero y trabajos programados; no entran en el
+   índice del prompt ni generan orden de barra. Solo se registra en los agentes del equipo.
+   Un agente del equipo sí puede cargar la copia aprobada (nunca el repositorio) fuera del
+   proyecto por dos vías del motor que no pasan por la guardia: las skills precargadas de una
+   sesión y la skill automática de un canal (``janitor/plugin/proyectos_skills.py`` lo detalla).
 
 Si el repositorio cambia, las skills quedan «por revisar» pero se sigue sirviendo la
 copia aprobada, que no cambia hasta una nueva aprobación. Retirar la aprobación (o la
@@ -62,7 +64,7 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Iterator
 
-import yaml
+import hermes_yaml as yaml
 
 from janitor.proyectos import adopcion as _adopcion
 from janitor.proyectos import archivos as _archivos
@@ -222,12 +224,12 @@ class _Dir:
         self.fd = fd
 
     @classmethod
-    def abrir(cls, ruta: Path) -> "_Dir":
+    def abrir(cls, ruta: Path) -> _Dir:
         if not _archivos.es_carpeta_propia(ruta):
             raise _NoEsCarpeta(f"{ruta} no es una carpeta")
         return cls(ruta, os.open(ruta, os.O_RDONLY | os.O_DIRECTORY) if _CON_FD else None)
 
-    def sub(self, nombre: str) -> "_Dir":
+    def sub(self, nombre: str) -> _Dir:
         ruta = self.ruta / nombre
         if self.fd is None:
             if not _archivos.es_carpeta_propia(ruta):
@@ -276,7 +278,7 @@ class _Dir:
             os.close(self.fd)
             self.fd = None
 
-    def __enter__(self) -> "_Dir":
+    def __enter__(self) -> _Dir:
         return self
 
     def __exit__(self, *_exc) -> None:
@@ -522,7 +524,7 @@ def huella(ruta: str, skills, rechazos, bloqueo: str) -> str:
         h.update("\n".join(partes).encode("utf-8", "surrogateescape") + b"\n")
     for rechazo in sorted(rechazos, key=lambda r: r.ruta):
         h.update(f"X\0{rechazo.ruta}\0{rechazo.motivo}\n".encode("utf-8", "surrogateescape"))
-    h.update(f"B\0{bloqueo}".encode("utf-8"))
+    h.update(f"B\0{bloqueo}".encode())
     return h.hexdigest()
 
 
@@ -714,7 +716,8 @@ def _copia(ruta: str, guardada: dict, raiz: Path | None) -> tuple[str, tuple[Ser
     detección de **descuidos**, no una defensa contra quien escribe en el home de Janitor (ese
     ya puede todo): una edición que conserve tamaño, nodo y fecha (``os.utime``) no cambia la
     firma y el chat la sirve hasta que el proceso se reinicie; y las vías del motor sin guardia
-    (trabajo programado, precarga, canal) leen la copia tal como esté en el disco, comprobada o no.
+    (precarga de una sesión, canal) leen la copia tal como esté en el disco,
+    comprobada o no.
     """
     id_proyecto = identificador(ruta)
     copia = raiz_copias(raiz) / id_proyecto / guardada["copia"]

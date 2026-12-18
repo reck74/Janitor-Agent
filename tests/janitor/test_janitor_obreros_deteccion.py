@@ -206,7 +206,7 @@ else:
 """
 
 
-@pytest.mark.linux_only
+@pytest.mark.platforms("linux")
 def test_extremo_a_extremo_con_ejecutables_falsos(tmp_path, monkeypatch):
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
@@ -222,6 +222,10 @@ def test_extremo_a_extremo_con_ejecutables_falsos(tmp_path, monkeypatch):
     monkeypatch.setenv("PATH", str(bin_dir))
     for var in ("HERMES_HOME", "JANITOR_SKILLS_ROOT", "ANTHROPIC_API_KEY", "OPENAI_API_KEY"):
         monkeypatch.setenv(var, "no-debe-llegar")
+    # El conjunto de pruebas añade su interruptor contra instalaciones a todo hijo con ``env``
+    # propio (tests/_fixtures/child_lazy_install_fence.py) salvo si la prueba lo quita: estos
+    # hijos son ejecutables falsos que no instalan nada, y lo que se mira es el entorno de Janitor.
+    monkeypatch.delenv("HERMES_DISABLE_LAZY_INSTALLS", raising=False)
 
     todos = detectar_todos()
 
@@ -234,7 +238,7 @@ def test_extremo_a_extremo_con_ejecutables_falsos(tmp_path, monkeypatch):
     assert len(entornos) == 4
     for claves in entornos:
         assert "PATH" in claves
-        assert not any(k.startswith(("HERMES_", "JANITOR_")) or "API_KEY" in k for k in _sin_marcador(claves))
+        assert not [k for k in _sin_marcador(claves) if k.startswith(("HERMES_", "JANITOR_")) or "API_KEY" in k]
 
 
 def test_programa_desconocido_se_rechaza():

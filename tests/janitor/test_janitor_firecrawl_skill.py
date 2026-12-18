@@ -16,7 +16,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
-import yaml
+import hermes_yaml as yaml
 
 from janitor import services
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -27,7 +27,7 @@ DEPLOY_SH = SKILL_DIR / "scripts" / "deploy.sh"
 COMPOSE = SKILL_DIR / "scripts" / "firecrawl-compose.yml"
 PROFILE_SECRETS = {"OPENAI_API_KEY": "sk-openai-SEEDED-0001", "TELEGRAM_BOT_TOKEN": "tg-bot-SEEDED-0003"}
 
-pytestmark = pytest.mark.linux_only
+pytestmark = pytest.mark.platforms("linux")
 
 FAKE_DOCKER = r'''
 import json, os, subprocess, sys
@@ -165,7 +165,7 @@ class Env:
                    FAKE_DOCKER_STATE=str(self.state), FAKE_DOCKER_LOG=str(self.logs["docker"]),
                    FAKE_SUDO_LOG=str(self.logs["sudo"]))
         proc = subprocess.run([sys.executable, str(SCRIPT), *args], capture_output=True, text=True,
-                              env=env, timeout=180)
+                              env=env, timeout=180, check=False)
         if expect is not None:
             assert proc.returncode == expect, proc.stdout + proc.stderr
         for value in PROFILE_SECRETS.values():
@@ -213,7 +213,7 @@ def test_frontmatter_and_manifest_follow_the_contract():
     port = meta["metadata"]["hermes"]["config"]["janitor.firecrawl_port"]["default"]
     service = services.get_service("firecrawl")
     assert service.url == f"http://127.0.0.1:{port}"
-    assert subprocess.run(["bash", "-n", str(DEPLOY_SH)], capture_output=True).returncode == 0
+    assert subprocess.run(["bash", "-n", str(DEPLOY_SH)], capture_output=True, check=False).returncode == 0
 
 
 def test_compose_is_prefixed_loopback_only_and_never_sees_the_profile_env():

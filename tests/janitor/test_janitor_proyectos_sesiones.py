@@ -6,8 +6,9 @@ from pathlib import Path
 
 import pytest
 
-from hermes_state import SessionDB
 from janitor.proyectos import sesiones
+from persistence.conversation.sessions import NewSession
+from persistence_assembly import open_persistence, profile_scope
 
 
 @pytest.fixture
@@ -26,17 +27,14 @@ def _agente(raiz: Path, nombre: str) -> Path:
 
 def _sesion(home: Path, sid: str, cwd: str | None, titulo: str = "", oculta: bool = False, archivada: bool = False,
             origen: str = "desktop") -> None:
-    db = SessionDB(home / "state.db")
-    try:
-        db.create_session(sid, origen, cwd=cwd, model="modelo-x")
+    with open_persistence(profile_scope(home=home)) as db:
+        db.sessions.create(NewSession(session_id=sid, source=origen, cwd=cwd, model="modelo-x"))
         if titulo:
-            db.set_session_title(sid, titulo)
+            db.sessions.set_title(sid, titulo)
         if oculta:
-            db.set_session_hidden(sid, True)
+            db.sessions.set_hidden(sid, True)
         if archivada:
-            db.set_session_archived(sid, True)
-    finally:
-        db.close()
+            db.sessions.set_archived(sid, True)
 
 
 def _ids(resultado: sesiones.Sesiones) -> set[tuple[str, str]]:

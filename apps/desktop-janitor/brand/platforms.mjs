@@ -1,11 +1,12 @@
-// P20 (tasks F6-04a-e, plan phase 6): Windows and macOS builds with the Janitor
-// brand. Directive #17: exact anchors over apps/desktop, applied at build time
-// and reverted afterwards.
+// P20 (tasks F6-04a-e, plan phase 6; re-anchored on Hermes v1.0.4 in F10-41):
+// Windows and macOS builds with the Janitor brand. Directive #17: exact
+// anchors over apps/desktop, applied at build time and reverted afterwards.
 //
-//   P20-home-windows  ~/.janitor on Windows too (no registry HERMES_HOME, no
-//                     %LOCALAPPDATA%\hermes), like the launcher (janitor/home.py).
-//                     P1 already rewrites the POSIX default the Windows branch
-//                     now falls through to; HERMES_HOME and
+//   P20-home-windows* ~/.janitor on Windows too (no %LOCALAPPDATA%\hermes, no
+//                     registry HERMES_HOME, no legacy ~/.hermes), like the
+//                     launcher (janitor/home.py). Since v1.0 every caller
+//                     reads the home from electron/data-paths.mjs; P1 rewrites
+//                     its POSIX default. HERMES_HOME and
 //                     HERMES_DESKTOP_USER_DATA_DIR are checked before, unchanged.
 //   P20-aumid         Windows AppUserModelID = the builder appId, which
 //                     electron-builder writes into the Start Menu shortcut.
@@ -13,16 +14,16 @@
 //                     Manager, file properties).
 //   P20-mac-roles     Spanish labels for the role items of the application
 //                     menu (only built on macOS): Electron labels roles in English.
+//                     The Window menu moved to electron/window-menu.ts.
 //   P20-about-skew    Spanish note in the About panel when the app build is stale.
-//   P20-git-for-windows  Spanish start-up error when Git Bash is missing (Windows).
-//   P20-git-home-*    scripts/install.ps1 puts PortableGit in <home>\git (home =
-//                     HERMES_HOME or %USERPROFILE%\.janitor), not in
-//                     %LOCALAPPDATA%\hermes\git. The app's resolved home
-//                     (HERMES_HOME in main.ts) is probed first for bash.exe
-//                     (findGitBash) and git.exe (resolveGitBinary), so an app
-//                     already open during the install, blind to the new user
-//                     variable HERMES_GIT_BASH_PATH, still finds it. The variable
-//                     and every upstream candidate stay, in their order.
+//   P20-git-home      scripts/install.ps1 puts Git in pm's store, <home>\tools\git-*
+//                     (HERMES_RUNTIME_DIR, else <home>\tools), not in
+//                     %LOCALAPPDATA%\hermes\tools: resolveGitBinary scans the
+//                     Janitor store first, through upstream's own bundled-tools
+//                     slot (toolsDirGitBinaries). Every upstream candidate stays,
+//                     in its order.
+// Retired in F10-41: P20-git-for-windows and the Git Bash candidates
+// (findGitBash, find-git-bash.ts): v1.0.4 no longer looks for Git Bash.
 
 import fs from 'node:fs'
 import path from 'node:path'
@@ -47,8 +48,10 @@ export const EXE_IDENTITY = {
   CompanyName: 'Janitor Agent'
 }
 
-// [role, Spanish label (TypeScript expression), expected count in main.ts].
-// `quit` and `minimize` appear in the macOS and the other-platform branches.
+// [role, Spanish label (TypeScript expression), expected count, file].
+// `quit` appears in the macOS and the other-platform branches of main.ts,
+// `minimize` in both branches of window-menu.ts; the other-platform Close item
+// is a labelled click item there (literals.mjs).
 export const MENU_ROLE_LABELS = [
   ['services', "'Servicios'"],
   ['hide', '`Ocultar ${APP_NAME}`'],
@@ -67,40 +70,10 @@ export const MENU_ROLE_LABELS = [
   ['toggleTextReplacement', "'Sustitución de texto'"],
   ['forceReload', "'Forzar recarga'"],
   ['togglefullscreen', "'Pantalla completa'"],
-  ['minimize', "'Minimizar'", 2],
-  ['zoom', "'Zoom'"],
-  ['front', "'Traer todo al frente'"],
-  ['close', "'Cerrar ventana'"]
+  ['minimize', "'Minimizar'", 2, 'electron/window-menu.ts'],
+  ['zoom', "'Zoom'", 1, 'electron/window-menu.ts'],
+  ['front', "'Traer todo al frente'", 1, 'electron/window-menu.ts']
 ]
-
-const WINDOWS_HOME_BRANCHES = `  if (IS_WINDOWS) {
-    // A GUI app launched from Explorer inherits the environment block captured
-    // at login, so a HERMES_HOME set via \`setx\` AFTER login is invisible in
-    // process.env even though the CLI (a fresh shell) sees it. Without this the
-    // backend silently falls back to %LOCALAPPDATA%\\hermes and reports "No
-    // inference provider configured" despite a valid configured home (#45471).
-    // Consult the live User-scoped registry value before the default below.
-    const fromRegistry = readWindowsUserEnvVar('HERMES_HOME')
-
-    if (fromRegistry) {
-      return normalizeHermesHomeRoot(fromRegistry)
-    }
-  }
-
-  if (IS_WINDOWS && process.env.LOCALAPPDATA) {
-    const localappdata = path.join(process.env.LOCALAPPDATA, 'hermes')
-    const legacy = path.join(app.getPath('home'), '.hermes')
-
-    // Migrate transparently to LOCALAPPDATA, but honour an existing legacy
-    // ~/.hermes setup (no LOCALAPPDATA install yet) so users don't lose state.
-    if (!directoryExists(localappdata) && directoryExists(legacy)) {
-      return legacy
-    }
-
-    return localappdata
-  }
-
-`
 
 export function platformPatches(appId = janitorAppId()) {
   const identityFind = "      ProductName: 'Hermes',\n      FileDescription: 'Hermes',\n      CompanyName: 'Nous Research',\n"
@@ -111,20 +84,55 @@ export function platformPatches(appId = janitorAppId()) {
   return [
     {
       id: 'P20-home-windows',
-      purpose: 'Windows home: registry HERMES_HOME / %LOCALAPPDATA%\\hermes → falls through to ~/.janitor (P1)',
-      file: 'electron/main.ts',
-      find: WINDOWS_HOME_BRANCHES,
+      purpose: 'Windows default home: %LOCALAPPDATA%\\hermes → %USERPROFILE%\\.janitor (data-paths.mjs platformDefaultHermesHome)',
+      file: 'electron/data-paths.mjs',
+      find:
+        "  if (platform === 'win32') {\n" +
+        "    const base = (env.LOCALAPPDATA || '').trim() || path.win32.join(home, 'AppData', 'Local')\n" +
+        "    return path.win32.join(base, 'hermes') + suffix\n" +
+        '  }\n',
       replace:
-        '  // Janitor build (F6-04a): ~/.janitor on every platform, like the launcher\n' +
-        '  // (janitor/home.py). No registry HERMES_HOME and no %LOCALAPPDATA%\\hermes:\n' +
-        '  // both belong to an upstream install.\n\n',
+        "  if (platform === 'win32') {\n" +
+        '    // Janitor build (F6-04a): %USERPROFILE%\\.janitor, like the launcher (janitor/home.py).\n' +
+        "    return path.win32.join(home, '.janitor') + suffix\n" +
+        '  }\n',
+      count: 1
+    },
+    {
+      id: 'P20-home-windows-registry',
+      purpose: 'Windows home: a registry HERMES_HOME belongs to an upstream install, never read',
+      file: 'electron/data-paths.mjs',
+      find:
+        "  if (platform === 'win32' && env.HERMES_HOME === undefined) {\n" +
+        '    // Explorer can miss setx changes. An explicit empty value opts out of that fallback.\n' +
+        '    const registryHome = readWindowsHome()\n' +
+        '    if (registryHome) {\n' +
+        '      return normalizeHermesHomeRoot(registryHome, paths)\n' +
+        '    }\n' +
+        '  }\n',
+      replace: "  // Janitor build (F6-04a): no registry HERMES_HOME, it is an upstream install's.\n",
+      count: 1
+    },
+    {
+      id: 'P20-home-windows-legacy',
+      purpose: 'Windows home: no fallback to a legacy ~/.hermes when ~/.janitor does not exist yet',
+      file: 'electron/data-paths.mjs',
+      find:
+        '  // Keep the legacy migration for ordinary installs, not isolated suffix runs.\n' +
+        "  if (platform === 'win32' && !env.HERMES_DATA_DIR_SUFFIX) {\n" +
+        "    const legacy = paths.join(home, '.hermes')\n" +
+        '    if (!directoryExists(defaultHome) && directoryExists(legacy)) {\n' +
+        '      return legacy\n' +
+        '    }\n' +
+        '  }\n',
+      replace: "  // Janitor build (F6-04a): ~/.hermes belongs to an upstream install, never a legacy Janitor home.\n",
       count: 1
     },
     {
       id: 'P20-aumid',
       purpose: 'Windows AppUserModelID: com.nousresearch.hermes → the Janitor appId (Start Menu shortcut, notifications)',
       file: 'electron/main.ts',
-      find: "  app.setAppUserModelId('com.nousresearch.hermes')\n",
+      find: "  app.setAppUserModelId(IDENTITY_APP_NAME ? PRODUCT_IDENTITY.appId : 'com.nousresearch.hermes')\n",
       replace: `  app.setAppUserModelId('${appId}') // Janitor build (F6-04b): = electron-builder.janitor.json appId\n`,
       count: 1
     },
@@ -136,10 +144,10 @@ export function platformPatches(appId = janitorAppId()) {
       replace: identityReplace,
       count: 1
     },
-    ...MENU_ROLE_LABELS.map(([role, label, count = 1]) => ({
+    ...MENU_ROLE_LABELS.map(([role, label, count = 1, file = 'electron/main.ts']) => ({
       id: `P20-mac-roles#${role}`,
       purpose: `Application menu role ${role}: Spanish label`,
-      file: 'electron/main.ts',
+      file,
       find: `{ role: '${role}' }`,
       replace: `{ role: '${role}', label: ${label} }`,
       count
@@ -153,61 +161,15 @@ export function platformPatches(appId = janitorAppId()) {
       count: 1
     },
     {
-      id: 'P20-git-for-windows',
-      purpose: 'Windows start-up error shown in the install overlay when Git Bash is missing: Spanish, Janitor',
+      id: 'P20-git-home',
+      purpose: "resolveGitBinary (Windows): git.exe from the Janitor pm store <home>\\tools\\git-* first, before %LOCALAPPDATA%\\hermes",
       file: 'electron/main.ts',
-      find:
-        `      "Hermes needs a helper called Git for Windows, which isn't installed. " +\n` +
-        "        'Choose Repair install to add it automatically, or install it yourself from git-scm.com and reopen Hermes.'\n",
+      find: '  const candidates = windowsGitCandidates(windowsGitEnv(process.env, bundledPayload(process.resourcesPath)?.toolsDir), {\n',
       replace:
-        "      'Janitor necesita un componente llamado Git para Windows, que no está instalado. ' +\n" +
-        "        'Elige Reparar instalación para añadirlo automáticamente, o instálalo tú desde git-scm.com y vuelve a abrir Janitor.'\n",
-      count: 1
-    },
-    {
-      id: 'P20-git-home-option',
-      purpose: 'findGitBash options: the resolved app home, where install.ps1 puts PortableGit',
-      file: 'electron/find-git-bash.ts',
-      find: '  findOnPath?: (command: string) => string | null\n}\n',
-      replace:
-        '  findOnPath?: (command: string) => string | null\n' +
-        '  janitorHome?: string // Janitor build (P20-git-home): PortableGit lives in <home>\\git\n' +
-        '}\n',
-      count: 1
-    },
-    {
-      id: 'P20-git-home-bash',
-      purpose: 'findGitBash: <home>\\git\\bin and \\usr\\bin bash.exe before %LOCALAPPDATA%\\hermes\\git',
-      file: 'electron/find-git-bash.ts',
-      find: "  if (localAppData) {\n    candidates.push(joinWin(localAppData, 'hermes', 'git', 'bin', 'bash.exe'))\n",
-      replace:
-        '  // Janitor build (P20-git-home): scripts/install.ps1 puts PortableGit in\n' +
-        '  // <home>\\git (MinGit: usr\\bin\\bash.exe), ahead of the upstream location.\n' +
-        '  if (opts.janitorHome) {\n' +
-        "    candidates.push(joinWin(opts.janitorHome, 'git', 'bin', 'bash.exe'))\n" +
-        "    candidates.push(joinWin(opts.janitorHome, 'git', 'usr', 'bin', 'bash.exe'))\n" +
-        '  }\n\n' +
-        "  if (localAppData) {\n    candidates.push(joinWin(localAppData, 'hermes', 'git', 'bin', 'bash.exe'))\n",
-      count: 1
-    },
-    {
-      id: 'P20-git-home-caller',
-      purpose: 'main.ts findGitBash passes the resolved app home (HERMES_HOME)',
-      file: 'electron/main.ts',
-      find: '  return _findGitBash({\n    isWindows: IS_WINDOWS,\n',
-      replace: '  return _findGitBash({\n    janitorHome: HERMES_HOME, // Janitor build (P20-git-home)\n    isWindows: IS_WINDOWS,\n',
-      count: 1
-    },
-    {
-      id: 'P20-git-home-binary',
-      purpose: 'resolveGitBinary: <home>\\git\\cmd and \\bin git.exe before %LOCALAPPDATA%\\hermes\\git',
-      file: 'electron/main.ts',
-      find: "  if (localAppData) {\n    candidates.push(path.join(localAppData, 'hermes', 'git', 'cmd', 'git.exe'))\n",
-      replace:
-        '  // Janitor build (P20-git-home): PortableGit from scripts/install.ps1 is in <home>\\git.\n' +
-        "  candidates.push(path.join(HERMES_HOME, 'git', 'cmd', 'git.exe'))\n" +
-        "  candidates.push(path.join(HERMES_HOME, 'git', 'bin', 'git.exe'))\n\n" +
-        "  if (localAppData) {\n    candidates.push(path.join(localAppData, 'hermes', 'git', 'cmd', 'git.exe'))\n",
+        '  // Janitor build (P20-git-home): scripts/install.ps1 puts Git in pm\'s store of the Janitor\n' +
+        '  // home (HERMES_RUNTIME_DIR, else <home>\\tools), scanned in the bundled-tools slot.\n' +
+        '  const janitorToolsDir = bundledPayload(process.resourcesPath)?.toolsDir ?? (process.env.HERMES_RUNTIME_DIR || path.join(HERMES_HOME, \'tools\'))\n' +
+        '  const candidates = windowsGitCandidates(windowsGitEnv(process.env, janitorToolsDir), {\n',
       count: 1
     }
   ]

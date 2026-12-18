@@ -1,7 +1,7 @@
 """Lo que el motor hará con los comandos peligrosos de un agente al que se asigna una tarea (F8-20).
 
 El agente trabaja sin nadie delante (``janitor -p <agente> chat --query-file …``, una sesión
-de una sola consulta). Así decide el motor un comando de terminal (``tools/approval.py``,
+de una sola consulta). Así decide el motor un comando de terminal (``approval/gate.py``,
 ``check_all_command_guards``), en este orden:
 
 1. Un backend aislado (docker sin carpetas del equipo, modal, singularity, daytona, vercel o
@@ -67,10 +67,10 @@ import io
 from dataclasses import dataclass
 from pathlib import Path
 
-import yaml
+import hermes_yaml as yaml
 
 # Lo que el motor toma como «aprobar» en ``approvals.single_query_mode``
-# (``tools/approval_context.py::_binary_approval_mode``).
+# (``approval/context.py::_binary_approval_mode``).
 _APRUEBA_SIN_USUARIO = frozenset({"approve", "off", "allow", "yes"})
 _LOCAL = "local"
 # Valores de ``terminal.cwd`` que no fijan carpeta (``hermes_cli/cli_config_load.py::_CWD_PLACEHOLDERS``).
@@ -83,7 +83,7 @@ _RECHAZADAS = frozenset({
     # Ubicación del home y de la configuración (``hermes_cli/config.py``, lista del escritor de .env).
     "HERMES_HOME", "HERMES_PROFILE", "HERMES_CONFIG", "HERMES_CONFIG_PATH", "HERMES_ENV", "HERMES_ENV_PATH",
     "HERMES_IGNORE_USER_CONFIG", "HERMES_MANAGED_DIR", "HERMES_MANAGED",
-    # Aprobaciones, hooks y contexto de la sesión (``tools/approval*.py``, ``agent/shell_hooks.py``).
+    # Aprobaciones, hooks y contexto de la sesión (``approval/*.py``, ``agent/shell_hooks.py``).
     "HERMES_YOLO_MODE", "HERMES_ACCEPT_HOOKS", "HERMES_EXEC_ASK", "HERMES_INTERACTIVE", "HERMES_GATEWAY_SESSION",
     "HERMES_CRON_SESSION", "HERMES_SINGLE_QUERY_SESSION", "HERMES_SESSION_KEY", "HERMES_SESSION_PLATFORM",
     "_HERMES_GATEWAY", "HERMES_ENABLE_PROJECT_PLUGINS",
@@ -93,9 +93,11 @@ _RECHAZADAS = frozenset({
 # Del grupo del motor de ubicación y política, las que no tocan nada de lo anterior y pasan:
 # ``HERMES_REDACT_SECRETS`` (solo oculta secretos en registros), ``HERMES_OPTIONAL_MCPS`` (catálogo
 # de MCP que se pueden instalar, no los que corren) y ``HERMES_COPILOT_ACP_*`` (el ejecutable de un
-# proveedor concreto). Una prueba compara esta división con la lista del propio motor.
+# proveedor concreto). ``HERMES_INSTALL_STATE_DIR`` y ``HERMES_POOL_CLAIM_SECRET`` son del arranque
+# (``hermes_constants.LAUNCH_ONLY_ENV_KEYS``): el motor no las toma de ningún ``.env``. Una prueba
+# compara esta división con la lista del propio motor.
 INOCUAS_DEL_MOTOR = frozenset({"HERMES_REDACT_SECRETS", "HERMES_OPTIONAL_MCPS", "HERMES_COPILOT_ACP_COMMAND",
-                               "HERMES_COPILOT_ACP_ARGS"})
+                               "HERMES_COPILOT_ACP_ARGS", "HERMES_INSTALL_STATE_DIR", "HERMES_POOL_CLAIM_SECRET"})
 # El resto de ``TERMINAL_*`` (``TERMINAL_TIMEOUT``, ``TERMINAL_LIFETIME_SECONDS``, ``TERMINAL_MODAL_IMAGE``,
 # ``TERMINAL_DOCKER_*``…, varias activas en el ``.env.example`` que copia el instalador) solo cambian
 # tiempos o ajustes de backends que no son el local: con backend local no deciden nada de lo de arriba.
@@ -176,10 +178,9 @@ def _leer_env(ruta: Path, *, saneado: bool) -> dict[str, str | None]:
         return {}
     except OSError as exc:
         raise _no_se_puede(ruta, exc) from exc
-    from dotenv.main import DotEnv
+    from hermes_cli.dotenv_parser import parse_dotenv_text
 
-    texto = texto_como_el_motor(crudo, saneado=saneado)
-    return {nombre: valor for nombre, valor in DotEnv(dotenv_path=None, stream=io.StringIO(texto), interpolate=False).parse()}
+    return dict(parse_dotenv_text(texto_como_el_motor(crudo, saneado=saneado)))
 
 
 def leer_config(home: Path) -> dict:
@@ -211,7 +212,7 @@ def archivos_env(home: Path) -> list[tuple[Path, bool]]:
 
     try:
         gestionada = managed_scope.get_managed_dir()
-    except Exception as exc:  # noqa: BLE001 — sin saber cuál es, no se puede leer
+    except Exception as exc:  # health: allow BLE001 -- sin saber cuál es, no se puede leer
         raise _no_se_puede("el ámbito gestionado (HERMES_MANAGED_DIR)", exc) from exc
     if gestionada is not None:
         rutas.append((gestionada / ".env", True))
@@ -300,7 +301,7 @@ def comprobar(agente: str, home: Path) -> Aprobaciones:
             if isinstance(valor, str) and "${" in valor:
                 raise Inseguro(f"«{agente}» toma {nombre}.{clave} de una variable ({valor}): Janitor no puede saber qué "
                                f"valdrá. Pon un valor fijo con «{orden} {nombre}.{clave} …» y vuelve.")
-    from tools.approval_context import _normalize_approval_mode
+    from approval.context import _normalize_approval_mode
 
     from hermes_cli.config import DEFAULT_CONFIG
 

@@ -6,13 +6,16 @@
 // P19 updates follow the release channel, not main (F1-28), P20 Windows/macOS
 // brand: home, AUMID, .exe identity, macOS menu roles (F6-04), P21 Janitor's
 // version in the sidebar / About (brand/app-version.mjs), P22 signed updates
-// of the app itself (brand/app-update.mjs + brand/app-update-patches.mjs, Fase 9).
+// of the app itself (brand/app-update.mjs + brand/app-update-patches.mjs, Fase 9),
+// P23 the janitor:// URL scheme (brand/deep-link.mjs), P24 Settings ▸ Acceso web
+// hidden: the app cannot start the Webapp (brand/webapp.mjs, F10-48).
 
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { APP_UPDATE_PATCHES } from '../brand/app-update-patches.mjs'
 import { APP_VERSION_PATCHES } from '../brand/app-version.mjs'
+import { DEEP_LINK_PATCHES } from '../brand/deep-link.mjs'
 import { CATALOG_FILES } from '../brand/catalog-rules.mjs'
 import { FIRST_RUN_PATCHES } from '../brand/first-run.mjs'
 import { HIDDEN_SURFACE_PATCHES } from '../brand/hidden-surfaces.mjs'
@@ -21,6 +24,7 @@ import { STRUCTURAL_PATCHES } from '../brand/patches.mjs'
 import { platformPatches } from '../brand/platforms.mjs'
 import { RELEASE_CHANNEL_PATCHES } from '../brand/release-channel.mjs'
 import { THEME_PATCHES } from '../brand/theme.mjs'
+import { WEBAPP_PATCHES } from '../brand/webapp.mjs'
 
 import { catalogTransform } from './catalog-brand.mjs'
 import { catalogOverridesTransform } from './catalog-overrides.mjs'
@@ -75,6 +79,8 @@ export function allPatches(appDir = DEFAULT_APP_DIR) {
     ...RELEASE_CHANNEL_PATCHES,
     ...platformPatches(),
     ...APP_VERSION_PATCHES,
-    ...APP_UPDATE_PATCHES
+    ...APP_UPDATE_PATCHES,
+    ...DEEP_LINK_PATCHES,
+    ...WEBAPP_PATCHES
   ]
 }

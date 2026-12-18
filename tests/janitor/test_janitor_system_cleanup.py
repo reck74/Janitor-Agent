@@ -20,7 +20,7 @@ import urllib.parse
 from pathlib import Path
 
 import pytest
-import yaml
+import hermes_yaml as yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SYSTEM_SKILLS = REPO_ROOT / "janitor" / "skills" / "system"
@@ -131,7 +131,7 @@ class Env:
 
 
 def digest_of(stdout: str) -> str:
-    m = re.search(r"^DIGEST: ([0-9a-f]+)$", stdout, re.M)
+    m = re.search(r"^DIGEST: ([0-9a-f]+)$", stdout, re.MULTILINE)
     assert m, stdout
     return m.group(1)
 
@@ -235,7 +235,7 @@ def test_script_is_executable() -> None:
 # --------------------------------------------------------------------------- plan is read-only
 
 
-@pytest.mark.linux_only
+@pytest.mark.platforms("linux")
 def test_plan_modifies_nothing_and_runs_no_tool_mutation(env: Env) -> None:
     _populate(env)
     before = snapshot(env.root, exclude=(env.plans, env.logs))
@@ -250,7 +250,7 @@ def test_plan_modifies_nothing_and_runs_no_tool_mutation(env: Env) -> None:
             "large-files", "old-downloads", "duplicates", "logs"} <= cats
 
 
-@pytest.mark.linux_only
+@pytest.mark.platforms("linux")
 def test_plan_classifies_risk_and_never_preselects_report_only(env: Env) -> None:
     p = _populate(env)
     plan, _ = env.plan("--large-mb", "2")
@@ -273,7 +273,7 @@ def test_plan_classifies_risk_and_never_preselects_report_only(env: Env) -> None
     assert all(not e["selected"] for e in _entries(plan) if e["category"] == "duplicates")
 
 
-@pytest.mark.linux_only
+@pytest.mark.platforms("linux")
 def test_protected_paths_never_planned(env: Env) -> None:
     p = _populate(env)
     plan, _ = env.plan("--large-mb", "1")
@@ -286,7 +286,7 @@ def test_protected_paths_never_planned(env: Env) -> None:
 # --------------------------------------------------------------------------- apply gate
 
 
-@pytest.mark.linux_only
+@pytest.mark.platforms("linux")
 def test_apply_without_plan_or_digest_is_impossible(env: Env) -> None:
     _populate(env)
     before = snapshot(env.root, exclude=(env.plans, env.logs))
@@ -305,7 +305,7 @@ def test_apply_without_plan_or_digest_is_impossible(env: Env) -> None:
     assert not any("purge" in c or "prune" in c for c in env.tool_calls())
 
 
-@pytest.mark.linux_only
+@pytest.mark.platforms("linux")
 def test_apply_acts_only_on_selected_and_skips_changed(env: Env) -> None:
     p = _populate(env)
     plan, digest = env.plan("--categories", "user-cache,thumbnails,build-artifacts,old-downloads")
@@ -326,7 +326,7 @@ def test_apply_acts_only_on_selected_and_skips_changed(env: Env) -> None:
     assert (env.trash / "files" / "oldapp" / "blob.bin").stat().st_size == 2 * 1024 * 1024
 
 
-@pytest.mark.linux_only
+@pytest.mark.platforms("linux")
 @pytest.mark.parametrize("backend", ["python", "auto"])
 def test_trash_is_freedesktop_compliant_and_restorable(env: Env, backend: str) -> None:
     p = _populate(env)
@@ -354,7 +354,7 @@ def test_trash_is_freedesktop_compliant_and_restorable(env: Env, backend: str) -
 # --------------------------------------------------------------------------- hand-edited plans
 
 
-@pytest.mark.linux_only
+@pytest.mark.platforms("linux")
 def test_hand_edited_plan_entries_are_refused(env: Env) -> None:
     fs = _load_safety()
     _populate(env)
@@ -423,7 +423,7 @@ def test_hand_edited_plan_entries_are_refused(env: Env) -> None:
 # --------------------------------------------------------------------------- tools & sudo
 
 
-@pytest.mark.linux_only
+@pytest.mark.platforms("linux")
 def test_tool_commands_run_only_on_apply_and_never_sudo(env: Env) -> None:
     _populate(env)
     plan, digest = env.plan("--categories", "tool-cache,docker,pkg-cache,trash-old,logs")
@@ -449,7 +449,7 @@ def test_tool_commands_run_only_on_apply_and_never_sudo(env: Env) -> None:
 # --------------------------------------------------------------------------- git rules
 
 
-@pytest.mark.linux_only
+@pytest.mark.platforms("linux")
 def test_build_artifacts_only_in_clean_pushed_repos(env: Env) -> None:
     remote = env.root / "remote.git"
     env.git(env.root, "init", "-q", "--bare", str(remote))
@@ -539,7 +539,7 @@ def _cache_dirs(env: Env, count: int, *, with_trash: bool = True) -> list[Path]:
     return dirs
 
 
-@pytest.mark.linux_only
+@pytest.mark.platforms("linux")
 @pytest.mark.parametrize("backend", ["python", "auto"])
 def test_killed_apply_leaves_every_trashed_item_restorable(env: Env, backend: str) -> None:
     dirs = _cache_dirs(env, 3)
@@ -560,7 +560,7 @@ def test_killed_apply_leaves_every_trashed_item_restorable(env: Env, backend: st
     assert not any((env.trash / "files").iterdir()) and not any((env.trash / "info").iterdir())
 
 
-@pytest.mark.linux_only
+@pytest.mark.platforms("linux")
 def test_killed_between_trashinfo_and_move_restores_cleanly(env: Env) -> None:
     dirs = _cache_dirs(env, 2)
     before = snapshot(env.home, exclude=(env.trash,))
@@ -576,7 +576,7 @@ def test_killed_between_trashinfo_and_move_restores_cleanly(env: Env) -> None:
     assert not any((env.trash / "files").iterdir()) and not any((env.trash / "info").iterdir())
 
 
-@pytest.mark.linux_only
+@pytest.mark.platforms("linux")
 def test_unwritable_journal_stops_apply_before_anything(env: Env) -> None:
     _cache_dirs(env, 2, with_trash=False)
     plan, digest = env.plan("--categories", "user-cache")

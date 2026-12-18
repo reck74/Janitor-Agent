@@ -160,7 +160,7 @@ class Bounds:
 
     @classmethod
     def build(cls, roots: list[str] | None, agent_home: list[str] | None = None,
-              explicit_roots: list[str] | None = None) -> "Bounds":
+              explicit_roots: list[str] | None = None) -> Bounds:
         """``roots`` may come from a plan file; any root outside the home must also
         appear in ``explicit_roots`` (given on the command line this run)."""
         home = user_home()
@@ -949,7 +949,7 @@ def digest(payload: object) -> str:
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
 
 
-def human(n: int | float) -> str:
+def human(n: float) -> str:
     value = float(n)
     for unit in ("B", "KiB", "MiB", "GiB", "TiB"):
         if abs(value) < 1024 or unit == "TiB":

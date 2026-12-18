@@ -23,9 +23,12 @@ def _tree(home: Path) -> dict:
 
 
 def test_unstamped_home_is_stamped_and_nothing_else_changes(tmp_path):
+    """An unstamped home counts as v2; one that already has the v3 settings only gets stamped."""
+    from janitor import catalog, seed
+
     home = tmp_path / ".janitor"
     (home / "skins").mkdir(parents=True)
-    (home / "config.yaml").write_text("model:\n  default: my-model\n", encoding="utf-8")
+    (home / "config.yaml").write_text(catalog.dump_config(seed.base_config()), encoding="utf-8")
     (home / ".env").write_text("MINIMAX_API_KEY=sk-user\n", encoding="utf-8")
     (home / "skins" / "mine.yaml").write_text("name: mine\n", encoding="utf-8")
     before = _tree(home)
@@ -37,6 +40,7 @@ def test_unstamped_home_is_stamped_and_nothing_else_changes(tmp_path):
     assert not migrations.pending(home)
     after = _tree(home)
     assert after.pop(LAYOUT_MARKER)
+    assert after.pop(migrations.LOCK_NAME) == hashlib.sha256(b"").hexdigest()  # the migration's empty lock file
     assert after == before
 
 

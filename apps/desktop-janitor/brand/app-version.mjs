@@ -1,15 +1,20 @@
-// P21: the version the Janitor app shows and carries is Janitor's, not
-// apps/desktop/package.json's (upstream's desktop version, e.g. 0.17.6).
+// P21: the version the Janitor app shows and carries is Janitor's, in its
+// display form (`1.0.4-janitor.1`, janitor/version.py), not upstream's.
 //
-// Two sources reach the screen (sidebar «v…», Ajustes → Acerca de, the macOS
-// About panel), both through main.ts resolveHermesVersion():
-//   - with an engine installed, its hermes_cli/__init__.py __version__, which in
-//     this fork is PEP 440 (`0.21.5+janitor.1`): P21-version-display turns it
-//     into the display form (`0.21.5-janitor.1`, janitor/version.py);
-//   - without one (first launch, install screen), app.getVersion(): the build
-//     sets extraMetadata.version (scripts/build.mjs) to the display form of
-//     pyproject.toml's [project].version, which electron-builder also stamps on
-//     the Windows installer/.exe and the macOS Info.plist.
+// Since Hermes v1.0 three sources reach the screen (sidebar «v…», Ajustes →
+// Acerca de, the macOS About panel):
+//   - the connected backend: main.ts resolveHermesVersion() reads the
+//     gateway's /api/health `displayVersion`, which for this fork is the PEP 440
+//     version of pyproject.toml (`1.0.4+janitor.1`, hermes_cli/version_info.py,
+//     touchpoint `version`): P21-version-display turns it into the display form;
+//   - this machine's install: local-runtime-version.ts parses the launcher's
+//     `--version`, whose first line the engine prints as `THE JANITOR v…`
+//     (touchpoint `banner`, directive #12), already in display form; upstream
+//     only reads `Hermes Agent v…`, so P21-local-version reads both;
+//   - without an engine (first launch, install screen), app.getVersion(): the
+//     build sets extraMetadata.version (scripts/build.mjs) to the display form
+//     of pyproject.toml's [project].version, which electron-builder also stamps
+//     on the Windows installer/.exe and the macOS Info.plist.
 // The app↔engine contract (brand/compat.mjs, P13) compares integers from
 // janitor/desktop-compat.json, never this version.
 //
@@ -70,18 +75,30 @@ export const APP_VERSION_PATCHES = [
     id: 'P21-version-display-fn',
     purpose: 'Define janitorDisplayVersion (janitor/version.py display_version) next to resolveHermesVersion',
     file: 'electron/main.ts',
-    find: 'function resolveHermesVersion() {\n',
+    find: 'function resolveHermesVersion(scope: { connectionId?: string; profile?: string } = {}): Promise<string> {\n',
     replace:
       '// Janitor build (P21): the engine\'s PEP 440 version in its display form (janitor/version.py).\n' +
-      `${janitorDisplayVersion.toString()}\n\nfunction resolveHermesVersion() {\n`,
+      `${janitorDisplayVersion.toString()}\n\n` +
+      'function resolveHermesVersion(scope: { connectionId?: string; profile?: string } = {}): Promise<string> {\n',
     count: 1
   },
   {
     id: 'P21-version-display',
-    purpose: 'Sidebar / About: the engine version as the user reads it (0.21.5-janitor.1, not 0.21.5+janitor.1)',
+    purpose: 'Sidebar / About: the backend version as the user reads it (1.0.4-janitor.1, not 1.0.4+janitor.1)',
     file: 'electron/main.ts',
-    find: '      if (match) {\n        return match[1]\n      }\n',
-    replace: '      if (match) {\n        return janitorDisplayVersion(match[1])\n      }\n',
+    find: '  return resolveGatewayVersion(path => handleHermesApiRequest({ ...scope, path, timeoutMs: 5000 }))\n',
+    replace:
+      '  return resolveGatewayVersion(path => handleHermesApiRequest({ ...scope, path, timeoutMs: 5000 })).then(janitorDisplayVersion)\n',
+    count: 1
+  },
+  {
+    id: 'P21-local-version',
+    purpose: "About: this machine's engine version from `--version`, whose banner line is `THE JANITOR v…` (touchpoint banner)",
+    file: 'electron/local-runtime-version.ts',
+    find: '  const match = output.match(/^\\s*Hermes Agent\\s+([^\\s(]+)/m)\n',
+    replace:
+      '  // Janitor build (P21): the engine prints `THE JANITOR v<display version>` (touchpoint banner).\n' +
+      '  const match = output.match(/^\\s*(?:Hermes Agent|THE JANITOR)\\s+([^\\s(]+)/m)\n',
     count: 1
   }
 ]

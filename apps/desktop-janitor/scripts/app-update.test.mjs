@@ -574,14 +574,36 @@ test('a server that stops answering does not hold the check open', async () => {
   await rejectsAsync(fetchVerifiedManifest({ commit: COMMIT, publicKeyPem: keys.publicKeyPem, fetchImpl: hung, timeoutMs: 50 }), 'red')
 })
 
-test('a cached status is only reused by the app version that produced it', () => {
-  const { instance } = updater('cache')
+test('the app side is asked once per published commit; a forced check and a failed one ask again', { skip: NEEDS_POSIX }, async () => {
+  serve(await makeRelease('memo'))
 
-  assert.equal(instance.cacheMatchesApp({ status: { janitorApp: { appVersion: N } } }), true)
-  // The app was just replaced by N+1: yesterday's «update available» must not survive.
-  assert.equal(instance.cacheMatchesApp({ status: { janitorApp: { appVersion: '0.21.5-janitor.3' } } }), false)
-  assert.equal(instance.cacheMatchesApp({ status: {} }), false)
-  assert.equal(instance.cacheMatchesApp(null), false)
+  let calls = 0
+  const counting = (url, init) => {
+    calls += 1
+
+    return fetchImpl(url, init)
+  }
+  const { instance } = updater('memo', { env: appImageEnv('memo'), fetchImpl: counting })
+
+  assert.equal((await instance.augmentStatus(ENGINE_CURRENT)).janitorApp.needsApp, true)
+  const asked = calls
+
+  assert.ok(asked > 0)
+  // The engine's check runs often: the same commit is not asked again...
+  assert.equal((await instance.augmentStatus(ENGINE_CURRENT)).janitorApp.needsApp, true)
+  assert.equal(calls, asked)
+  // ...but a forced check is, and so is a new commit.
+  await instance.augmentStatus(ENGINE_CURRENT, { force: true })
+  assert.equal(calls, 2 * asked)
+
+  // An error is never kept: the next check asks again.
+  served = {}
+  const offline = updater('memo-sin-red', { env: appImageEnv('memo-sin-red'), fetchImpl: counting })
+  const before = calls
+
+  assert.ok((await offline.instance.augmentStatus(ENGINE_CURRENT)).janitorApp.error)
+  assert.ok((await offline.instance.augmentStatus(ENGINE_CURRENT)).janitorApp.error)
+  assert.ok(calls - before >= 2)
 })
 
 test('before closing: the delivery is verified and downloaded, with progress, and handed over as arguments', { skip: NEEDS_POSIX }, async () => {

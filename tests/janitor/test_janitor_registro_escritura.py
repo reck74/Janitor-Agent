@@ -129,7 +129,7 @@ def test_una_lectura_que_sigue_ocupada_al_agotar_las_esperas_cuenta_como_sin_lee
 # ── Con un lector de verdad (solo Windows) ────────────────────────────────────
 
 
-@pytest.mark.windows_only
+@pytest.mark.platforms("windows")
 def test_escribir_con_el_destino_abierto_por_un_lector_acaba_con_el_contenido_nuevo(carpeta):
     ruta = carpeta / registro.ESTADO
     registro.escribir_json(ruta, {"estado": "en_curso"})
@@ -162,7 +162,7 @@ def test_escribir_con_el_destino_abierto_por_un_lector_acaba_con_el_contenido_nu
     assert sorted(p.name for p in carpeta.iterdir()) == sorted([registro.ESTADO, "suelto.json"])
 
 
-@pytest.mark.windows_only
+@pytest.mark.platforms("windows")
 def test_leer_mientras_otro_reemplaza_el_archivo_siempre_ve_un_estado_entero(carpeta):
     ruta = carpeta / registro.ESTADO
     registro.escribir_json(ruta, {"vuelta": 0})

@@ -3,6 +3,7 @@ y análisis de la salida de `claude` y `codex`. Funciones puras: no se lanza nad
 
 from __future__ import annotations
 
+import itertools
 import json
 
 import pytest
@@ -225,7 +226,7 @@ def test_claude_sin_preguntas_ni_configuracion_ajena_y_con_sesion_guardada():
 
 
 def _valor_de_repetido(argv, opcion, valor):
-    return any(a == opcion and b == valor for a, b in zip(argv, argv[1:]))
+    return any(a == opcion and b == valor for a, b in itertools.pairwise(argv))
 
 
 def test_codex_revision_deja_leer_solo_lo_declarado():

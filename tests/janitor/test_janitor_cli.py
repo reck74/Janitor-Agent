@@ -5,9 +5,9 @@ the JANITOR FORK DIRECTIVES requirements.
 """
 
 import os
+import json
 import subprocess
 import sys
-from importlib.metadata import entry_points
 from pathlib import Path
 
 import pytest
@@ -67,24 +67,31 @@ class TestJanitorCLIExists:
 class TestJanitorCommand:
     """Test that the `janitor` command is registered and executable."""
 
-    def test_janitor_console_script_is_registered(self):
-        """The `janitor` console script must exist in installed metadata.
+    def test_install_metadata_registers_janitor_command_and_plugin(self, tmp_path):
+        """An install's metadata carries the `janitor` console script and the
+        `janitor` plugin entry point, with the declared version.
 
-        Given the package is installed, When console_scripts entry points are
-        read, Then `janitor` is present and dispatches to `janitor.cli:main`.
-        scripts/install.sh links this script onto PATH;
-        importing janitor.cli.main directly does not prove registration.
+        The test interpreter does not install the checkout (PM builds it with
+        ``no_install_project``), so the metadata is written the way a
+        source-layout install writes it (``scripts.build.agent.write_metadata``)
+        and read back through ``importlib.metadata``, as plugin discovery does.
+        scripts/install.sh publishes this console script; importing
+        janitor.cli.main directly does not prove registration.
         """
-        console_scripts = entry_points(group="console_scripts")
-        janitor = {ep.name: ep.value for ep in console_scripts}.get("janitor")
+        import tomllib
+        from importlib.metadata import distributions
 
-        assert janitor is not None, (
-            "`janitor` console script missing from installed metadata; "
-            "[project.scripts] in pyproject.toml must declare it"
-        )
-        assert janitor == "janitor.cli:main", (
-            f"`janitor` must dispatch to janitor.cli:main, got {janitor!r}"
-        )
+        from scripts.build.agent import write_metadata
+
+        write_metadata(PROJECT_ROOT / "pyproject.toml", tmp_path)
+        (dist,) = [d for d in distributions(path=[str(tmp_path)]) if d.metadata["Name"] == "hermes-agent"]
+        groups = {(ep.group, ep.name): ep.value for ep in dist.entry_points}
+
+        assert groups.get(("console_scripts", "janitor")) == "janitor.cli:main"
+        assert groups.get(("console_scripts", "hermes")) == "hermes_cli.main:main"
+        assert groups.get(("hermes_agent.plugins", "janitor")) == "janitor.plugin"
+        declared = tomllib.loads((PROJECT_ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+        assert dist.version == declared
 
     def test_hermes_home_is_overridden_to_janitor(self, tmp_path):
         """HERMES_HOME must be set to ~/.janitor before any hermes imports.
@@ -100,7 +107,7 @@ class TestJanitorCommand:
              "f\"HERMES_HOME was not set to ~/.janitor: {os.environ['HERMES_HOME']}\""],
             capture_output=True,
             text=True,
-            env={**os.environ, "HOME": str(tmp_path), "HERMES_HOME": str(tmp_path / ".hermes")},
+            env={**os.environ, "HOME": str(tmp_path), "HERMES_HOME": str(tmp_path / ".hermes")}, check=False,
         )
         assert result.returncode == 0, (
             f"HERMES_HOME not set to ~/.janitor in subprocess. "
@@ -126,7 +133,7 @@ class TestJanitorCommand:
                 # production OWASP guard itself is unchanged — it sees a
                 # non-empty HONCHO_API_KEY and returns early.
                 "HOME": str(tmp_path),
-            },
+            }, check=False,
         )
         assert result.returncode in (0, 2), (
             f"`janitor` command not found. Is the package installed? stderr: {result.stderr}"
@@ -151,7 +158,7 @@ class TestJanitorCommand:
                 # production OWASP guard itself is unchanged — it sees a
                 # non-empty HONCHO_API_KEY and returns early.
                 "HOME": str(tmp_path),
-            },
+            }, check=False,
         )
         assert result.returncode in (0, 2), (
             f"janitor --help failed with code {result.returncode}. stderr: {result.stderr}"
@@ -241,11 +248,35 @@ class TestOWASPFailSafe:
         ({"endpoint": {"baseUrl": "http://127.0.0.1:1973"}}, True),
         ({"hosts": {"hermes": {"workspace": "w"}}}, False),
     ])
-    def test_file_fallback_without_the_honcho_plugin(self, home, monkeypatch, honcho_json, ok):
+    def test_reads_honcho_json_without_the_honcho_plugin(self, home, monkeypatch, honcho_json, ok):
+        """Honcho left the engine (a catalog plugin since Hermes v1.0): the launcher reads the
+        file itself, so the verdict never depends on the plugin being importable."""
         import json
 
-        monkeypatch.setitem(sys.modules, "plugins.memory.honcho.client", None)  # import fails
+        monkeypatch.setitem(sys.modules, "plugins.memory.honcho.client", None)  # import would fail
         (home / "honcho.json").write_text(json.dumps(honcho_json), encoding="utf-8")
+        assert (self._refusal(self.HONCHO) is None) is ok
+
+    @pytest.mark.parametrize("files,ok", [
+        ({"root": {"apiKey": "k"}}, True),  # a profile uses the root home's honcho.json
+        ({"global": {"apiKey": "k"}}, True),  # then ~/.honcho/config.json
+        ({"profile": {"hosts": {"hermes": {"workspace": "w"}}}, "root": {"apiKey": "k"}}, False),
+        ({"root": {"hosts": {"hermes": {"workspace": "w"}}}, "global": {"apiKey": "k"}}, False),
+    ])
+    def test_profile_resolves_the_config_file_in_honchos_order(self, tmp_path, monkeypatch, home, files, ok):
+        """``$HERMES_HOME/honcho.json`` > root home's ``honcho.json`` > ``~/.honcho/config.json``:
+        the first file that exists decides, as Honcho's client resolves it."""
+        import json
+
+        (home / "config.yaml").write_text("{}\n", encoding="utf-8")  # a real Janitor root
+        profile = home / "profiles" / "coder"
+        profile.mkdir(parents=True)
+        monkeypatch.setenv("HERMES_HOME", str(profile))
+        paths = {"profile": profile / "honcho.json", "root": home / "honcho.json",
+                 "global": tmp_path / ".honcho" / "config.json"}
+        for where, content in files.items():
+            paths[where].parent.mkdir(parents=True, exist_ok=True)
+            paths[where].write_text(json.dumps(content), encoding="utf-8")
         assert (self._refusal(self.HONCHO) is None) is ok
 
     def test_allows_when_memory_provider_not_honcho(self, home):
@@ -265,7 +296,7 @@ class TestOWASPFailSafe:
 
     def test_recovery_command_runs_while_blocked(self, tmp_path):
         """Real launcher: a session is refused, `janitor memory off` runs and clears the block."""
-        import yaml
+        import hermes_yaml as yaml
         from janitor.seed import ensure_home
 
         root = tmp_path / ".janitor"
@@ -277,7 +308,7 @@ class TestOWASPFailSafe:
 
         def launch(*args):
             return subprocess.run([sys.executable, "-m", "janitor.cli", *args], env=env, cwd=str(tmp_path),
-                                  capture_output=True, text=True, timeout=300, stdin=subprocess.DEVNULL)
+                                  capture_output=True, text=True, timeout=300, stdin=subprocess.DEVNULL, check=False)
 
         blocked = launch("chat", "-q", "hola")
         assert blocked.returncode == 1 and "janitor memory off" in blocked.stderr, blocked.stderr[-2000:]
@@ -287,7 +318,7 @@ class TestOWASPFailSafe:
         assert (yaml.safe_load((root / "config.yaml").read_text(encoding="utf-8"))["memory"]["provider"] or "") == ""
 
     def test_freshly_seeded_home_never_trips_it(self, tmp_path, monkeypatch):
-        import yaml
+        import hermes_yaml as yaml
         from janitor.seed import ensure_home
 
         root = tmp_path / ".janitor"
@@ -303,16 +334,58 @@ class TestOWASPFailSafe:
 class TestJanitorVersionDisplay:
     """Behavior: Janitor shows ``<hermes>-janitor.N`` in banner and --version."""
 
-    def test_canonical_version_is_pep440_local(self):
-        """hermes_cli.__version__ carries the PEP 440 local segment."""
+    def test_canonical_version_is_pep440_local(self, monkeypatch):
+        """The running identity is pyproject's ``<hermes>+janitor.N``.
+
+        Upstream keeps ``version = "0.0.0"`` in pyproject and derives its own
+        version from git; Janitor declares it there and the engine reports it."""
         import re
         import tomllib
 
-        from hermes_cli import __version__
+        from hermes_cli.version_info import _reset_version_info_cache, get_version_info
 
-        assert re.fullmatch(r"\d+\.\d+\.\d+\+janitor\.\d+", __version__), __version__
-        pyproject = tomllib.loads((PROJECT_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-        assert pyproject["project"]["version"] == __version__
+        declared = tomllib.loads((PROJECT_ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+        assert re.fullmatch(r"\d+\.\d+\.\d+\+janitor\.\d+", declared), declared
+        monkeypatch.setattr("hermes_cli.version_info._resolve_stamp_file", lambda: None)
+        monkeypatch.setattr("hermes_cli.version_info._resolve_repo_dir", lambda: PROJECT_ROOT)
+        _reset_version_info_cache()
+        try:
+            info = get_version_info()
+        finally:
+            _reset_version_info_cache()
+        assert info.base_version == info.derived_version == declared
+
+    def test_fork_release_tags_do_not_become_the_hermes_version(self, tmp_path, monkeypatch):
+        """A reachable ``vX.Y.Z`` tag in a Janitor checkout must not read as that Hermes release."""
+        from hermes_cli.version_info import _reset_version_info_cache, get_version_info
+
+        def git(*args):
+            subprocess.run(
+                ["git", "-c", "user.email=t@example.invalid", "-c", "user.name=t", *args],
+                cwd=tmp_path, check=True, capture_output=True,
+            )
+
+        git("init", "-q")
+        (tmp_path / "pyproject.toml").write_text(
+            '[project]\nname = "hermes-agent"\nversion = "1.0.4+janitor.3"\n', encoding="utf-8"
+        )
+        git("add", "pyproject.toml")
+        git("commit", "-qm", "release")
+        git("tag", "v2.0.0")
+        git("tag", "v1.0.4")
+        # A dirty working tree (a dev checkout) still reports the declared version.
+        (tmp_path / "pyproject.toml").write_text(
+            '[project]\nname = "hermes-agent"\nversion = "1.0.4+janitor.3"\n\n', encoding="utf-8"
+        )
+        monkeypatch.setattr("hermes_cli.version_info._resolve_stamp_file", lambda: None)
+        monkeypatch.setattr("hermes_cli.version_info._resolve_repo_dir", lambda: tmp_path)
+        _reset_version_info_cache()
+        try:
+            info = get_version_info()
+        finally:
+            _reset_version_info_cache()
+
+        assert info.base_version == info.derived_version == "1.0.4+janitor.3"
 
     def test_display_version_replaces_plus_with_hyphen(self):
         """janitor_version.display_version converts + to - in the local segment."""
@@ -328,11 +401,12 @@ class TestJanitorVersionDisplay:
         assert display_version("1.2.3") == "1.2.3"
 
     def test_module_canonical_matches_helper_output(self):
-        """The canonical __version__ round-trips through display_version to the display form."""
-        from hermes_cli import __version__
+        """The running version round-trips through display_version to the display form."""
+        from hermes_cli.version_info import get_version_info
         from janitor_version import display_version
 
-        assert display_version(__version__) == __version__.replace("+janitor.", "-janitor.")
+        version = get_version_info().derived_version
+        assert display_version(version) == version.replace("+janitor.", "-janitor.")
 
     def test_subprocess_janitor_version_uses_display_form(self, tmp_path):
         """The real module entry point honors --version without entering chat."""
@@ -353,14 +427,20 @@ class TestJanitorVersionDisplay:
                 # production OWASP guard itself is unchanged — it sees a
                 # non-empty HONCHO_API_KEY and returns early.
                 "HOME": str(tmp_path),
-            },
+            }, check=False,
         )
-        from hermes_cli import __version__
+        from hermes_cli.version_info import _reset_version_info_cache, get_version_info
         from janitor_version import display_version
 
+        # tests/conftest.py seeds a placeholder identity; the child resolved the real one.
+        _reset_version_info_cache()
+        try:
+            version = get_version_info().derived_version
+        finally:
+            _reset_version_info_cache()
         combined = result.stdout + result.stderr
-        assert f"THE JANITOR v{display_version(__version__)}" in combined
-        assert __version__ not in combined
+        assert f"THE JANITOR v{display_version(version)}" in combined
+        assert version not in combined
 
 
 class TestLauncherProfiles:
@@ -393,7 +473,7 @@ class TestLauncherProfiles:
         env["HERMES_HOME"] = str(hermes_home)
         result = subprocess.run(
             [sys.executable, "-c", code, *argv],
-            capture_output=True, text=True, env=env, cwd=str(tmp_path), timeout=180,
+            capture_output=True, text=True, env=env, cwd=str(tmp_path), timeout=180, check=False,
         )
         assert result.returncode == 0, result.stderr
         return result.stdout.strip().splitlines()[-3:]
@@ -403,7 +483,7 @@ class TestLauncherProfiles:
         assert self._resolved(tmp_path, root, "--profile", "coder", "serve") == [str(profile), "-", "coder"]
 
     def test_profile_pinned_hermes_home_is_kept(self, tmp_path):
-        root, profile = self._homes(tmp_path)
+        _root, profile = self._homes(tmp_path)
         assert self._resolved(tmp_path, profile, "serve") == [str(profile), "-", "coder"]
 
     def test_root_home_without_profile_stays_on_the_root(self, tmp_path):
@@ -415,6 +495,12 @@ class TestLauncherProfiles:
         assert self._resolved(tmp_path, tmp_path / ".hermes", "serve")[0] == str(root)
 
 
+def _stamp_current_layout(home: Path) -> None:
+    from janitor.home import LAYOUT_MARKER, LAYOUT_VERSION
+
+    (home / LAYOUT_MARKER).write_text(f"{LAYOUT_VERSION}\n", encoding="utf-8")
+
+
 class TestLauncherCatalog:
     """Every start reconciles the served home's skills with the catalog (F2-01)."""
 
@@ -424,14 +510,14 @@ class TestLauncherCatalog:
         env["HERMES_HOME"] = str(tmp_path / ".janitor")
         result = subprocess.run(
             [sys.executable, "-c", "import sys; sys.argv = ['janitor', *sys.argv[1:]]; import janitor.cli", *argv],
-            capture_output=True, text=True, env=env, cwd=str(tmp_path), timeout=180,
+            capture_output=True, text=True, env=env, cwd=str(tmp_path), timeout=180, check=False,
         )
         assert result.returncode == 0, result.stderr
         return result
 
     @staticmethod
     def _blank_dirs(home):
-        import yaml
+        import hermes_yaml as yaml
 
         path = home / "config.yaml"
         config = yaml.safe_load(path.read_text(encoding="utf-8"))
@@ -441,7 +527,7 @@ class TestLauncherCatalog:
 
     @staticmethod
     def _dirs(home):
-        import yaml
+        import hermes_yaml as yaml
 
         return yaml.safe_load((home / "config.yaml").read_text(encoding="utf-8"))["skills"]["external_dirs"]
 
@@ -470,6 +556,7 @@ class TestLauncherCatalog:
         legacy = ("# mine\nplugins:\n  enabled: [janitor]\nskills:\n"
                   "  external_dirs:\n  - ${JANITOR_SKILLS_ROOT}\n")
         (root / "config.yaml").write_text(legacy, encoding="utf-8")
+        _stamp_current_layout(root)  # the layout migration is another test's subject
 
         self._run(tmp_path, "serve")
 
@@ -480,6 +567,7 @@ class TestLauncherCatalog:
         root.mkdir()
         broken = "janitor:\n  template: main\n  skills: {not: a-list}\n"
         (root / "config.yaml").write_text(broken, encoding="utf-8")
+        _stamp_current_layout(root)  # the layout migration is another test's subject
 
         self._run(tmp_path, "serve")  # returncode 0 asserted inside
 
@@ -504,3 +592,193 @@ def test_resolve_hermes_home(tmp_path, monkeypatch, current, expected):
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("USERPROFILE", str(tmp_path))  # what ``~`` expands to on Windows
     assert resolve_hermes_home(current) == tmp_path / expected
+
+
+class TestUnfinishedUpdateNotice:
+    """A ``janitor update`` cut before it ended leaves its transaction record in the git
+    directory; every other start says so (on stderr) and still starts."""
+
+    @staticmethod
+    def _checkout(tmp_path, *, record: bool) -> Path:
+        root = tmp_path / "hermes-agent"
+        (root / ".git").mkdir(parents=True)
+        if record:
+            (root / ".git" / "janitor-update-transaction.json").write_text(
+                '{"schema": 1, "phase": "committed", "pre": "a"}', encoding="utf-8")
+        return root
+
+    @staticmethod
+    def _no_child_processes(monkeypatch):
+        def refuse(*_args, **_kwargs):
+            raise AssertionError("the notice must not start a process")
+
+        monkeypatch.setattr(subprocess, "run", refuse)
+        monkeypatch.setattr(subprocess, "Popen", refuse)
+
+    @pytest.mark.parametrize("argv", [["janitor"], ["janitor", "chat"], ["janitor", "-p", "coder", "serve"]])
+    def test_a_pending_transaction_is_announced_without_blocking(self, tmp_path, monkeypatch, capsys, argv):
+        from janitor import cli as janitor_cli
+
+        self._no_child_processes(monkeypatch)
+        janitor_cli._warn_unfinished_update(argv, self._checkout(tmp_path, record=True))
+
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        assert "quedó a medias" in captured.err and "`janitor update`" in captured.err
+        assert "Hermes" not in captured.err
+
+    @pytest.mark.parametrize("argv", [["janitor", "update"], ["janitor", "-p", "coder", "update", "--check"]])
+    def test_janitor_update_itself_is_not_told(self, tmp_path, capsys, argv):
+        from janitor import cli as janitor_cli
+
+        janitor_cli._warn_unfinished_update(argv, self._checkout(tmp_path, record=True))
+
+        assert capsys.readouterr().err == ""
+
+    def test_nothing_pending_says_nothing_and_runs_nothing(self, tmp_path, monkeypatch, capsys):
+        from janitor import cli as janitor_cli
+
+        self._no_child_processes(monkeypatch)
+        janitor_cli._warn_unfinished_update(["janitor", "chat"], self._checkout(tmp_path, record=False))
+        janitor_cli._warn_unfinished_update(["janitor", "chat"], tmp_path / "no-checkout")
+
+        assert capsys.readouterr() == ("", "")
+
+    def test_the_record_is_found_where_janitor_update_writes_it(self, tmp_path, monkeypatch, capsys):
+        """Same locator as the updater: a worktree's ``.git`` file points at its git dir."""
+        import janitor.update_core as juc
+        from janitor import cli as janitor_cli
+
+        git_dir = tmp_path / "git-dir"
+        git_dir.mkdir()
+        root = tmp_path / "hermes-agent"
+        root.mkdir()
+        (root / ".git").write_text(f"gitdir: {git_dir}\n", encoding="utf-8")
+        juc._write_transaction(root, {"schema": 1, "phase": "moving", "pre": "a"})
+
+        janitor_cli._warn_unfinished_update(["janitor"], root)
+
+        assert (git_dir / "janitor-update-transaction.json").is_file()
+        assert "quedó a medias" in capsys.readouterr().err
+
+
+class TestStartDuringAnUpdate:
+    """Owner decision 2026-12-17: a start while a live ``janitor update`` has the new code on
+    disk and is still installing its dependencies waits for it (with a limit), never loading
+    one with the other. A real update lock held by another process."""
+
+    @staticmethod
+    def _checkout(tmp_path, phase: str) -> Path:
+        root = tmp_path / "hermes-agent"
+        root.mkdir()
+        subprocess.run(["git", "init", "-q", str(root)], check=True)
+        (root / ".git" / "janitor-update-transaction.json").write_text(
+            json.dumps({"schema": 1, "phase": phase, "pre": "a"}), encoding="utf-8")
+        return root
+
+    @staticmethod
+    def _holder(root: Path) -> subprocess.Popen:
+        import sys
+        import textwrap
+
+        holder = subprocess.Popen(
+            [sys.executable, "-c", textwrap.dedent(f"""
+                import sys
+                from pathlib import Path
+                from hermes_cli.update_lock import UpdateLock
+                lock = UpdateLock(install_root=Path({str(root)!r}))
+                print("held" if lock.acquire() else "free", flush=True)
+                sys.stdin.readline()
+                lock.release()
+                print("released", flush=True)
+                sys.stdin.read()
+            """)],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, cwd=str(Path(__file__).resolve().parents[2]),
+        )
+        assert holder.stdout.readline().strip() == "held"
+        return holder
+
+    def test_a_start_waits_then_exits_75_while_the_update_goes_on(self, tmp_path, capsys):
+        from janitor import cli as janitor_cli
+
+        root = self._checkout(tmp_path, "syncing")
+        holder = self._holder(root)
+        try:
+            with pytest.raises(SystemExit) as exc:
+                janitor_cli._warn_unfinished_update(["janitor", "serve"], root, limit=1.0)
+        finally:
+            holder.communicate("\n\n", timeout=30)
+
+        assert exc.value.code == 75
+        err = capsys.readouterr().err
+        assert "instalando la versión nueva" in err and "sigue en marcha" in err and "Hermes" not in err
+
+    def test_a_start_goes_on_once_the_update_lets_go(self, tmp_path, capsys):
+        import threading
+
+        from janitor import cli as janitor_cli
+
+        root = self._checkout(tmp_path, "moving")
+        holder = self._holder(root)
+        release = threading.Timer(1.0, lambda: (holder.stdin.write("\n"), holder.stdin.flush()))
+        release.start()
+        try:
+            janitor_cli._warn_unfinished_update(["janitor"], root, limit=30.0)
+        finally:
+            release.cancel()
+            holder.communicate("", timeout=30)
+
+        assert "instalando la versión nueva" in capsys.readouterr().err
+
+    def test_janitor_update_and_settled_phases_never_wait(self, tmp_path, capsys):
+        from janitor import cli as janitor_cli
+
+        root = self._checkout(tmp_path, "committed")
+        holder = self._holder(root)
+        try:
+            janitor_cli._warn_unfinished_update(["janitor"], root, limit=0.1)  # committed: code and deps agree
+            (root / ".git" / "janitor-update-transaction.json").write_text(
+                '{"schema": 1, "phase": "syncing", "pre": "a"}', encoding="utf-8")
+            janitor_cli._warn_unfinished_update(["janitor", "update"], root, limit=0.1)
+        finally:
+            holder.communicate("\n\n", timeout=30)
+
+        assert "instalando" not in capsys.readouterr().err
+
+    def test_an_unimportable_lock_module_never_blocks_a_start(self, tmp_path, monkeypatch, capsys):
+        import sys
+
+        from janitor import cli as janitor_cli
+
+        root = self._checkout(tmp_path, "syncing")
+        monkeypatch.setitem(sys.modules, "hermes_cli.update_lock", None)
+
+        janitor_cli._warn_unfinished_update(["janitor"], root, limit=0.1)
+
+        assert "quedó a medias" in capsys.readouterr().err
+
+
+class TestVersionLabel:
+    """`janitor --version` on v1.0.4 never shows the upstream release date (upstream's, not
+    this build's) nor `upstream <origin/main>` (the fork's main as of the clone)."""
+
+    def test_the_label_shows_neither_upstreams_date_nor_an_upstream_sha(self):
+        from hermes_cli import __release_date__
+        from hermes_cli.banner import format_banner_version_label
+
+        label = format_banner_version_label()
+
+        assert label.startswith("THE JANITOR v")
+        assert __release_date__ not in label and "upstream" not in label
+
+    def test_the_fallback_label_has_no_upstream_date_either(self, monkeypatch, capsys):
+        from hermes_cli import __release_date__, _startup_fast, banner
+
+        def broken():
+            raise RuntimeError("roto")
+
+        monkeypatch.setattr(banner, "format_banner_version_label", broken)
+        _startup_fast.print_fast_version_info(check_updates=False)
+
+        first = capsys.readouterr().out.splitlines()[0]
+        assert first.startswith("THE JANITOR v") and __release_date__ not in first

@@ -36,7 +36,7 @@ from pathlib import Path
 from typing import Callable, Iterable, Optional, Sequence
 from urllib.parse import urlsplit
 
-import yaml
+import hermes_yaml as yaml
 
 from janitor.home import REPO_ROOT, SKILLS_ROOT, janitor_home
 
@@ -105,8 +105,7 @@ def discover_services(root: Path = SERVICES_ROOT) -> list[Service]:
 
 def get_service(name: str, root: Path = SERVICES_ROOT) -> Service:
     wanted = name.strip().lower()
-    if wanted.startswith(CONTAINER_PREFIX):
-        wanted = wanted[len(CONTAINER_PREFIX):]
+    wanted = wanted.removeprefix(CONTAINER_PREFIX)
     for service in discover_services(root):
         if service.name == wanted:
             return service

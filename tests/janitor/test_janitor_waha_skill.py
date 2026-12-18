@@ -18,7 +18,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
-import yaml
+import hermes_yaml as yaml
 
 from janitor import services
 
@@ -31,7 +31,7 @@ ALLOWED = "573000000001@c.us"
 OTHER = "120363000000000002@g.us"
 DAY = 86400
 
-pytestmark = pytest.mark.linux_only
+pytestmark = pytest.mark.platforms("linux")
 
 
 class FakeWaha:
@@ -120,7 +120,7 @@ def home(tmp_path):
 def run(script: Path, home: Path, base_url: str, *argv: str):
     env = {k: v for k, v in os.environ.items() if not k.startswith(("WAHA_", "HTTP", "http"))}
     env.update(HERMES_HOME=str(home), JANITOR_HOME=str(home), WAHA_BASE_URL=base_url, WAHA_API_KEY=FAKE_KEY)
-    proc = subprocess.run([sys.executable, str(script), *argv], capture_output=True, text=True, env=env, timeout=60)
+    proc = subprocess.run([sys.executable, str(script), *argv], capture_output=True, text=True, env=env, timeout=60, check=False)
     return json.loads(proc.stdout), proc.returncode
 
 
@@ -142,7 +142,7 @@ def test_frontmatter_and_service_manifest():
     assert ports and all(p.startswith("127.0.0.1:") for p in ports)
     assert service.deploy_script.is_file()
     for script in (service.deploy_script, SKILL_DIR / "scripts" / "pair-waha.sh"):
-        assert subprocess.run(["bash", "-n", str(script)], capture_output=True).returncode == 0
+        assert subprocess.run(["bash", "-n", str(script)], capture_output=True, check=False).returncode == 0
 
 
 def test_nothing_is_requested_before_the_privacy_notice_is_accepted(home, waha):
@@ -259,7 +259,7 @@ def test_redeploying_leaves_the_profile_env_as_the_first_deploy_did(tmp_path):
     env = {"PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "HOME": str(tmp_path), "JANITOR_HOME": str(home)}
 
     def deploy() -> str:
-        proc = subprocess.run(["bash", str(SKILL_DIR / "scripts" / "deploy.sh")], capture_output=True, text=True, env=env, timeout=60)
+        proc = subprocess.run(["bash", str(SKILL_DIR / "scripts" / "deploy.sh")], capture_output=True, text=True, env=env, timeout=60, check=False)
         assert proc.returncode == 0, proc.stderr
         return env_file.read_text(encoding="utf-8")
 

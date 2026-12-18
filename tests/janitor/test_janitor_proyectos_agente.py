@@ -15,7 +15,7 @@ import sqlite3
 from pathlib import Path
 
 import pytest
-import yaml
+import hermes_yaml as yaml
 
 from janitor import catalog as cat
 from janitor import profile_templates as pt
@@ -46,13 +46,11 @@ def raiz(tmp_path, monkeypatch) -> Path:
     (home / "memories").mkdir(exist_ok=True)
     (home / "memories" / "MEMORY.md").write_text("El usuario guarda claves en post-its.\n", encoding="utf-8")
     (home / "memories" / "USER.md").write_text("Se llama Prueba.\n", encoding="utf-8")
-    from hermes_state import SessionDB
+    from persistence.conversation.sessions import NewSession
+    from persistence_assembly import open_persistence, profile_scope
 
-    db = SessionDB(home / "state.db")
-    try:
-        db.create_session("s-principal", "desktop", cwd=str(tmp_path))
-    finally:
-        db.close()
+    with open_persistence(profile_scope(home=home)) as db:
+        db.sessions.create(NewSession(session_id="s-principal", source="desktop", cwd=str(tmp_path)))
     return home
 
 
@@ -303,7 +301,7 @@ def test_si_el_proyecto_cambia_mientras_se_crea_el_agente_se_queda_y_se_dice(cli
     assert r.status_code == 409, r.text
     detalle = r.json()["detail"]
     assert detalle.startswith("El agente «obra» se creó, pero no entró en el equipo")
-    assert "Sigue en la pantalla Agentes" in detalle
+    assert "Sigue en la pantalla Plantillas" in detalle
     assert (raiz / "profiles" / "obra" / "config.yaml").is_file()
     entrada = estado.leer().proyectos.get(str(proyecto))
     assert entrada is None or "obra" not in {m.agente for m in equipo.leer(entrada)}
@@ -566,7 +564,7 @@ def test_si_la_semilla_no_resuelve_a_la_raiz_no_se_crea_nada(raiz, tmp_path, mon
     assert [p.name for p in (raiz / "profiles").iterdir()] == []
 
 
-@pytest.mark.linux_only
+@pytest.mark.platforms("linux")
 def test_las_semillas_huerfanas_viejas_se_limpian_y_nada_mas(raiz, tmp_path):
     perfiles_dir = raiz / "profiles"
     perfiles_dir.mkdir(exist_ok=True)

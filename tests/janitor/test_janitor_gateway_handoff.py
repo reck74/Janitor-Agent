@@ -101,7 +101,7 @@ print("NO-HANDOFF")
 """
 
 
-@pytest.mark.linux_only
+@pytest.mark.platforms("linux")
 @pytest.mark.parametrize("args", [["gateway", "run"], ["-p", "coder", "gateway", "run", "--replace"]])
 def test_launcher_main_execs_the_canonical_gateway_with_its_environment(tmp_path, args):
     """The real launcher (seed, migration, fail-safe) ends in the exec, carrying the home it resolved."""
@@ -116,7 +116,7 @@ def test_launcher_main_execs_the_canonical_gateway_with_its_environment(tmp_path
     env["HERMES_HOME"] = str(root)
     code = _LAUNCH.format(argv0=MODULE_ARGV0, args=args)
     result = subprocess.run([sys.executable, "-c", code], env=env, cwd=str(tmp_path),
-                            capture_output=True, text=True, timeout=300)
+                            capture_output=True, text=True, timeout=300, check=False)
     assert result.returncode == 0, result.stderr[-2000:]
     seen = json.loads(result.stdout.strip().splitlines()[-1])
 
@@ -129,7 +129,57 @@ def test_launcher_main_execs_the_canonical_gateway_with_its_environment(tmp_path
     assert seen["env"]["HERMES_BUNDLED_LOCALES"] == str(root / "cache" / "janitor-locales")
 
 
-# ── discovery: janitor.update_core._gateways_in_update_scope ─────────────────
+_ENSURE = """
+import json, os, sys
+sys.argv = [{argv0!r}, *{args!r}]
+import janitor.cli as jc
+import hermes_cli.gateway_runtime as runtime
+from hermes_constants import get_default_hermes_root
+
+def fake_ensure(profile_home, **kwargs):
+    home = get_default_hermes_root()
+    print("legacy chatter that must not reach the protocol stream")  # upstream redirects it
+    seen = {{"home": str(profile_home), "seeded": (home / "SOUL.md").is_file(),
+            "layout": (home / ".layout_version").is_file(),
+            "env": {{k: os.environ.get(k) for k in ("JANITOR_SKILLS_ROOT", "HERMES_BUNDLED_LOCALES")}}}}
+    print(json.dumps(seen), file=sys.stderr)
+    return runtime.GatewayDiscovery(state="absent", reason_code="test")
+
+runtime.ensure_gateway_runtime = fake_ensure
+jc.main()
+"""
+
+
+@pytest.mark.platforms("linux")
+@pytest.mark.parametrize("args", [["gateway", "ensure", "--json"], ["-p", "coder", "gateway", "ensure", "--json"]])
+def test_desktop_gateway_ensure_through_the_launcher_prints_only_its_json(tmp_path, args):
+    """What the app runs to get its gateway: the launcher seeds and migrates the home and exports
+    the environment first, runs ``ensure`` in-process (no hand-off: it is not a gateway runtime)
+    and adds nothing to stdout, so the app reads exactly one JSON document."""
+    root = tmp_path / ".janitor"  # never seeded before: the launcher does it
+    if "coder" in args:
+        from janitor.seed import ensure_home
+
+        ensure_home(root)
+        (root / "profiles" / "coder").mkdir(parents=True)
+        (root / "profiles" / "coder" / "config.yaml").write_text("display:\n  language: es\n", encoding="utf-8")
+    env = launcher_env(tmp_path)
+    code = _ENSURE.format(argv0=MODULE_ARGV0, args=args)
+    result = subprocess.run([sys.executable, "-c", code], env=env, cwd=str(tmp_path),
+                            capture_output=True, text=True, timeout=300, stdin=subprocess.DEVNULL, check=False)
+
+    assert result.returncode == 5, result.stderr[-2000:]  # upstream's exit code for "absent"
+    payload = json.loads(result.stdout)  # the whole stream is one document
+    assert payload["state"] == "absent" and payload["reason_code"] == "test"
+    seen = json.loads([line for line in result.stderr.splitlines() if line.startswith("{")][-1])
+    expected_home = root / "profiles" / "coder" if "coder" in args else root
+    assert seen["home"] == str(expected_home)
+    assert seen["seeded"] and seen["layout"]
+    assert seen["env"]["JANITOR_SKILLS_ROOT"] == str(REPO_ROOT / "janitor" / "skills")
+    assert seen["env"]["HERMES_BUNDLED_LOCALES"] == str(root / "cache" / "janitor-locales")
+
+
+# ── discovery: janitor.update_child._gateways_in_update_scope ────────────────
 
 _SLEEPER = "import time\ntime.sleep(120)\n"
 
@@ -152,22 +202,21 @@ def _stand_in(tmp_path: Path, argv: list[str], home: Path) -> subprocess.Popen:
     return proc
 
 
-@pytest.mark.linux_only
+@pytest.mark.platforms("linux")
 @pytest.mark.spawns_gateway_lookalike
 def test_update_scope_sees_the_handed_off_gateway_and_not_the_launcher_form(jc, tmp_path, monkeypatch):
-    import janitor.update_core as juc
+    from janitor import update_child
 
     home = tmp_path / ".janitor"
     home.mkdir()
     monkeypatch.setenv("HERMES_HOME", str(home))
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
-    monkeypatch.setattr(juc, "get_hermes_home", lambda: home)
 
     handed = jc._gateway_handoff_argv([MODULE_ARGV0, "gateway", "run"], sys.executable)
     launcher_form = [sys.executable, "-m", "janitor.cli", "gateway", "run"]
     procs = [_stand_in(tmp_path, handed, home), _stand_in(tmp_path, launcher_form, home)]
     try:
-        rows = dict(juc._gateways_in_update_scope())
+        rows = dict(update_child._gateways_in_update_scope(home))
     finally:
         for proc in procs:
             proc.kill()

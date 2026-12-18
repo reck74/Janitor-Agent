@@ -39,6 +39,7 @@ from janitor.obreros import procesos, registro
 from janitor.obreros.registro import ahora, escribir_json, nuevo_id
 from janitor.proyectos import adopcion, arranque, copias, ejecucion, ejecutor, equipo, estado, preferencias, tareas
 from janitor.proyectos import registro_tareas as reg
+from datetime import UTC
 
 FICHA = "nombre: Tienda\ndescripcion: Backend de pedidos.\n"
 # Pruebas con repositorios Git reales: sin git en el PATH no tienen sentido, y se dice por qué.
@@ -641,7 +642,7 @@ VIAS = {
     # C1 (ronda 3): la ubicación (HERMES_HOME en el .env movía a mitad de arranque el home y la configuración),
     # las aprobaciones, los hooks, la terminal y la identidad de la sesión. El aviso es temprano; la garantía
     # está en el arranque (test_janitor_proyectos_arranque.py).
-    **{f"env_{v.lower()}": ((lambda v: lambda r, t, m: _env(r, f"{v}=1\n"))(v), f"pone {v} en") for v in (
+    **{f"env_{v.lower()}": ((lambda v: lambda r, t, m: _env(r, f"{v}=1\n"))(v), f"pone {v} en") for v in (  # noqa: PLC3002 -- captures each v
         "HERMES_HOME", "HERMES_PROFILE", "HERMES_CONFIG", "HERMES_ENV", "HERMES_CONFIG_PATH", "HERMES_ENV_PATH",
         "TERMINAL_CWD", "_HERMES_GATEWAY", "HERMES_CRON_SESSION", "HERMES_SESSION_PLATFORM", "HERMES_GATEWAY_SESSION",
         "HERMES_EXEC_ASK", "HERMES_INTERACTIVE", "HERMES_SINGLE_QUERY_SESSION", "HERMES_ACCEPT_HOOKS",
@@ -724,7 +725,7 @@ def test_un_config_que_no_se_puede_leer_no_se_da_por_bueno(raiz):
         seguridad.comprobar("default", raiz)
 
 
-@pytest.mark.linux_only  # permisos POSIX
+@pytest.mark.platforms("linux")  # permisos POSIX
 def test_un_env_sin_permiso_de_lectura_no_deja_asignar(raiz, proyecto):
     (raiz / ".env").write_text("OTRA=1\n", encoding="utf-8")
     (raiz / ".env").chmod(0)
@@ -970,7 +971,7 @@ def test_el_gasto_de_las_tareas_es_el_de_las_ultimas_24_horas(raiz, proyecto):
     viejo = _vivo_ajeno(raiz, agente="a", ruta=proyecto, tokens=90_000, activo=False)
     ruta = ejecucion.base(raiz) / viejo / reg.TRABAJO
     datos = json.loads(ruta.read_text(encoding="utf-8"))
-    datos["creado"] = (datetime.now(timezone.utc) - timedelta(hours=25)).isoformat()
+    datos["creado"] = (datetime.now(UTC) - timedelta(hours=25)).isoformat()
     escribir_json(ruta, datos)
     _vivo_ajeno(raiz, agente="a", ruta=proyecto, tokens=300, activo=False)
     assert ejecucion.uso_de_tareas(_id_de(proyecto), raiz).tokens_ultimas_24h == 300
@@ -996,7 +997,7 @@ def test_un_registro_de_tareas_roto_no_deja_asignar_ni_enviar_obreros(raiz, proy
     assert ejecucion.por_tarjeta("tienda") == {}
 
 
-@pytest.mark.linux_only  # permisos POSIX
+@pytest.mark.platforms("linux")  # permisos POSIX
 def test_un_registro_de_tareas_sin_permiso_falla_cerrado_y_sin_trazas(raiz, proyecto):
     from janitor.obreros import trabajos as obreros
 
@@ -1059,7 +1060,7 @@ def _sin_colgarse(funcion, segundos: float = ESPERA):
     return hecho["valor"]
 
 
-@pytest.mark.linux_only  # enlaces simbólicos sin privilegios
+@pytest.mark.platforms("linux")  # enlaces simbólicos sin privilegios
 @pytest.mark.parametrize("archivo", [reg.TRABAJO, reg.ESTADO, reg.RESULTADO])
 def test_un_enlace_en_el_registro_no_se_sigue_y_cuenta_como_sin_leer(raiz, proyecto, tmp_path, archivo):
     trabajo = _vivo_ajeno(raiz, agente="a", ruta=proyecto, activo=False)
@@ -1078,7 +1079,7 @@ def test_un_enlace_en_el_registro_no_se_sigue_y_cuenta_como_sin_leer(raiz, proye
     assert str(ejecucion.base(raiz) / otra) in ejecucion.uso_de_tareas(_id_de(proyecto), raiz).sin_leer
 
 
-@pytest.mark.linux_only  # FIFO y /dev/zero de POSIX
+@pytest.mark.platforms("linux")  # FIFO y /dev/zero de POSIX
 @pytest.mark.parametrize("archivo", [reg.TRABAJO, reg.ESTADO])
 def test_una_fifo_o_un_dispositivo_en_el_registro_no_cuelgan_la_cuenta(raiz, proyecto, archivo):
     fifo = _vivo_ajeno(raiz, agente="a", ruta=proyecto, activo=False)
@@ -1098,7 +1099,7 @@ def test_una_fifo_o_un_dispositivo_en_el_registro_no_cuelgan_la_cuenta(raiz, pro
     assert _sin_colgarse(lambda: ejecucion.por_tarjeta("tienda")) == {}
 
 
-@pytest.mark.linux_only  # FIFO de POSIX
+@pytest.mark.platforms("linux")  # FIFO de POSIX
 @pytest.mark.parametrize("archivo", [reg.SALIDA, reg.ERRORES])
 def test_la_salida_y_el_registro_de_errores_tampoco_cuelgan_si_son_una_fifo(raiz, proyecto, archivo):
     trabajo = _vivo_ajeno(raiz, agente="a", ruta=proyecto, activo=False)
@@ -1107,7 +1108,7 @@ def test_la_salida_y_el_registro_de_errores_tampoco_cuelgan_si_son_una_fifo(raiz
     assert datos["registro"] == "" and datos["sesion"] is None
 
 
-@pytest.mark.linux_only  # FIFO de POSIX
+@pytest.mark.platforms("linux")  # FIFO de POSIX
 def test_abrir_un_archivo_del_registro_que_no_es_normal_falla_sin_abrirlo(tmp_path):
     fifo = tmp_path / "estado.json"
     os.mkfifo(fifo)
@@ -1140,7 +1141,33 @@ def test_un_archivo_del_registro_que_cambian_entre_mirarlo_y_abrirlo_no_se_lee(t
         reg.abrir(ruta)
 
 
-@pytest.mark.linux_only  # FIFO de POSIX
+def test_leer_un_estado_que_un_escritor_reemplaza_justo_al_abrirlo_da_el_nuevo_entero(tmp_path, monkeypatch):
+    """El reemplazo atómico de ``escribir_json`` entre mirar y abrir no es un error para quien
+    lee el estado: lo vuelve a mirar y lee el archivo nuevo, entero (Windows lo provoca a menudo)."""
+    ruta = tmp_path / "estado.json"
+    ruta.write_text('{"vuelta": 1}', encoding="utf-8")
+    nuevo = tmp_path / "nuevo.json"
+    nuevo.write_text('{"vuelta": 2}', encoding="utf-8")
+    pendientes = [lambda r: os.replace(nuevo, r)]
+    monkeypatch.setattr(reg, "os", _OsQueCambiaAlMirar(lambda r: pendientes and pendientes.pop()(r)))
+    assert reg.leer_json_estricto(ruta) == {"vuelta": 2}
+
+
+def test_un_estado_que_no_deja_de_cambiar_al_abrirlo_no_se_lee(tmp_path, monkeypatch):
+    ruta = tmp_path / "estado.json"
+    ruta.write_text("{}", encoding="utf-8")
+
+    def otro_cada_vez(r):
+        otro = tmp_path / "otro.json"
+        otro.write_text("{}", encoding="utf-8")
+        os.replace(otro, r)
+
+    monkeypatch.setattr(reg, "os", _OsQueCambiaAlMirar(otro_cada_vez))
+    with pytest.raises(OSError, match="cambió entre mirarlo y abrirlo"):
+        reg.leer_json_estricto(ruta)
+
+
+@pytest.mark.platforms("linux")  # FIFO de POSIX
 def test_una_fifo_puesta_entre_mirar_y_abrir_no_cuelga_la_lectura(tmp_path, monkeypatch):
     ruta = tmp_path / "trabajo.json"
     ruta.write_text("{}", encoding="utf-8")
@@ -1154,7 +1181,7 @@ def test_una_fifo_puesta_entre_mirar_y_abrir_no_cuelga_la_lectura(tmp_path, monk
         _sin_colgarse(lambda: reg.abrir(ruta))
 
 
-@pytest.mark.linux_only  # permisos POSIX
+@pytest.mark.platforms("linux")  # permisos POSIX
 def test_al_confirmar_un_registro_que_dejo_de_leerse_se_rechaza_sin_trazas(raiz, proyecto):
     """M11: entre el plan y la confirmación la carpeta del registro deja de leerse. La guarda bajo el
     cerrojo rechaza antes de que nada (la copia, Git) toque esa carpeta y dé un error crudo."""
@@ -1248,9 +1275,9 @@ def test_un_registro_de_obreros_ilegible_no_deja_asignar(raiz, proyecto, monkeyp
 def _sesiones(home: Path, filas: list[tuple]) -> None:
     """``state.db`` con el esquema real del motor y estas sesiones (id, padre, entrada, salida,
     caché leída, caché escrita)."""
-    from hermes_state import SessionDB
+    from persistence_assembly import open_persistence, profile_scope
 
-    SessionDB(home / "state.db").close()
+    open_persistence(profile_scope(home=home), eager=True).close()
     con = sqlite3.connect(home / "state.db")
     with con:
         for id_sesion, padre, entrada, salida, leida, escrita in filas:
@@ -1299,12 +1326,12 @@ def test_el_resultado_cuenta_desde_la_primera_sesion_y_el_sobre_es_la_reserva(ra
 # ── Guardar el cambio en la rama ───────────────────────────────────────────
 
 
-def _copia(raiz: Path, proyecto: Path) -> "copias._oc.Copia":
+def _copia(raiz: Path, proyecto: Path) -> copias._oc.Copia:
     plan = copias.planear(proyecto, nuevo_id(), ejecucion.base(raiz))
     return copias.crear(plan, ejecucion.base(raiz))
 
 
-@pytest.mark.linux_only  # hooks ejecutables de POSIX
+@pytest.mark.platforms("linux")  # hooks ejecutables de POSIX
 def test_guardar_hace_un_commit_de_janitor_solo_en_la_rama_y_ningun_hook_corre(raiz, proyecto, tmp_path, monkeypatch):
     canario = tmp_path / "canario.txt"
     propios = proyecto / "hooks-propios"
@@ -1377,7 +1404,7 @@ def _objeto_en(proyecto: Path, contenido: bytes) -> bool:
     sha = subprocess.run(["git", "hash-object", "--stdin"], input=contenido, capture_output=True, check=True,
                          env=_ENTORNO_GIT, timeout=ESPERA).stdout.decode().strip()
     return subprocess.run(["git", "-C", str(proyecto), "cat-file", "-e", sha], capture_output=True,
-                          env=_ENTORNO_GIT, timeout=ESPERA).returncode == 0
+                          env=_ENTORNO_GIT, timeout=ESPERA, check=False).returncode == 0
 
 
 def test_lo_que_no_entra_se_decide_antes_de_anadir_y_no_deja_objetos_en_el_git_del_usuario(raiz, proyecto,
@@ -1477,7 +1504,7 @@ def test_guardar_sin_rama_no_inventa_nada(raiz, proyecto):
 # ── Asignar de verdad (con el doble del motor) ─────────────────────────────
 
 
-@pytest.mark.linux_only  # hooks ejecutables y señales POSIX
+@pytest.mark.platforms("linux")  # hooks ejecutables y señales POSIX
 def test_asignada_trabaja_en_la_copia_y_deja_el_cambio_en_su_rama(raiz, proyecto, falso, monkeypatch):
     monkeypatch.setenv("HERMES_DASHBOARD_SESSION_TOKEN", "secreto-del-backend")
     monkeypatch.setenv("HERMES_YOLO_MODE", "1")
@@ -1593,7 +1620,7 @@ def test_un_agente_sin_cambios_no_deja_commit_y_al_retirar_se_borra_su_rama(raiz
     assert f"janitor-tarea/{id_trabajo}" not in _ramas(proyecto)
 
 
-@pytest.mark.linux_only  # señales POSIX
+@pytest.mark.platforms("linux")  # señales POSIX
 def test_cancelar_para_al_agente_y_a_sus_hijos_y_guarda_lo_hecho(raiz, proyecto, falso):
     id_trabajo = _confirmar(_tarea("Tarda lento"))["trabajo"]["id"]
     nieto = int(_esperar_archivo(falso / f"{id_trabajo}.json.nieto"))
@@ -1708,7 +1735,7 @@ def test_un_trabajo_perdido_lo_cierra_una_sola_lectura_a_la_vez(raiz, proyecto):
     assert t.estado == "perdido" and t.resultado["rama"]["commit"] is not None
 
 
-@pytest.mark.linux_only  # señales POSIX
+@pytest.mark.platforms("linux")  # señales POSIX
 def test_al_cerrar_un_trabajo_perdido_se_para_su_agente_huerfano(raiz, proyecto):
     huerfano = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"],
                                 **procesos.opciones_desligado())
@@ -1821,7 +1848,7 @@ def test_si_la_salida_del_agente_no_se_puede_mirar_no_se_da_por_rechazo_del_arra
     assert ejecutor._rechazo_del_arranque(carpeta, arranque.CODIGO_RECHAZO) == "escrito por el agente"
 
 
-@pytest.mark.linux_only  # señales POSIX
+@pytest.mark.platforms("linux")  # señales POSIX
 def test_el_ejecutor_corta_pasado_el_margen(tmp_path, monkeypatch):
     monkeypatch.setattr(ejecutor, "MARGEN_SEGUNDOS", 0.5)
     inicio = time.monotonic()

@@ -16,7 +16,7 @@ import sys
 from pathlib import Path
 
 import pytest
-import yaml
+import hermes_yaml as yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SKILL_DIR = REPO_ROOT / "janitor" / "skills" / "system" / "janitor-system-health"
@@ -43,7 +43,7 @@ sh = _load_module()
 
 def _frontmatter(skill_md: Path) -> dict:
     text = skill_md.read_text(encoding="utf-8")
-    m = re.match(r"^---\n(.*?)\n---\n", text, re.S)
+    m = re.match(r"^---\n(.*?)\n---\n", text, re.DOTALL)
     assert m, f"{skill_md} has no YAML frontmatter"
     return yaml.safe_load(m.group(1))
 
@@ -68,7 +68,7 @@ def _assert_valid_report(doc: dict) -> None:
 
 def _run(env: dict, *args: str) -> subprocess.CompletedProcess:
     return subprocess.run([sys.executable, str(SCRIPT), *args], capture_output=True, text=True,
-                          env=env, timeout=300)
+                          env=env, timeout=300, check=False)
 
 
 def _snapshot(root: Path) -> dict:
@@ -110,14 +110,14 @@ def test_frontmatter_follows_authoring_standards():
     assert hermes["tags"] and hermes["category"]
 
 
-@pytest.mark.linux_only  # the executable bit does not exist on Windows
+@pytest.mark.platforms("linux")  # the executable bit does not exist on Windows
 def test_script_is_executable():
     assert SCRIPT.stat().st_mode & stat.S_IXUSR
 
 
 # --- end to end on this host -------------------------------------------------------------------
 
-@pytest.mark.linux_only
+@pytest.mark.platforms("linux")
 def test_full_audit_emits_valid_report_without_writes_or_sudo(tmp_path, fake_home):
     fake_bin = tmp_path / "fakebin"
     fake_bin.mkdir()
@@ -146,7 +146,7 @@ def test_full_audit_emits_valid_report_without_writes_or_sudo(tmp_path, fake_hom
     assert "permissions:private_key:~/.ssh/id_test" in ids
 
 
-@pytest.mark.linux_only
+@pytest.mark.platforms("linux")
 def test_missing_tools_are_skipped_not_fatal(tmp_path, fake_home):
     empty_bin = tmp_path / "bin"
     empty_bin.mkdir()

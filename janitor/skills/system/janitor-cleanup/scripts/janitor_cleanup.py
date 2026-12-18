@@ -26,7 +26,7 @@ import time
 from dataclasses import dataclass
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import janitor_fs_safety as fs  # noqa: E402
+import janitor_fs_safety as fs
 
 SCHEMA = "janitor-cleanup-plan/1"
 RESULT_SCHEMA = "janitor-cleanup-journal/1"
@@ -475,8 +475,7 @@ class Planner:
                         scan(child, dev, depth + 1, stack)
                 elif stat.S_ISREG(st.st_mode):
                     for proj in stack:
-                        if st.st_mtime_ns > proj["mtime"]:
-                            proj["mtime"] = st.st_mtime_ns
+                        proj["mtime"] = max(proj["mtime"], st.st_mtime_ns)
                     if downloads and fs.within(child, downloads) and st.st_mtime < dl_cutoff:
                         old_dl.append((child, st.st_mtime))
                     elif st.st_size >= large:

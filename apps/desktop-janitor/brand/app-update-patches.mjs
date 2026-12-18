@@ -5,14 +5,16 @@
 // The logic is brand/app-update.mjs, copied by the build to
 // electron/janitor-app-update.mjs (scripts/build.mjs OVERLAY_FILES) and
 // imported by main.ts; what is injected here is only the wiring to main.ts's
-// own primitives and three call sites:
-//   - checkUpdates: the status gains `janitorApp` and `updateAvailable` is also
-//     true when the engine is current but the app is old (the case of
-//     2026-11-27); a cached status only answers for the app version that made it;
-//   - applyUpdatesPosixHandoff: verify + download first, then pass the delivery
-//     to scripts/desktop-update/posix.sh. Unknown install kinds, builds without
-//     key and engines older than the relay's app stage get `[]`: exactly today's
-//     hand-off;
+// own primitives and three call sites (since v1.0.4 the checkout updater lives in
+// electron/updater/checkout.ts; the check itself runs in Python):
+//   - checkUpdates: the checkout's status gains `janitorApp` and
+//     `updateAvailable` is also true when the engine is current but the app is
+//     old (the case of 2026-11-27); the app side is memoised per published
+//     commit inside the updater, a forced check asks again;
+//   - applyPosixHandoff (checkout.ts, through a dependency main.ts wires):
+//     verify + download first, then pass the delivery to
+//     scripts/desktop-update/posix.sh. Unknown install kinds, builds without
+//     key and relays without the app stage get `[]`: an engine-only hand-off;
 //   - the renderer: one notice with «Actualizar ahora» / «Más tarde», and
 //     «Actualizar siempre sin preguntar» in Ajustes → Acerca de (decision 7.1).
 //
@@ -44,7 +46,7 @@ export function readUpdatePublicKey(file = UPDATE_KEY_FILE) {
 }
 
 /** TypeScript injected into electron/main.ts. Free names, all module scope there:
- *  app, fs, path, spawn, HERMES_HOME, rememberLog, emitUpdateProgress, findOnPath, checkUpdates. */
+ *  app, fs, spawn, HERMES_HOME, DEFAULT_UPDATE_BRANCH, rememberLog, emitUpdateProgress, findOnPath. */
 export function appUpdateGlueSource(publicKeyPem) {
   return [
     '// Janitor build (P22, apps/desktop-janitor/brand/app-update-patches.mjs): signed updates of',
@@ -109,9 +111,9 @@ export function appUpdatePatches(publicKeyPem = readUpdatePublicKey()) {
       id: 'P22-import',
       purpose: 'Import the signed-update logic the build copies to electron/janitor-app-update.mjs',
       file: 'electron/main.ts',
-      find: "import { readAndConsumeHandoffResult } from './handoff-result'\n",
+      find: "import { ExternalStrategy } from './updater/external'\n",
       replace:
-        "import { readAndConsumeHandoffResult } from './handoff-result'\n" +
+        "import { ExternalStrategy } from './updater/external'\n" +
         '// @ts-ignore Janitor build (P22): plain JS module copied in by the build\n' +
         "import * as janitorAppUpdate from './janitor-app-update.mjs'\n",
       count: 1
@@ -120,53 +122,85 @@ export function appUpdatePatches(publicKeyPem = readUpdatePublicKey()) {
       id: 'P22-glue',
       purpose: 'Bake the release public key and build the updater from main.ts primitives',
       file: 'electron/main.ts',
-      find: 'function readUpdateCheckCache() {\n',
-      replace: `${appUpdateGlueSource(publicKeyPem)}\nfunction readUpdateCheckCache() {\n`,
-      count: 1
-    },
-    {
-      id: 'P22-check-cache',
-      purpose: 'A cached update status only answers for the app version that produced it',
-      file: 'electron/main.ts',
-      find: '  if (!force && cacheIsFresh(cached, { branch, currentSha, now })) {\n',
-      replace: '  if (!force && janitorUpdater.cacheMatchesApp(cached) && cacheIsFresh(cached, { branch, currentSha, now })) {\n',
+      find: 'async function checkUpdates(opts: { force?: boolean } = {}): Promise<UpdaterStatusWire> {\n',
+      replace: `${appUpdateGlueSource(publicKeyPem)}\nasync function checkUpdates(opts: { force?: boolean } = {}): Promise<UpdaterStatusWire> {\n`,
       count: 1
     },
     {
       id: 'P22-check-app',
-      purpose: 'checkUpdates also compares the app with the version the channel published (engine current, app old)',
+      purpose: 'The checkout check also compares the app with the version the channel published (engine current, app old)',
       file: 'electron/main.ts',
-      find:
-        '  writeUpdateCheckCache({ fetchedAt: now, currentSha, branch, status: result })\n\n  return result\n}\n',
+      find: '  return (await resolveCheckoutUpdateStrategy()).check(opts)\n}\n',
       replace:
         '  // Janitor build (P22): the app is part of the update too.\n' +
-        '  const janitorResult = await janitorUpdater.augmentStatus(result)\n\n' +
-        '  writeUpdateCheckCache({ fetchedAt: now, currentSha, branch, status: janitorResult })\n\n  return janitorResult\n}\n',
+        '  return janitorUpdater.augmentStatus(await (await resolveCheckoutUpdateStrategy()).check(opts), opts)\n}\n',
+      count: 1
+    },
+    {
+      id: 'P22-handoff-wire',
+      purpose: 'Hand the checkout strategy the step that verifies and downloads the new app before closing',
+      file: 'electron/main.ts',
+      find: '    resolveUpdateRoot,\n    resolveUpdaterBinary,\n    remoteGatewayActive: globalRemoteActive,\n',
+      replace:
+        '    resolveUpdateRoot,\n    resolveUpdaterBinary,\n    remoteGatewayActive: globalRemoteActive,\n' +
+        '    // Janitor build (P22): the relay text says whether it can install the app.\n' +
+        '    janitorPrepareHandoff: (scriptPath: string) => {\n' +
+        "      let relayScriptText = ''\n\n" +
+        '      try {\n' +
+        "        relayScriptText = fs.readFileSync(scriptPath, 'utf8')\n" +
+        '      } catch {\n' +
+        '        // unreadable: treated as a relay without the app stage (engine-only hand-off)\n' +
+        '      }\n\n' +
+        '      return janitorUpdater.prepareHandoff({ freshStatus: () => checkUpdates({ force: true }), relayScriptText })\n' +
+        '    },\n',
+      count: 1
+    },
+    {
+      id: 'P22-handoff-dep',
+      purpose: 'CheckoutStrategyDeps: the optional Janitor delivery step',
+      file: 'electron/updater/checkout.ts',
+      find: '  remoteGatewayActive: () => boolean\n\n',
+      replace:
+        '  remoteGatewayActive: () => boolean\n' +
+        '  /** Janitor build (P22): verify the release and download the new app before closing. */\n' +
+        '  janitorPrepareHandoff?: (scriptPath: string) => Promise<{ args: string[]; failure?: UpdaterApplyResultWire }>\n\n',
       count: 1
     },
     {
       id: 'P22-handoff',
       purpose: 'Verify the release and download the installer before closing; hand the delivery to posix.sh',
-      file: 'electron/main.ts',
+      file: 'electron/updater/checkout.ts',
       find:
-        "  const args = [...handoff.args, '--install-root', updateRoot, '--branch', branch, '--desktop-pid', String(process.pid)]\n",
+        '    // ── Pre-flight state.db integrity guard (#68474) ──\n' +
+        '    await deps.preflightStateDb(deps.hermesHome, deps.rememberLog)\n\n' +
+        '    const args: string[] = [\n' +
+        '      ...handoff.args,\n' +
+        "      '--install-root',\n" +
+        '      updateRoot,\n' +
+        '      ...targetArgs,\n' +
+        "      '--desktop-pid',\n" +
+        '      String(process.pid)\n' +
+        '    ]\n',
       replace:
-        '  // Janitor build (P22): download and verify first, change things afterwards. A refusal\n' +
-        '  // returns before anything is spawned: nothing was changed.\n' +
-        '  let janitorRelayText = \'\'\n\n' +
-        '  try {\n' +
-        "    janitorRelayText = fs.readFileSync(handoff.scriptPath, 'utf8')\n" +
-        '  } catch {\n' +
-        '    // unreadable: treated as a relay without the app stage (engine-only hand-off)\n' +
-        '  }\n\n' +
-        '  const janitorDelivery = await janitorUpdater.prepareHandoff({\n' +
-        '    freshStatus: () => checkUpdates({ force: true }),\n' +
-        '    relayScriptText: janitorRelayText\n' +
-        '  })\n\n' +
-        '  if (janitorDelivery.failure) {\n' +
-        '    return janitorDelivery.failure\n' +
-        '  }\n\n' +
-        "  const args = [...handoff.args, '--install-root', updateRoot, '--branch', branch, '--desktop-pid', String(process.pid), ...janitorDelivery.args]\n",
+        '    // Janitor build (P22): download and verify first, change things afterwards. A refusal\n' +
+        '    // returns before anything is spawned: nothing was changed.\n' +
+        '    const janitorDelivery = deps.janitorPrepareHandoff\n' +
+        '      ? await deps.janitorPrepareHandoff(handoff.scriptPath)\n' +
+        '      : { args: [] as string[], failure: undefined }\n\n' +
+        '    if (janitorDelivery.failure) {\n' +
+        '      return janitorDelivery.failure\n' +
+        '    }\n\n' +
+        '    // ── Pre-flight state.db integrity guard (#68474) ──\n' +
+        '    await deps.preflightStateDb(deps.hermesHome, deps.rememberLog)\n\n' +
+        '    const args: string[] = [\n' +
+        '      ...handoff.args,\n' +
+        "      '--install-root',\n" +
+        '      updateRoot,\n' +
+        '      ...targetArgs,\n' +
+        "      '--desktop-pid',\n" +
+        '      String(process.pid),\n' +
+        '      ...janitorDelivery.args\n' +
+        '    ]\n',
       count: 1
     },
     // ---- renderer ----
@@ -214,10 +248,7 @@ export function appUpdatePatches(publicKeyPem = readUpdatePublicKey()) {
       file: 'src/store/updates.ts',
       find:
         '  if (isUpdateToastSnoozed()) {\n    return\n  }\n\n' +
-        '  if ($updateApply.get().applying) {\n    return\n  }\n\n' +
-        '  notify({\n    action: {\n' +
-        "      label: translateNow('notifications.seeWhatsNew'),\n" +
-        '      onClick: () => {\n        snoozeUpdateToast()\n        openUpdateOverlayFor(target)\n      }\n    },\n',
+        '  if ($updateApply.get().applying) {\n    return\n  }\n\n',
       replace:
         '  if ($updateApply.get().applying) {\n    return\n  }\n\n' +
         '  // Janitor build (P22): the user chose not to be asked.\n' +
@@ -225,10 +256,25 @@ export function appUpdatePatches(publicKeyPem = readUpdatePublicKey()) {
         '    janitorAutoUpdateStarted = true\n' +
         "    startActiveUpdate('client')\n\n" +
         '    return\n  }\n\n' +
-        '  if (isUpdateToastSnoozed()) {\n    return\n  }\n\n' +
+        '  if (isUpdateToastSnoozed()) {\n    return\n  }\n\n',
+      count: 1
+    },
+    {
+      id: 'P22-notice-actions',
+      purpose: 'The notice updates now, or later; no detour through the release notes',
+      file: 'src/store/updates.ts',
+      find:
+        '  notify({\n    action: {\n' +
+        "      label: translateNow('notifications.seeWhatsNew'),\n" +
+        '      onClick: () => {\n' +
+        "        recordIaAction('ia.update.opened')\n" +
+        '        snoozeUpdateToast()\n        openUpdateOverlayFor(target)\n      }\n    },\n',
+      replace:
         '  notify({\n    action: {\n' +
         `      label: ${JSON.stringify(NOTICE.now)},\n` +
-        '      onClick: () => {\n        snoozeUpdateToast()\n        startActiveUpdate(target)\n      }\n    },\n' +
+        '      onClick: () => {\n' +
+        "        recordIaAction('ia.update.opened')\n" +
+        '        snoozeUpdateToast()\n        startActiveUpdate(target)\n      }\n    },\n' +
         '    secondaryAction: {\n' +
         `      label: ${JSON.stringify(NOTICE.later)},\n` +
         '      onClick: () => snoozeUpdateToast()\n    },\n',
@@ -243,43 +289,48 @@ export function appUpdatePatches(publicKeyPem = readUpdatePublicKey()) {
       count: 1
     },
     {
-      id: 'P22-settings-imports',
-      purpose: 'Ajustes → Acerca de: the switch and its store',
-      file: 'src/app/settings/about-settings.tsx',
-      find: "import { Codicon } from '@/components/ui/codicon'\n",
-      replace: "import { Codicon } from '@/components/ui/codicon'\nimport { Switch } from '@/components/ui/switch'\n",
-      count: 1
-    },
-    {
-      id: 'P22-settings-store',
-      purpose: 'Ajustes → Acerca de: read the persisted choice',
-      file: 'src/app/settings/about-settings.tsx',
-      find: '  const checking = useStore($updateChecking)\n',
-      replace: '  const checking = useStore($updateChecking)\n  const janitorAuto = useStore($janitorAutoUpdate) // Janitor build (P22)\n',
-      count: 1
-    },
-    {
       id: 'P22-settings-store-import',
       purpose: 'Ajustes → Acerca de: import the choice from the updates store',
       file: 'src/app/settings/about-settings.tsx',
-      find: '  $updateChecking,\n  $updateStatus,\n',
-      replace: '  $janitorAutoUpdate,\n  $updateChecking,\n  $updateStatus,\n  setJanitorAutoUpdate,\n',
+      find: '  $backendUpdateStatus,\n  $desktopVersion,\n',
+      replace: '  $backendUpdateStatus,\n  $desktopVersion,\n  $janitorAutoUpdate,\n  setJanitorAutoUpdate,\n',
       count: 1
     },
     {
       id: 'P22-settings-row',
-      purpose: 'Ajustes → Acerca de: «Actualizar siempre sin preguntar»',
+      purpose: 'Ajustes → Acerca de: «Actualizar siempre sin preguntar», beside the other update toggle',
       file: 'src/app/settings/about-settings.tsx',
-      find: '        <ListRow\n          description={a.automaticUpdatesDesc}\n',
+      find: '              <PrestageUpdatesRow />\n',
+      replace: '              <JanitorAutoUpdateRow />\n              <PrestageUpdatesRow />\n',
+      count: 1
+    },
+    {
+      id: 'P22-settings-row-portal',
+      purpose: 'Ajustes → Acerca de (portal layout): the same row',
+      file: 'src/app/settings/about-settings.tsx',
+      find: '              {!clientOwned && <PrestageUpdatesRow />}\n',
+      replace: '              {!clientOwned && <JanitorAutoUpdateRow />}\n              {!clientOwned && <PrestageUpdatesRow />}\n',
+      count: 1
+    },
+    {
+      id: 'P22-settings-component',
+      purpose: 'Ajustes → Acerca de: the row itself',
+      file: 'src/app/settings/about-settings.tsx',
+      find: 'function PrestageUpdatesRow(): ReactElement | null {\n',
       replace:
-        '        <ListRow\n' +
-        '          action={\n' +
-        `            <Switch aria-label=${JSON.stringify(AUTO_UPDATE_TITLE)} checked={janitorAuto} onCheckedChange={value => void setJanitorAutoUpdate(value)} />\n` +
-        '          }\n' +
-        `          description=${JSON.stringify(AUTO_UPDATE_DESC)}\n` +
-        `          title=${JSON.stringify(AUTO_UPDATE_TITLE)}\n` +
-        '        />\n\n' +
-        '        <ListRow\n          description={a.automaticUpdatesDesc}\n',
+        '// Janitor build (P22, plan decision 7.1).\n' +
+        'function JanitorAutoUpdateRow(): ReactElement {\n' +
+        '  const enabled = useStore($janitorAutoUpdate)\n\n' +
+        '  return (\n' +
+        '    <ToggleRow\n' +
+        '      checked={enabled}\n' +
+        `      description=${JSON.stringify(AUTO_UPDATE_DESC)}\n` +
+        `      label=${JSON.stringify(AUTO_UPDATE_TITLE)}\n` +
+        '      onChange={on => setJanitorAutoUpdate(on)}\n' +
+        '    />\n' +
+        '  )\n' +
+        '}\n\n' +
+        'function PrestageUpdatesRow(): ReactElement | null {\n',
       count: 1
     }
   ]

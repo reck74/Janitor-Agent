@@ -14,6 +14,7 @@ import { test } from 'node:test'
 import { REPO_ROOT } from '../brand/compat.mjs'
 import {
   APP_GROUPS,
+  ENGINE_DESCRIPTIONS,
   ENGINE_EXTRA_GROUPS,
   NOT_OFFERED_BY_ENGINE_TEXT,
   PALETTE_GROUP_LABELS,
@@ -23,18 +24,22 @@ import {
 
 import { allPatches } from './brand-patches.mjs'
 import { APP_DIR } from './build.mjs'
-import { computePatchedFiles } from './patch-engine.mjs'
-import { classifyLiterals, literalText } from './ts-literals.mjs'
+import { ES_FILE, linkEnglish, linkSpanish, OVERRIDES_CONST, sourceReader } from './catalog-overrides.mjs'
+import { planPatches } from './patch-engine.mjs'
+import { linkCatalog } from './ts-literals.mjs'
 
-const patched = computePatchedFiles(APP_DIR, allPatches())
-const finalText = file => patched.get(file).toString('utf8')
+// Every patch planned in order; another task's broken patch does not hide what
+// the palette patches (P8 registry, P10 catalog, P14 popover) do.
+const disk = sourceReader(APP_DIR)
+const { files: planned } = planPatches(APP_DIR, allPatches())
+const finalText = file => planned.get(file)?.patched ?? disk(file)
 
 const ENGINE_DUMP = `
 import json, sys
 sys.path.insert(0, sys.argv[1])
 import hermes_cli.commands as c
 print(json.dumps([
-    {"name": "/" + d.name, "category": d.category, "hint": d.args_hint or "", "gateway_only": bool(d.gateway_only)}
+    {"name": "/" + d.name, "category": d.category, "hint": d.args_hint or "", "description": d.description, "gateway_only": bool(d.gateway_only)}
     for d in c.COMMAND_REGISTRY
 ]))
 `
@@ -62,15 +67,20 @@ function engineCommands() {
   return engineCache
 }
 
-function spanishCommandDescs() {
-  const es = finalText('src/i18n/es.ts')
-  const prefix = 'composer.commandDescs.'
+const DESCS = 'composer.commandDescs.'
 
-  return new Map(
-    classifyLiterals(es)
-      .values.filter(v => v.path.startsWith(prefix))
-      .map(v => [v.path.slice(prefix.length), literalText(es, v)])
-  )
+// composer.commandDescs as the build ships it: the composed Spanish catalog,
+// then the Janitor overrides merged over it (P10).
+function spanishCommandDescs() {
+  const descs = new Map()
+  const take = linked => {
+    for (const v of linked.values) if (v.path.startsWith(DESCS)) descs.set(v.path.slice(DESCS.length), v.text)
+  }
+
+  take(linkSpanish(finalText))
+  if (finalText(ES_FILE).includes(`const ${OVERRIDES_CONST}`)) take(linkCatalog(finalText, ES_FILE, OVERRIDES_CONST))
+
+  return descs
 }
 
 // Rows of the final registry whose value is null: the build offers them.
@@ -138,6 +148,23 @@ test('every engine command the palette offers has a Spanish description', { skip
   assert.deepEqual(missing, [], 'offered with the engine English text — add composer.commandDescs via brand/catalog-overrides.mjs or hide them')
 })
 
+test('every ENGINE_DESCRIPTIONS row matches the engine text, and the English catalog still lacks it', { skip: ENGINE_SKIP }, () => {
+  const byName = new Map(engineCommands().map(cmd => [cmd.name, cmd]))
+  const enCommands = new Set(
+    linkEnglish(disk)
+      .values.filter(v => v.path.startsWith(DESCS))
+      .map(v => v.path.slice(DESCS.length).replace(/~\d+$/, ''))
+  )
+  const descs = spanishCommandDescs()
+
+  for (const [name, [en, es]] of Object.entries(ENGINE_DESCRIPTIONS)) {
+    assert.equal(byName.get(name)?.description, en, `${name}: engine text changed — update brand/palette.mjs`)
+    assert.equal(enCommands.has(name), false, `${name}: the English catalog has it now — drop the row and translate the key`)
+    assert.equal(descs.get(name), es.replace(/'/g, "\\'"), name)
+    assert.doesNotMatch(es, /hermes/i, name)
+  }
+})
+
 test('every offered usage hint is pinned in USAGE_HINTS, and every pin matches the engine', { skip: ENGINE_SKIP }, () => {
   const byName = new Map(engineOffered().map(cmd => [cmd.name, cmd]))
   const missing = [...byName.values()].filter(cmd => cmd.hint && !USAGE_HINTS[cmd.name]).map(cmd => `${cmd.name} ${cmd.hint}`)
@@ -158,10 +185,10 @@ test('Spanish usage hints keep every subcommand and flag the engine expects', ()
   }
 })
 
-test('/subscription, /upgrade, /topup and /debug are not offered', () => {
+test('/billing (with its aliases /topup, /subscription, /upgrade) and /debug are not offered', () => {
   const offered = offeredByRegistry()
 
-  for (const name of ['/subscription', '/upgrade', '/topup', '/debug']) assert.equal(offered.has(name), false, name)
+  for (const name of ['/billing', '/subscription', '/upgrade', '/topup', '/debug']) assert.equal(offered.has(name), false, name)
 })
 
 // ---- skill rows ------------------------------------------------------------------
@@ -178,11 +205,10 @@ test('every upstream skill of the Janitor catalog has a Spanish palette row, and
 
 test('the skill rows reach es.ts and never shadow a command of the English catalog', () => {
   const descs = spanishCommandDescs()
-  const en = fs.readFileSync(path.join(APP_DIR, 'src/i18n/en.ts'), 'utf8')
   const enCommands = new Set(
-    classifyLiterals(en)
-      .values.filter(v => v.path.startsWith('composer.commandDescs.'))
-      .map(v => v.path.slice('composer.commandDescs.'.length))
+    linkEnglish(disk)
+      .values.filter(v => v.path.startsWith(DESCS))
+      .map(v => v.path.slice(DESCS.length).replace(/~\d+$/, ''))
   )
 
   for (const [id, text] of Object.entries(SKILL_DESCRIPTIONS)) {

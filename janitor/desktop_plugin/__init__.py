@@ -48,7 +48,7 @@ def _sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def _read_stamp(home: Path) -> Dict[str, str]:
+def _read_stamp(home: Path) -> dict[str, str]:
     try:
         data = json.loads((home / STAMP).read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -80,12 +80,12 @@ def _backup_dir(home: Path) -> Path:
     return candidate
 
 
-def sync(home: Path) -> List[str]:
+def sync(home: Path) -> list[str]:
     """Install or refresh the plugin files in ``home``. Returns what changed (empty = no-op)."""
     home = Path(home)
     recorded = _read_stamp(home)
     stamp = dict(recorded)
-    changes: List[str] = []
+    changes: list[str] = []
     backup: Optional[Path] = None
 
     for rel in FILES:

@@ -1,9 +1,12 @@
 """Fork-only helper that converts a PEP 440 version to Janitor's display form.
 
-Janitor keeps the canonical ``__version__`` in ``pyproject.toml`` and
-``hermes_cli/__init__.py`` as ``<hermes>+janitor.N`` (PEP 440-valid). The
-banner, CLI ``--version``, and git tag use a hyphen instead because humans
-read ``0.20.1-janitor.2`` more naturally than ``0.20.1+janitor.2``.
+Janitor declares its version once, in ``pyproject.toml``, as
+``<hermes>+janitor.N`` (PEP 440-valid); upstream keeps the ``0.0.0``
+placeholder there and derives its own from git tags, so
+``hermes_cli.version_info`` reports the declared version for a Janitor
+checkout (touchpoint ``version``). The banner, CLI ``--version``, and git tag
+use a hyphen instead because humans read ``1.0.4-janitor.1`` more naturally
+than ``1.0.4+janitor.1``.
 
 This module is the only place that performs the character conversion. It
 takes the raw string as input (rather than importing the canonical value)

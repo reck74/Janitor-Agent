@@ -33,7 +33,7 @@ from .encargo import (
     entorno_comun,
 )
 
-__all__ = ["MODOS", "Resultado", "construir_argv", "entorno", "analizar_salida", "preparar"]
+__all__ = ["MODOS", "Resultado", "analizar_salida", "construir_argv", "entorno", "preparar"]
 
 # Las dos políticas se fijan también como `-c`, porque `exec resume` no acepta
 # `--sandbox` y lo que quede en efecto no puede depender de la configuración del usuario.
@@ -89,7 +89,7 @@ def preparar(ejecutable: str) -> dict:
                 [ejecutable, "sandbox", "-c", 'sandbox_mode="read-only"', "--",
                  "readlink", "/proc/1/exe"],
                 capture_output=True, text=True, timeout=_TIEMPO_SONDEO, stdin=subprocess.DEVNULL,
-                env=entorno(os.environ),
+                env=entorno(os.environ), check=False,
             )
             real = sondeo.stdout.strip()
             if sondeo.returncode == 0 and os.path.isabs(real):

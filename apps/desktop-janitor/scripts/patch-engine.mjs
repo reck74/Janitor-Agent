@@ -152,7 +152,7 @@ function resolveInside(appDir, relative) {
   return full
 }
 
-function processAlive(pid) {
+export function processAlive(pid) {
   try {
     process.kill(pid, 0)
 
@@ -230,12 +230,14 @@ export function restoreJournal(appDir, { journalDir = defaultJournalDir(appDir),
  * (they are computed against the pristine tree). A journal held by a live
  * process aborts.
  */
-export function recoverInterrupted(appDir, { journalDir = defaultJournalDir(appDir), log = () => {} } = {}) {
+export function recoverInterrupted(appDir, { journalDir = defaultJournalDir(appDir), log = () => {}, ownerChecked = false } = {}) {
   appDir = path.resolve(appDir)
   const existing = readJournal(journalDir)
 
   if (existing) {
-    if (existing.pid !== process.pid && processAlive(existing.pid)) {
+    // ownerChecked: the caller holds the build lock (build.mjs applyOverlay), so no live build
+    // can own this journal; a live pid here is a pid the system reused.
+    if (!ownerChecked && existing.pid !== process.pid && processAlive(existing.pid)) {
       throw new Error(`another Janitor desktop build (pid ${existing.pid}) holds ${journalDir}`)
     }
 
@@ -254,9 +256,9 @@ export function recoverInterrupted(appDir, { journalDir = defaultJournalDir(appD
  * Journaled write of `writes` (Map<target relative to appDir, Buffer>).
  * Returns restore(). Recovers a leftover journal first (see recoverInterrupted).
  */
-export function beginTransaction(appDir, writes, { journalDir = defaultJournalDir(appDir), log = () => {} } = {}) {
+export function beginTransaction(appDir, writes, { journalDir = defaultJournalDir(appDir), log = () => {}, ownerChecked = false } = {}) {
   appDir = path.resolve(appDir)
-  recoverInterrupted(appDir, { journalDir, log })
+  recoverInterrupted(appDir, { journalDir, log, ownerChecked })
 
   const entries = []
   fs.mkdirSync(path.join(journalDir, 'files'), { recursive: true })

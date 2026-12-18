@@ -11,7 +11,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
-import yaml
+import hermes_yaml as yaml
 
 from janitor import profile_templates as pt
 from janitor.desktop_plugin import api
@@ -21,6 +21,7 @@ from janitor.obreros.encargo import VARIABLE_PROFUNDIDAD
 from janitor.plugin import obreros as herramientas
 from janitor.seed import ensure_home
 from tests.janitor.test_janitor_obreros_trabajos import detector, fabricar, resultado_ok
+from tests.janitor.test_janitor_plugin import install_checkout_metadata
 from tools.registry import invalidate_check_fn_cache
 
 BASE = "/api/plugins/janitor"
@@ -198,9 +199,10 @@ def test_un_agente_que_no_existe_es_404_y_no_escribe_nada(cliente, raiz, perfil)
 
 
 @pytest.fixture
-def cargado(raiz, detecta):
+def cargado(raiz, detecta, tmp_path, monkeypatch):
     from hermes_cli import plugins
 
+    install_checkout_metadata(tmp_path / "site", monkeypatch)
     plugins._reset_plugin_managers_for_tests()
     invalidate_check_fn_cache()
     plugins.discover_plugins(force=True)
@@ -280,9 +282,9 @@ def test_comprobar_de_nuevo_llega_a_la_siguiente_conversacion(cargado, cliente, 
 
 
 def test_si_el_motor_ya_no_deja_olvidar_la_lista_se_avisa_sin_fallar(cliente, detecta, monkeypatch):
-    import model_tools
+    from agent import tool_snapshot
 
-    monkeypatch.delattr(model_tools, "_clear_tool_defs_cache")
+    monkeypatch.delattr(tool_snapshot, "reprobe_tool_availability")
     respuesta = cliente.post(f"{BASE}/obreros/programas")
 
     assert respuesta.status_code == 200

@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bash
 # repro.sh -- reproduce desktop-update paths against a sandboxed HERMES_HOME.
 #
 # Nothing here touches your real ~/.hermes or checkout. Each mode builds (or
@@ -22,9 +22,9 @@
 # nothing, behind/error reuse the last sandbox install when present because
 # a from-scratch install is minutes.
 #
-# npm entry points (apps/desktop/package.json):
-#   npm run update:shim / update:shim:fail / update:repro:fresh /
-#   update:repro:behind [-- N] / update:repro:error
+# pnpm entry points (apps/desktop/package.json):
+#   pnpm run update:shim / update:shim:fail / update:repro:fresh /
+#   update:repro:behind [N] / update:repro:error
 
 set -euo pipefail
 
@@ -174,7 +174,7 @@ case "$MODE" in
     bash "$SCRIPT_DIR/posix.sh" --no-ui --desktop-pid 0 --install-root "$L/hermes-agent" \
       --relaunch-target /opt/Hermes/hermes >/dev/null 2>&1 || true
     if [ "$(uname)" != "Darwin" ]; then
-      expect_msg "skew outcome surfaces in result message" "d['ok']==True and d['manual']==True and 'sigue siendo el viejo' in d['message']"  # JANITOR: Spanish skew copy
+      expect_msg "skew outcome surfaces in result message" "d['ok']==True and d['manual']==True and 'no se puede actualizar sola' in d['message']"  # JANITOR: Spanish skew copy
     fi
 
     rm -rf "$L"

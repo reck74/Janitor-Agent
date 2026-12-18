@@ -68,8 +68,66 @@ export function buildSmokeEnv(parentEnv, sandbox, platform = process.platform) {
   return env
 }
 
-export function launchArgs(platform = process.platform) {
-  return platform === 'linux' ? ['--ozone-platform=headless', '--no-sandbox', '--disable-gpu'] : []
+/**
+ * Extra switches for the app. Linux runs headless. With `logFile`, Chromium also writes its own
+ * log there (`--enable-logging=file`): it is written from the first instant, so it survives a
+ * launch Playwright gives up on, when the app's stdout/stderr are not attached yet.
+ */
+export function launchArgs(platform = process.platform, logFile = null) {
+  const args = platform === 'linux' ? ['--ozone-platform=headless', '--no-sandbox', '--disable-gpu'] : []
+
+  return logFile ? [...args, '--enable-logging=file', `--log-file=${logFile}`] : args
+}
+
+const KEPT_LOG_BYTES = 2 * 1024 * 1024
+
+/**
+ * The logs the app wrote in the sandbox (its userData `logs`, the engine home's `logs`, any
+ * `*.log`), copied to `<outDir>/sandbox-logs/` keeping their relative paths, each cut to its last
+ * 2 MB. The sandbox is deleted afterwards: without this, a failed launch leaves nothing to read.
+ */
+export function keepSandboxLogs(sandbox, outDir) {
+  const kept = []
+  const walk = dir => {
+    let entries = []
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true })
+    } catch {
+      return
+    }
+    for (const entry of entries) {
+      const full = path.join(dir, entry.name)
+      if (entry.isDirectory()) walk(full)
+      else if (entry.isFile() && (/\.log$/i.test(entry.name) || path.basename(dir).toLowerCase() === 'logs')) {
+        const rel = path.relative(sandbox, full)
+        const target = path.join(outDir, 'sandbox-logs', rel)
+        const data = fs.readFileSync(full)
+        fs.mkdirSync(path.dirname(target), { recursive: true })
+        fs.writeFileSync(target, data.length > KEPT_LOG_BYTES ? data.subarray(data.length - KEPT_LOG_BYTES) : data)
+        kept.push(rel)
+      }
+    }
+  }
+  walk(sandbox)
+
+  return kept
+}
+
+/**
+ * The sandbox `env` points the app at, created on disk. On Windows that includes the profile's
+ * AppData\Roaming and AppData\Local: Electron resolves `appData` (and with it `userData`) through
+ * the shell's known folders, which expand %USERPROFILE%/%APPDATA% and fail for a folder that does
+ * not exist — the app then dies at load with «Failed to get 'userData' path» (upstream's favicon
+ * cache reads it at module level). A real profile always has them; the sandbox must too.
+ */
+export function prepareSandbox(env, platform = process.platform) {
+  const keys = ['HOME', 'HERMES_DESKTOP_USER_DATA_DIR', 'TMPDIR']
+  if (platform === 'win32') keys.push('USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'TEMP', 'TMP')
+  const dirs = [...new Set(keys.map(key => env[key]).filter(Boolean))]
+
+  for (const dir of dirs) fs.mkdirSync(dir, { recursive: true })
+
+  return dirs
 }
 
 /** Branding and language checks on the first screen. Returns a list of failures. */
@@ -105,7 +163,8 @@ async function main(executable, outDir) {
 
   fs.mkdirSync(outDir, { recursive: true })
   const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'janitor-smoke-'))
-  for (const dir of ['home', 'user-data', 'tmp']) fs.mkdirSync(path.join(sandbox, dir), { recursive: true })
+  const env = buildSmokeEnv(process.env, sandbox)
+  prepareSandbox(env)
 
   const log = message => {
     const line = `[${new Date().toISOString()}] ${message}`
@@ -130,8 +189,8 @@ async function main(executable, outDir) {
     log(`launching ${executable} (sandbox ${sandbox})`)
     app = await _electron.launch({
       executablePath: executable,
-      args: launchArgs(),
-      env: buildSmokeEnv(process.env, sandbox),
+      args: launchArgs(process.platform, path.join(outDir, 'electron.log')),
+      env,
       timeout: 120_000
     })
 
@@ -172,6 +231,10 @@ async function main(executable, outDir) {
     try {
       app?.process()?.kill('SIGKILL')
     } catch {}
+    if (failures.length) {
+      const kept = keepSandboxLogs(sandbox, outDir)
+      log(kept.length ? `sandbox logs kept: ${kept.join(', ')}` : 'the app left no log in the sandbox')
+    }
     fs.rmSync(sandbox, { recursive: true, force: true, maxRetries: 3 })
     clearTimeout(watchdog)
   }

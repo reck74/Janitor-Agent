@@ -276,7 +276,7 @@ def _lineas_fuera_de_bloques(texto: str) -> list[tuple[int, str]]:
     Solo «\n» abre línea: los separadores que `str.splitlines` también acepta (U+2028,
     \x1c…) no son saltos en Markdown y no deben poder colar una marca al inicio de línea.
     """
-    lineas = [l[:-1] if l.endswith("\r") else l for l in texto.split("\n")]
+    lineas = [l.removesuffix("\r") for l in texto.split("\n")]
     fuera, abierta = [], None
     for i, linea in enumerate(lineas):
         valla = _VALLA.match(linea)
@@ -300,7 +300,7 @@ def pregunta_de(respuesta) -> str | None:
     """
     if not isinstance(respuesta, str):
         return None
-    lineas = [l[:-1] if l.endswith("\r") else l for l in respuesta.split("\n")]
+    lineas = [l.removesuffix("\r") for l in respuesta.split("\n")]
     for i, linea in reversed(_lineas_fuera_de_bloques(respuesta)):
         marca = _LINEA_PREGUNTA.match(linea)
         if marca:

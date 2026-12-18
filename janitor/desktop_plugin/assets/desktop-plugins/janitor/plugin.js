@@ -1,6 +1,7 @@
 /**
- * Janitor desktop plugin — the "Servicios", "Skills" and "Agentes" screens and
- * the "Proyectos" tab next to Sesiones and Bots.
+ * Janitor desktop plugin — the "Servicios", "Skills", "Agentes" and "Obreros"
+ * screens and "Proyectos": a tab next to Sesiones and Bots in the classic shell,
+ * a page in the navigation of the v1.0 redesign (see `projectsPlacement`).
  *
  * Seeded into `<home>/desktop-plugins/janitor/plugin.js` by
  * `janitor.desktop_plugin.sync` (source: janitor/desktop_plugin/assets/ in the
@@ -71,6 +72,10 @@ export const APPS = {
   'janitor-honcho': {
     label: 'Honcho',
     description: 'Memoria avanzada: recuerda conversaciones y preferencias entre sesiones.'
+  },
+  'janitor-holographic': {
+    label: 'Memoria holographic',
+    description: 'Memoria local opcional, sin Docker ni servidor: instalar, comprobar y deshacer.'
   },
   'janitor-n8n': {
     label: 'n8n',
@@ -299,9 +304,7 @@ export const SKILLS = {
   'janitor-cleanup': { label: 'Limpieza del equipo', description: 'Libera disco con un plan que apruebas tú; lo borrado va a la papelera.' },
   'janitor-file-organizer': { label: 'Organizar archivos', description: 'Ordena una carpeta por tipo o fecha, y se puede deshacer.' },
   pdf: { label: 'PDF', description: 'Crea, lee, une, rellena y edita PDF, con reconocimiento de texto.' },
-  docx: { label: 'Documentos de Word', description: 'Crea, lee, edita y revisa archivos .docx.' },
-  xlsx: { label: 'Hojas de cálculo', description: 'Crea, lee y edita libros .xlsx y archivos CSV.' },
-  powerpoint: { label: 'Presentaciones', description: 'Crea, lee y edita presentaciones .pptx.' },
+  'microsoft-office': { label: 'Microsoft Office', description: 'Crea, lee y edita documentos de Word, hojas de Excel y presentaciones de PowerPoint.' },
   'document-to-action-items': { label: 'Tareas desde documentos', description: 'Saca obligaciones, plazos y tareas de un documento, citando dónde está cada una.' },
   'weekly-review-planning': { label: 'Revisión semanal', description: 'Repasa compromisos y trabajo parado y arma el plan de la semana.' },
   'grounded-citations': { label: 'Respuestas con fuentes', description: 'Respalda respuestas y documentos con fuentes citadas y comprobables.' },
@@ -319,7 +322,6 @@ export const SKILLS = {
   'test-driven-development': { label: 'Desarrollo guiado por pruebas', description: 'Primero la prueba que falla, luego el código, luego la limpieza.' },
   'google-workspace': { label: 'Google Workspace', description: 'Gmail, Calendar, Drive, Docs y Sheets.' },
   'email-inbox-triage': { label: 'Ordenar el correo', description: 'Prioriza la bandeja de entrada y prepara borradores sin enviar nada solo.' },
-  notion: { label: 'Notion', description: 'Páginas y bases de datos de Notion.' },
   obsidian: { label: 'Obsidian', description: 'Lee, busca, crea y edita notas de tu bóveda de Obsidian.' },
   'computer-use': { label: 'Manejar el escritorio', description: 'Controla aplicaciones del escritorio cuando no hay otra forma.' },
   'apple-notes': { label: 'Notas de Apple', description: 'Crea, busca y edita Notas de Apple.' },
@@ -446,7 +448,8 @@ export function createdText(agent) {
 // ---------------------------------------------------------------------------
 
 const S = {
-  scroll: { height: '100%', overflowY: 'auto' },
+  // Fills a block parent (height) and a flex one (flex/minHeight), whichever the shell gives a page.
+  scroll: { flex: '1 1 auto', height: '100%', minHeight: 0, overflowY: 'auto' },
   page: {
     boxSizing: 'border-box',
     display: 'flex',
@@ -536,7 +539,8 @@ function sleep(ctx, ms) {
 /** Open a fresh chat and put `text` in its composer for the user to review and
  *  send. Never submits. Falls back to the clipboard + a toast with the text. */
 async function handOffToAgent(ctx, text) {
-  host.newChat()
+  // Since Hermes v1.0 it resolves once the fresh draft is on screen (older desktops return nothing).
+  await host.newChat()
 
   for (let attempt = 0; attempt < 20; attempt += 1) {
     await sleep(ctx, 150)
@@ -1123,7 +1127,7 @@ function makeAgentsPage(ctx) {
       children: jsxs('div', {
         style: S.page,
         children: [
-          jsx('h1', { style: S.title, children: 'Agentes' }),
+          jsx('h1', { style: S.title, children: 'Plantillas' }),
           jsx('p', {
             style: S.lead,
             children:
@@ -1146,16 +1150,104 @@ function makeAgentsPage(ctx) {
 // --- Proyectos (F8-06) ---------------------------------------------------------
 
 export const PROJECTS_PANE_ID = 'proyectos'
+/** The list of projects as a page: the redesign's navigation only (see `projectsPlacement`). */
+export const PROJECTS_PATH = '/proyectos'
+
+// --- Classic shell or the v1.0 redesign ---------------------------------------
+//
+// Hermes v1.0 ships two shells. The classic one stacks plugin panes into the sessions zone as
+// tabs (SESIONES | BOTS | PROYECTOS). The redesign ("portal", the default) draws that zone with
+// no tab strip (apps/desktop/src/app/redesign/portal-conversation-header.tsx: zoneKind
+// 'sessions'), so a docked tab there can never be reached; its navigation rail lists every
+// `sidebar.nav` row instead. Upstream does the same move for its own Bots pane
+// (app/contrib/bots-pane-shell.ts). Proyectos follows: a tab in classic, a page with its rail
+// row in the redesign, never both, so there is one «Proyectos» on screen either way.
+
+/** The app mirrors the shell it renders onto `<html data-shell="portal">` before its first render
+ *  (apps/desktop/src/store/shell-variant.ts); classic leaves it unset. */
+export function isPortalShell(doc = globalThis.document) {
+  return doc?.documentElement?.getAttribute?.('data-shell') === 'portal'
+}
+
+/** The shell as a minimal atom (`get`, `listen`, `value`: what `useValue` reads) that follows a
+ *  switch made in Settings without a reload. Without a DOM (tests) it keeps its first answer. */
+export function shellAtom(onDispose, doc = globalThis.document, Observer = globalThis.MutationObserver) {
+  const listeners = new Set()
+  const atom = {
+    value: isPortalShell(doc),
+    get: () => atom.value,
+    listen: fn => (listeners.add(fn), () => listeners.delete(fn))
+  }
+  atom.subscribe = fn => (fn(atom.value), atom.listen(fn))
+
+  if (doc?.documentElement && typeof Observer === 'function') {
+    const observer = new Observer(() => {
+      const next = isPortalShell(doc)
+
+      if (next !== atom.value) {
+        atom.value = next
+        ;[...listeners].forEach(fn => fn(next))
+      }
+    })
+
+    observer.observe(doc.documentElement, { attributeFilter: ['data-shell'], attributes: true })
+    onDispose?.(() => observer.disconnect())
+  }
+
+  return atom
+}
+
+/** The contributions that place «Proyectos» for one shell. */
+export function projectsPlacement(portal, { pane, page }) {
+  return portal
+    ? [
+        { id: 'proyectos-list-page', area: ROUTES_AREA, data: { path: PROJECTS_PATH }, render: page },
+        {
+          id: 'proyectos-nav',
+          area: SIDEBAR_NAV_AREA,
+          order: 59,
+          data: { codicon: 'project', label: 'Proyectos', path: PROJECTS_PATH }
+        }
+      ]
+    : [
+        {
+          id: PROJECTS_PANE_ID,
+          area: PANES_AREA,
+          title: 'Proyectos',
+          data: {
+            placement: 'left',
+            width: '260px',
+            collapsible: true,
+            hideOnly: true,
+            tabTitle: () => 'Proyectos',
+            tabTitleText: () => 'Proyectos',
+            dock: { pane: 'sessions', pos: 'center', enforce: true }
+          },
+          render: pane
+        }
+      ]
+}
 export const PROJECTS_REFRESH_MS = 15_000
 const PROJECTS_QUERY = ['plugin:janitor', 'proyectos']
 const CONNECTION_QUERY = ['plugin:janitor', 'conexion']
 
 /** Messages the web server writes by itself (a route an older engine lacks, a
  *  gate): English, and nothing the user can act on. */
-const SERVER_OWN_DETAIL = /^(not found|method not allowed|unauthorized|forbidden|internal server error|no such api endpoint)/i
+const SERVER_OWN_DETAIL = /^(not found|method not allowed|unauthorized|forbidden|internal server error|no such api endpoint|plugin\b)/i
+
+/** Since Hermes v1.0 `ctx.rest` goes to the backend of the focused chat's agent, which serves the
+ *  plugin only if that agent's `plugins.enabled` lists it (hermes_cli/web_server_dashboard.py,
+ *  `_hosted_plugin_for_request`). An agent created outside Janitor's templates may lack it. */
+const NOT_ENABLED_DETAIL = /^plugin '?janitor'? is not enabled in this profile/i
+
+export const NOT_ENABLED_TEXT =
+  'El agente del chat que tienes delante no tiene activado el complemento de Janitor, así que esta pantalla no ' +
+  'puede usarlo. Abre un chat del agente principal y vuelve, o añade «janitor» a plugins.enabled en la ' +
+  'configuración de ese agente.'
 
 /** The Janitor backend's own message for a failed REST call (`409: {"detail":"…"}`), or ''.
- *  It writes them in Spanish; anything else is not shown. */
+ *  It writes them in Spanish; anything else is not shown, except the one engine refusal the user
+ *  can fix, said in Spanish. */
 export function restDetail(error) {
   const text = restMessage(error)
   const start = text.indexOf('{')
@@ -1166,6 +1258,10 @@ export function restDetail(error) {
 
   try {
     const detail = JSON.parse(text.slice(start))?.detail
+
+    if (typeof detail === 'string' && NOT_ENABLED_DETAIL.test(detail.trim())) {
+      return NOT_ENABLED_TEXT
+    }
 
     return typeof detail === 'string' && !SERVER_OWN_DETAIL.test(detail.trim()) ? detail : ''
   } catch {
@@ -1186,6 +1282,34 @@ export async function resolveActiveConnection(bridge, connectionId, profile) {
   }
 
   return typeof bridge.getConnection === 'function' ? ((await bridge.getConnection(profile)) ?? null) : null
+}
+
+/** No focused owner (an older desktop without `host.state.focusedSessionOwner`): an atom that stays null. */
+const NO_OWNER = { get: () => null, listen: () => () => {}, subscribe: () => () => {}, value: null }
+
+/** The (connection, profile) `ctx.rest` goes to. Since Hermes v1.0 that is the focused chat's owner
+ *  (apps/desktop/src/api/plugins.ts `pluginRequestScope`), which can live on another connection than
+ *  the window's own; without an owner, the window's connection and the app's profile. */
+export function restRoute(owner, connectionId, profile) {
+  return owner?.connectionId
+    ? { connectionId: owner.connectionId, profile: owner.profile || profile || null }
+    : { connectionId: connectionId ?? null, profile: profile || null }
+}
+
+/** `restRoute` for a component, and the connection query for it (one key per route). */
+function useRestConnection() {
+  const route = restRoute(
+    useValue(host.state.focusedSessionOwner ?? NO_OWNER),
+    useValue(host.state.connectionId),
+    useValue(host.state.profile)
+  )
+
+  return useQuery({
+    queryKey: [...CONNECTION_QUERY, route.connectionId ?? '', route.profile ?? ''],
+    queryFn: () => resolveActiveConnection(globalThis.hermesDesktop, route.connectionId, route.profile || undefined),
+    retry: false,
+    staleTime: 60_000
+  })
 }
 
 /** A resolved connection is remote when the backend runs on another machine. */
@@ -1442,28 +1566,26 @@ function ProjectRow({ project, now, onOpen }) {
   })
 }
 
-function makeProyectosPane(ctx) {
-  // Older desktops have no paneVisibility: an always-visible stand-in keeps the hook order.
+const ALWAYS_VISIBLE = { get: () => true, listen: () => () => {}, subscribe: () => () => {}, value: true }
+
+/** The list of projects: the tab next to Sesiones in the classic shell, or (`page`) the page the
+ *  redesign's navigation opens, where the sessions zone shows no tabs. */
+function makeProyectosPane(ctx, { page = false } = {}) {
+  // A page is on screen while mounted. Older desktops have no paneVisibility: an always-visible
+  // stand-in keeps the hook order.
   const VISIBLE =
-    typeof host.paneVisibility === 'function'
+    !page && typeof host.paneVisibility === 'function'
       ? host.paneVisibility(`${PLUGIN_ID}:${PROJECTS_PANE_ID}`)
-      : { get: () => true, listen: () => () => {}, subscribe: () => () => {}, value: true }
+      : ALWAYS_VISIBLE
 
   return function ProyectosPane() {
     const queryClient = useQueryClient()
-    const appProfile = useValue(host.state.profile)
-    const connectionId = useValue(host.state.connectionId)
     // The tab stays mounted while another one is in front: only refresh the list on screen.
     const visible = useValue(VISIBLE)
     const [busy, setBusy] = useState(false)
     const [error, setError] = useState('')
 
-    const connection = useQuery({
-      queryKey: [...CONNECTION_QUERY, connectionId ?? '', appProfile ?? ''],
-      queryFn: () => resolveActiveConnection(globalThis.hermesDesktop, connectionId, appProfile || undefined),
-      retry: false,
-      staleTime: 60_000
-    })
+    const connection = useRestConnection()
     const remote = isRemoteConnection(connection.data)
 
     const query = useQuery({
@@ -1600,12 +1722,13 @@ function makeProyectosPane(ctx) {
       })
     }
 
+    const failure = error ? jsx('p', { style: S.error, role: 'alert', children: error }) : null
+
     return jsx('div', {
       style: S.scroll,
-      children: jsxs('div', {
-        style: P.pane,
-        children: [body, error ? jsx('p', { style: S.error, role: 'alert', children: error }) : null]
-      })
+      children: page
+        ? jsxs('div', { style: S.page, children: [jsx('h1', { style: S.title, children: 'Proyectos' }), body, failure] })
+        : jsxs('div', { style: P.pane, children: [body, failure] })
     })
   }
 }
@@ -1801,7 +1924,9 @@ function isValidProjectId(id) {
  *  Never reuses the current conversation: another project always starts a new one. */
 export async function startProjectSession(detail, profile, date = new Date()) {
   const scoped = sessionScope(profile)
-  const created = await host.request('session.create', { cwd: detail.ruta, ...scoped })
+  // cwd_explicit: a deliberate pick, so a named agent's own terminal.cwd does not replace the
+  // project folder (tui_gateway/session_workdir.py, Hermes v1.0).
+  const created = await host.request('session.create', { cwd: detail.ruta, cwd_explicit: true, ...scoped })
 
   if (!created?.session_id || !created?.stored_session_id) {
     throw new Error('session.create returned no session')
@@ -2231,7 +2356,7 @@ function ProjectTeam({ ctx, detail, name, profiles, agentsState, onSaved }) {
         children:
           'Los agentes del equipo reciben la ficha de este proyecto con su rol, y son los que puedes elegir al ' +
           'abrir una sesión aquí. Un agente que no está en el equipo trabaja sin la ficha. Los agentes se crean ' +
-          'en la pantalla Agentes o aquí, con «Crear agente para este proyecto».'
+          'en la pantalla Plantillas o aquí, con «Crear agente para este proyecto».'
       }),
       suggested.length > 0
         ? jsx('p', { style: S.meta, children: `La ficha sugiere estos roles: ${suggested.join(', ')}.` })
@@ -3437,9 +3562,9 @@ const projectSkillsQuery = name => ['plugin:janitor', 'proyecto-skills', name]
 
 export const SKILLS_WARNINGS = [
   'En el chat, el agente solo carga estas skills en sesiones abiertas en esta carpeta. Fuera de ella, un agente del ' +
-    'equipo puede cargarlas desde un trabajo programado, las skills precargadas de una sesión o la skill automática ' +
-    'de un canal, y el trabajo programado lo puede crear el propio agente sin que tú escribas nada. Siempre la copia ' +
-    'aprobada, nunca el repositorio. Si eso te parece demasiado, no las apruebes.',
+    'equipo puede cargarlas si abres una sesión con ellas precargadas o si un canal las tiene como skill ' +
+    'automática; ni el agente ni tú podéis ponerlas en tareas del tablero ni en trabajos programados. Siempre la ' +
+    'copia aprobada, nunca el repositorio. Si eso te parece demasiado, no las apruebes.',
   'Un script de una skill puede llamar a otros archivos del repositorio. Janitor congela la copia de la skill, ' +
     'no el resto del repo: lo que esos archivos hagan después de un git pull no lo revisa nadie más que tú.',
   'El contenido de estas skills, como todo lo que el agente lee, viaja al proveedor de IA que tengas elegido. ' +
@@ -3995,16 +4120,9 @@ export function projectWorkersPrefsLines(name, data) {
 }
 
 function ProjectWorkers({ ctx, detail, name, profiles }) {
-  const appProfile = useValue(host.state.profile)
-  const connectionId = useValue(host.state.connectionId)
   const allowed = projectWorkersAllowed(detail.situacion)
 
-  const connection = useQuery({
-    queryKey: [...CONNECTION_QUERY, connectionId ?? '', appProfile ?? ''],
-    queryFn: () => resolveActiveConnection(globalThis.hermesDesktop, connectionId, appProfile || undefined),
-    retry: false,
-    staleTime: 60_000
-  })
+  const connection = useRestConnection()
   const remote = isRemoteConnection(connection.data)
   const local = connection.isSuccess === true && !remote
 
@@ -4220,18 +4338,34 @@ function ProjectDetail({ ctx, name }) {
   })
 }
 
-function makeProyectoPage(ctx) {
+/** Where the list of projects is, said on a project's page when none is picked. */
+export function pickProjectText(portal) {
+  return portal
+    ? 'Elige un proyecto en «Proyectos», en la barra de navegación.'
+    : 'Elige un proyecto en la pestaña Proyectos, junto a Sesiones.'
+}
+
+function makeProyectoPage(ctx, shell = { get: () => false, listen: () => () => {}, value: false }) {
   return function ProyectoPage() {
     const selected = useQuery({ queryKey: SELECTED_QUERY, queryFn: () => selectedProject, staleTime: Infinity })
     const name = selected.data ?? selectedProject
+    // In the redesign the list is another page, not a tab beside this one: a way back to it.
+    const portal = useValue(shell)
+    const back = portal
+      ? jsx('div', {
+          style: S.actions,
+          children: jsx(Button, { onClick: () => host.navigate(PROJECTS_PATH), size: 'sm', variant: 'ghost', children: '← Proyectos' })
+        })
+      : null
 
     return jsx('div', {
       style: S.scroll,
-      children: jsx('div', {
+      children: jsxs('div', {
         style: S.page,
-        children: name
-          ? jsx(ProjectDetail, { ctx, name }, name)
-          : jsx('p', { style: S.help, children: 'Elige un proyecto en la pestaña Proyectos, junto a Sesiones.' })
+        children: [
+          back,
+          name ? jsx(ProjectDetail, { ctx, name }, name) : jsx('p', { style: S.help, children: pickProjectText(portal) })
+        ]
       })
     })
   }
@@ -4790,17 +4924,11 @@ function makeObrerosPage(ctx) {
   return function ObrerosPage() {
     const queryClient = useQueryClient()
     const appProfile = useValue(host.state.profile)
-    const connectionId = useValue(host.state.connectionId)
     // Reached from a project's «Abrir Obreros»: on that agent, once; the selector still changes it.
     const [chosenProfile, setChosenProfile] = useState(takeRequestedWorkersProfile)
     const profile = chosenProfile ?? (isValidProfileName(appProfile) ? appProfile : MAIN_PROFILE)
 
-    const connection = useQuery({
-      queryKey: [...CONNECTION_QUERY, connectionId ?? '', appProfile ?? ''],
-      queryFn: () => resolveActiveConnection(globalThis.hermesDesktop, connectionId, appProfile || undefined),
-      retry: false,
-      staleTime: 60_000
-    })
+    const connection = useRestConnection()
     const remote = isRemoteConnection(connection.data)
     const local = connection.isSuccess === true && !remote
 
@@ -4902,16 +5030,18 @@ function makeObrerosPage(ctx) {
 export default {
   id: PLUGIN_ID,
   name: 'Janitor',
-  description: 'Pantallas Servicios, Skills, Agentes y Obreros, y pestaña Proyectos de Janitor.',
+  description: 'Pantallas Servicios, Skills, Plantillas, Obreros y Proyectos de Janitor.',
   register(ctx) {
     const ServiciosPage = makeServiciosPage(ctx)
     const SkillsPage = makeSkillsPage(ctx)
     const AgentsPage = makeAgentsPage(ctx)
     const ObrerosPage = makeObrerosPage(ctx)
+    const shell = shellAtom(fn => ctx.onDispose?.(fn))
     const ProyectosPane = makeProyectosPane(ctx)
-    const ProyectoPage = makeProyectoPage(ctx)
+    const ProyectosList = makeProyectosPane(ctx, { page: true })
+    const ProyectoPage = makeProyectoPage(ctx, shell)
 
-    // The page of the project picked in the tab. No sidebar entry: it is reached from the list.
+    // The page of the project picked in the list. No navigation entry: it is reached from the list.
     ctx.register({
       id: 'proyecto-page',
       area: ROUTES_AREA,
@@ -4919,23 +5049,24 @@ export default {
       render: () => jsx(ProyectoPage, {})
     })
 
-    // A third tab next to Sesiones and Bots: stacked into the sessions zone at
-    // every boot, like the Bots pane (apps/desktop/src/plugins/hermes-bots).
-    ctx.register({
-      id: PROJECTS_PANE_ID,
-      area: PANES_AREA,
-      title: 'Proyectos',
-      data: {
-        placement: 'left',
-        width: '260px',
-        collapsible: true,
-        hideOnly: true,
-        tabTitle: () => 'Proyectos',
-        tabTitleText: () => 'Proyectos',
-        dock: { pane: 'sessions', pos: 'center', enforce: true }
-      },
-      render: () => jsx(ProyectosPane, {})
-    })
+    // «Proyectos»: a third tab next to Sesiones and Bots in the classic shell (stacked into the
+    // sessions zone at every boot, like upstream's Bots pane), a page with its row in the
+    // redesign's navigation. Re-placed when the user switches shells.
+    const placement = {
+      pane: () => jsx(ProyectosPane, {}),
+      page: () => jsx(ProyectosList, {})
+    }
+    let removeProjects = null
+    const placeProjects = portal => {
+      if (typeof removeProjects === 'function') {
+        removeProjects()
+      }
+
+      removeProjects = ctx.registerMany(projectsPlacement(portal, placement))
+    }
+
+    placeProjects(shell.get())
+    ctx.onDispose?.(shell.listen(placeProjects))
 
     ctx.registerMany([
       {
@@ -4992,14 +5123,14 @@ export default {
         id: 'agentes-nav',
         area: SIDEBAR_NAV_AREA,
         order: 62,
-        data: { codicon: 'organization', label: 'Agentes', path: AGENTS_PATH }
+        data: { codicon: 'organization', label: 'Plantillas', path: AGENTS_PATH }
       },
       {
         id: 'agentes-open',
         area: PALETTE_AREA,
         data: {
           id: 'janitor.agentes.open',
-          label: 'Abrir Agentes',
+          label: 'Abrir Plantillas',
           keywords: ['agentes', 'plantillas', 'especialista', 'investigador', 'perfil'],
           run: () => host.navigate(AGENTS_PATH)
         }
@@ -5024,6 +5155,19 @@ export default {
           label: 'Abrir Obreros',
           keywords: ['obreros', 'claude code', 'codex', 'trabajos', 'programas'],
           run: () => host.navigate(OBREROS_PATH)
+        }
+      },
+      {
+        id: 'proyectos-open',
+        area: PALETTE_AREA,
+        data: {
+          id: 'janitor.proyectos.open',
+          label: 'Abrir Proyectos',
+          keywords: ['proyectos', 'carpeta', 'repositorio', 'adoptar', 'equipo'],
+          run: () =>
+            shell.get()
+              ? host.navigate(PROJECTS_PATH)
+              : host.revealPane?.(`${PLUGIN_ID}:${PROJECTS_PANE_ID}`)
         }
       }
     ])

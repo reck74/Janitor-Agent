@@ -12,7 +12,7 @@ import re
 from pathlib import Path
 
 import pytest
-import yaml
+import hermes_yaml as yaml
 
 from janitor import catalog as cat
 from janitor.home import SKILLS_ROOT
@@ -54,7 +54,7 @@ def _index(home: Path, monkeypatch) -> set:
     sync_skills(quiet=True)
     prompt = build_skills_system_prompt()
     block = prompt.split("<available_skills>", 1)[1].split("</available_skills>", 1)[0]
-    return set(re.findall(r"^\s+- ([^:\s]+):", block, re.M))
+    return set(re.findall(r"^\s+- ([^:\s]+):", block, re.MULTILINE))
 
 
 def _available_ids(catalog, platform=None) -> list:
@@ -102,7 +102,7 @@ def test_every_os_gets_the_welcome_skill(catalog):
         assert "janitor-onboarding" in cat.skills_for_template("main", catalog=catalog, platform=platform)
 
 
-@pytest.mark.windows_only
+@pytest.mark.platforms("windows")
 def test_windows_fresh_home_loads_the_welcome_skill(env, monkeypatch):
     """Catalog gate AND the skill's own frontmatter gate both let it through on Windows."""
     from janitor.seed import ensure_home
@@ -302,18 +302,30 @@ def test_apply_evolves_a_real_home_and_is_idempotent(env, monkeypatch):
     """End to end with a catalog whose ``t`` template grew one skill and lost one."""
     entries = (
         cat.Entry("pdf", "upstream-bundled", "productivity/pdf", "p", ("t",)),
-        cat.Entry("docx", "upstream-bundled", "productivity/docx", "p", ("t",)),
-        cat.Entry("xlsx", "upstream-bundled", "productivity/xlsx", "p", ("t",)),
+        cat.Entry("document-to-action-items", "upstream-bundled", "productivity/document-to-action-items", "p", ("t",)),
+        cat.Entry("microsoft-office", "upstream-bundled", "productivity/microsoft-office", "p", ("t",)),
     )
     grown = cat.Catalog({"p": "P"}, {"t": "T"}, entries)
-    # pdf + retired were offered and kept; docx was offered and removed by the user.
-    home = _make_home(env, "p", _managed(["pdf", "retired"], seen=["pdf", "docx", "retired"]))
+    # pdf + retired were offered and kept; document-to-action-items was offered and removed by the user.
+    home = _make_home(env, "p", _managed(["pdf", "retired"],
+                                         seen=["pdf", "document-to-action-items", "retired"]))
 
     result = cat.apply(home, catalog=grown)
 
-    assert result.added == ["xlsx"] and result.dropped == ["retired"]
-    assert _index(home, monkeypatch) == {"pdf", "xlsx", ESSENTIAL}
+    assert result.added == ["microsoft-office"] and result.dropped == ["retired"]
+    assert _index(home, monkeypatch) == {"pdf", "microsoft-office", ESSENTIAL}
     first = (home / "config.yaml").read_bytes()
     again = cat.apply(home, catalog=grown)
     assert not again.changed and again.added == [] and again.dropped == []
     assert (home / "config.yaml").read_bytes() == first
+
+
+def test_dump_config_round_trips_long_keys_and_values():
+    """``apply`` rewrites the user's whole config: a key longer than a line (with spaces) and a long
+    Windows path must reload exactly as they were, not fold into an unreadable file."""
+    config = {
+        "personalities": {"una personalidad con un nombre muy largo que pasa de los ochenta caracteres": "x"},
+        "skills": {"external_dirs": ["C:\\Users\\Ana María López\\.janitor\\hermes-agent\\janitor\\skills\\"
+                                     "system\\janitor-file-organizer con espacios y más espacios"]},
+    }
+    assert yaml.safe_load(cat.dump_config(config, "# cabecera")) == config

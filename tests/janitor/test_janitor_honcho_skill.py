@@ -1,8 +1,12 @@
-"""janitor-honcho: guided Honcho install (preflight, deploy, verify, activate, rollback).
+"""janitor-honcho: guided Honcho install (preflight, deploy, install-plugin, verify, activate,
+rollback).
 
-Behaviour tests against temp homes with fake ``docker``/``git``/``sudo`` binaries first on
-PATH and a fake Honcho HTTP API on a random loopback port. No real container, volume or
-home is touched.
+Behaviour tests against temp homes with fake ``docker``/``git``/``sudo``/``janitor`` binaries
+first on PATH and a fake Honcho HTTP API on a random loopback port. No real container, volume
+or home is touched, and nothing is downloaded: the fake ``janitor plugins install`` places a
+stand-in for the catalog plugin with only the helpers the script loads from it (its
+``honcho.json`` writer and host lookup), so these tests cover the script's orchestration,
+not the plugin's own migration rules.
 """
 
 from __future__ import annotations
@@ -17,7 +21,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
-import yaml
+import hermes_yaml as yaml
 
 from janitor import services
 from tests.janitor.legacy_home import REPO_ROOT, launcher_env
@@ -34,7 +38,7 @@ SECRETS = {
 }
 HONCHO_JSON_SECRET = "hch-apikey-SEEDED-0004"
 
-pytestmark = pytest.mark.linux_only
+pytestmark = pytest.mark.platforms("linux")
 
 FAKE_DOCKER = r'''
 import json, os, sys
@@ -55,10 +59,30 @@ if cmd == "compose":
         print("docker: 'compose' is not a docker command.", file=sys.stderr); sys.exit(1)
     if argv[1:2] == ["version"]:
         print(state["compose"]); sys.exit(0)
+    if "stop" in argv:
+        for service in argv[argv.index("stop") + 1:]:
+            name = "janitor-" + service
+            if name in state.get("containers", {}):
+                state["containers"][name]["status"] = "exited"
+        save(); sys.exit(0)
+    if "build" in argv:
+        sys.exit(state.get("build_rc", 0))
+    if "up" in argv and argv[-1] != "-d":
+        # `up -d <service>`: only that service (the database before the backup).
+        for service in argv[argv.index("-d") + 1:]:
+            state.setdefault("containers", {})["janitor-" + service] = {"status": "running", "health": "healthy"}
+        save(); sys.exit(0)
     if "up" in argv:
         if not os.path.isfile(argv[argv.index("-f") + 1]):
             sys.exit(14)
         state["up_env_port"] = os.environ.get("JANITOR_HONCHO_PORT")
+        if state.get("up_sequence"):
+            # One entry per full `up -d`: the containers it leaves, whether /health answers, and the
+            # schema revision the API leaves in the database (the new server migrates at start).
+            step = state["up_sequence"].pop(0)
+            state["containers"] = step["containers"]
+            state["serve_health"] = step.get("serve", False)
+            state["db_revision"] = step.get("db_revision", state.get("db_revision"))
         if state.get("after_up"):
             state["containers"] = state["after_up"]
         if state.get("serve_health") and not state.get("server_pid"):
@@ -80,9 +104,33 @@ if cmd == "compose":
         state["networks"] = ["janitor-honcho-network"]
         save(); sys.exit(state.get("up_rc", 0))
     sys.exit(0)
+if cmd == "image" and argv[1:2] == ["tag"]:
+    state.setdefault("tags", []).append(argv[2:4])
+    save(); sys.exit(state.get("tag_rc", 0))
+joined = " ".join(argv)
+if cmd == "exec" and "pg_dump" in joined:
+    sys.stdout.write(state.get("dump", "PGDMP fake dump of honcho")); sys.exit(state.get("dump_rc", 0))
+if cmd == "exec" and "pg_restore" in argv and "--list" in argv:
+    sys.stdin.buffer.read()
+    print(state.get("restore_list", "123; 0 16400 TABLE DATA public messages honcho")); sys.exit(0)
+if cmd == "exec" and "pg_restore" in joined:
+    state["restored_bytes"] = len(sys.stdin.buffer.read())
+    state["db_revision"] = state.get("dump_revision", "e4eba9cfaa6f")
+    save(); sys.exit(state.get("restore_rc", 0))
+if cmd == "exec" and "psql" in joined and "-d honcho" in joined:
+    sys.stdin.read()
+    if state.get("db_down"):
+        sys.exit(2)
+    print("|".join([state.get("db_revision", "e4eba9cfaa6f"), *map(str, state.get("db_counts", [1, 2, 2, 7]))]))
+    sys.exit(0)
 if cmd == "exec":
     state.setdefault("exec_stdin", []).append(sys.stdin.read())
     save(); sys.exit(state.get("exec_rc", 0))
+if cmd == "inspect" and "{{.Config.Image}}" in argv:
+    c = state.get("containers", {}).get(argv[-1])
+    if not c or c["status"] == "absent":
+        sys.exit(1)
+    print(c.get("image", "janitor-honcho:local")); sys.exit(0)
 if cmd == "inspect":
     c = state.get("containers", {}).get(argv[-1])
     if not c or c["status"] == "absent":
@@ -108,8 +156,14 @@ with open(os.environ["FAKE_GIT_LOG"], "a") as fh:
 if argv and argv[0] == "clone":
     dest = argv[-1]
     os.makedirs(os.path.join(dest, "database"), exist_ok=True)
+    os.makedirs(os.path.join(dest, ".git"), exist_ok=True)
+    open(os.path.join(dest, ".git", "HEAD"), "w").write("ref: refs/heads/main\n")
     open(os.path.join(dest, "Dockerfile"), "w").write("FROM scratch\n")
     open(os.path.join(dest, "database", "init.sql"), "w").write("")
+if argv[:1] == ["-C"] and argv[2:4] == ["checkout", "--quiet"]:
+    # A detached HEAD at the commit asked for, or the one FAKE_GIT_HEAD names (a checkout that
+    # did not land where it was told).
+    open(os.path.join(argv[1], ".git", "HEAD"), "w").write((os.environ.get("FAKE_GIT_HEAD") or argv[4]) + "\n")
 sys.exit(0)
 '''
 
@@ -119,6 +173,82 @@ with open(os.environ["FAKE_SUDO_LOG"], "a") as fh:
     fh.write(json.dumps(sys.argv[1:]) + "\n")
 sys.exit(1)
 '''
+
+# `janitor plugins install honcho --ref <sha> ...`: places the stand-in plugin and the install
+# record the engine writes (plugins/.install-metadata.json).
+FAKE_JANITOR = r'''
+import json, os, shutil, sys
+argv = sys.argv[1:]
+with open(os.environ["FAKE_JANITOR_LOG"], "a") as fh:
+    fh.write(json.dumps(argv) + "\n")
+if argv[:3] != ["plugins", "install", "honcho"]:
+    sys.exit(2)
+if os.environ.get("FAKE_JANITOR_FAIL"):
+    print("fatal: unable to access 'https://github.com/plastic-labs/honcho/'", file=sys.stderr)
+    sys.exit(1)
+plugins = os.path.join(os.environ["HERMES_HOME"], "plugins")
+shutil.copytree(os.environ["FAKE_HONCHO_PLUGIN"], os.path.join(plugins, "honcho"))
+with open(os.path.join(plugins, ".install-metadata.json"), "w") as fh:
+    json.dump({"honcho": {"revision": os.environ.get("FAKE_JANITOR_REVISION") or argv[argv.index("--ref") + 1],
+                          "pinned": True}}, fh)
+'''
+
+# Stand-in for hermes-plugin-honcho's helpers (client.resolve_active_host, host_config's
+# schema-2 reader/writer). The real migration keeps more rules; the contract the script relies
+# on is the same: one marked block per host, settings carried from the old layout, patch applied.
+FAKE_PLUGIN = {
+    "__init__.py": '"""Stand-in for hermes-plugin-honcho (tests only)."""\n',
+    "client.py": (
+        "import os\n"
+        "def resolve_active_host():\n"
+        "    return os.environ.get('HERMES_HONCHO_HOST') or 'hermes'\n"
+    ),
+    "host_config.py": r'''
+import copy, json
+from pathlib import Path
+SCHEMA_VERSION = 2
+DEAD_KEYS = ("recallMode", "observationMode", "writeFrequency", "sessionStrategy", "saveMessages")
+
+def _read(path):
+    path = Path(path)
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+
+def migrate_block(file, host, source):
+    hosts = file.setdefault("hosts", {})
+    if (hosts.get(host) or {}).get("schemaVersion") == SCHEMA_VERSION:
+        return []
+    block = dict((source.get("hosts") or {}).get(host) or {})
+    for key, value in source.items():
+        if key != "hosts":
+            block.setdefault(key, value)
+    if block.get("recallMode") == "tools":
+        block.setdefault("autoRecall", False)
+    for key in DEAD_KEYS:
+        block.pop(key, None)
+    if source is file:
+        for key in [k for k in file if k != "hosts"]:
+            del file[key]
+    block["schemaVersion"] = SCHEMA_VERSION
+    file["hosts"][host] = block
+    return []
+
+def effective_block(path, host, file=None):
+    view = copy.deepcopy(_read(path) if file is None else file)
+    migrate_block(view, host, view)
+    return view["hosts"][host]
+
+def save_host(path, host, patch):
+    file = _read(path)
+    migrate_block(file, host, file)
+    block = file["hosts"][host]
+    for key, value in patch.items():
+        if value is None:
+            block.pop(key, None)
+        else:
+            block[key] = value
+    Path(path).write_text(json.dumps(file, indent=2), encoding="utf-8")
+''',
+}
 
 
 # ── fixtures ─────────────────────────────────────────────────────────────
@@ -176,11 +306,17 @@ class Env:
         self.bin = tmp / "bin"
         self.bin.mkdir()
         self.docker_state = tmp / "docker-state.json"
-        self.logs = {name: tmp / f"{name}.log" for name in ("docker", "git", "sudo")}
-        for name, body in (("docker", FAKE_DOCKER), ("git", FAKE_GIT), ("sudo", FAKE_SUDO)):
+        self.logs = {name: tmp / f"{name}.log" for name in ("docker", "git", "sudo", "janitor")}
+        for name, body in (("docker", FAKE_DOCKER), ("git", FAKE_GIT), ("sudo", FAKE_SUDO),
+                           ("janitor", FAKE_JANITOR)):
             path = self.bin / name
             path.write_text(f"#!{sys.executable}\n{body}", encoding="utf-8")
             path.chmod(0o755)
+        self.plugin_src = tmp / "fake-honcho-plugin"
+        self.plugin_src.mkdir()
+        for name, body in FAKE_PLUGIN.items():
+            (self.plugin_src / name).write_text(body, encoding="utf-8")
+        self.extra_env: dict[str, str] = {}
         self.set_docker(daemon=True, compose="2.29.1", root_dir=str(tmp), containers={}, volumes=[], networks=[])
 
     def set_docker(self, **state) -> None:
@@ -201,18 +337,25 @@ class Env:
         if not docker:
             bin_dir = self.tmp / "bin-nodocker"
             bin_dir.mkdir(exist_ok=True)
-            for name in ("git", "sudo"):
+            for name in ("git", "sudo", "janitor"):
                 link = bin_dir / name
                 if not link.exists():
                     link.symlink_to(self.bin / name)
         env.update(HOME=str(self.tmp), HERMES_HOME=str(self.home), PATH=str(bin_dir), USER="tester",
                    FAKE_DOCKER_STATE=str(self.docker_state), FAKE_DOCKER_LOG=str(self.logs["docker"]),
-                   FAKE_GIT_LOG=str(self.logs["git"]), FAKE_SUDO_LOG=str(self.logs["sudo"]))
+                   FAKE_GIT_LOG=str(self.logs["git"]), FAKE_SUDO_LOG=str(self.logs["sudo"]),
+                   FAKE_JANITOR_LOG=str(self.logs["janitor"]), FAKE_HONCHO_PLUGIN=str(self.plugin_src),
+                   **self.extra_env)
         return env
+
+    def install_plugin(self) -> dict:
+        doc, _ = self.run("install-plugin")
+        assert doc["ok"] and doc["plugin"]["installed"], doc
+        return doc
 
     def run(self, *args: str, docker: bool = True, expect: int | None = 0):
         proc = subprocess.run([sys.executable, str(SCRIPT), *args], capture_output=True, text=True,
-                              env=self.env(docker=docker), timeout=120)
+                              env=self.env(docker=docker), timeout=120, check=False)
         if expect is not None:
             assert proc.returncode == expect, proc.stdout + proc.stderr
         for value in [*SECRETS.values(), HONCHO_JSON_SECRET]:
@@ -292,7 +435,7 @@ def test_manifest_and_compose_are_consistent_and_prefixed():
 
 
 def test_scripts_parse():
-    assert subprocess.run(["bash", "-n", str(DEPLOY_SH)], capture_output=True).returncode == 0
+    assert subprocess.run(["bash", "-n", str(DEPLOY_SH)], capture_output=True, check=False).returncode == 0
     compile(SCRIPT.read_text(encoding="utf-8"), str(SCRIPT), "exec")
 
 
@@ -484,8 +627,7 @@ def test_deploy_keeps_user_customised_files(env, honcho_api):
     custom_compose = COMPOSE.read_text(encoding="utf-8") + "\n# my ollama tweak\n"
     (docker_dir / "honcho-compose.yml").write_text(custom_compose, encoding="utf-8")
     (docker_dir / "honcho-llm.env").write_text("LLM_OPENAI_API_KEY=mine\n", encoding="utf-8")
-    (env.home / "src" / "honcho").mkdir(parents=True)
-    (env.home / "src" / "honcho" / "Dockerfile").write_text("FROM scratch\n", encoding="utf-8")
+    _source_at(env, _load_script().HONCHO_GIT_SHA)
     env.set_docker(daemon=True, compose="2.29.1", root_dir=str(env.tmp), containers=_running(),
                    volumes=["janitor-honcho-pgdata"], networks=["janitor-honcho-network"])
     doc, _ = env.run("deploy", "--port", str(honcho_api.port), "--timeout", "10", "--interval", "0.2")
@@ -494,6 +636,69 @@ def test_deploy_keeps_user_customised_files(env, honcho_api):
     assert (docker_dir / "honcho-compose.yml").read_text(encoding="utf-8") == custom_compose
     assert (docker_dir / "honcho-llm.env").read_text(encoding="utf-8") == "LLM_OPENAI_API_KEY=mine\n"
     assert env.calls("git") == []
+
+
+def _source_at(env: Env, head: str | None) -> Path:
+    """Server code already in ``<root>/src/honcho``, with ``.git/HEAD`` = *head* (None: no .git)."""
+    source = env.home / "src" / "honcho"
+    source.mkdir(parents=True)
+    (source / "Dockerfile").write_text("FROM scratch\n", encoding="utf-8")
+    if head is not None:
+        (source / ".git").mkdir()
+        (source / ".git" / "HEAD").write_text(head + "\n", encoding="utf-8")
+    return source
+
+
+def _ups(env: Env) -> list[list[str]]:
+    return [c for c in env.calls("docker") if "up" in c]
+
+
+@pytest.mark.parametrize("head", ["legacy", "f" * 40, "ref: refs/heads/main", None])
+def test_deploy_never_builds_server_code_at_another_commit_without_the_users_decision(env, head):
+    """Plugins and server pinned to one commit (owner): code already there at another commit (an
+    earlier clone of this skill, the user's own, unreadable) is reported, kept and not built."""
+    script = _load_script()
+    head = next(iter(script.LEGACY_SOURCE_SHAS)) if head == "legacy" else head
+    _source_at(env, head)
+    env.set_docker(daemon=True, compose="2.29.1", root_dir=str(env.tmp), containers={}, volumes=[],
+                   networks=[], after_up=_running(), serve_health=True)
+    port = str(_free_port())
+    doc, proc = env.run("deploy", "--port", port, "--timeout", "10", "--interval", "0.2", expect=1)
+    assert doc["reason"] == "source_not_at_pin" and doc["pin"] == script.HONCHO_GIT_SHA
+    commit = head if head and len(head) == 40 else None
+    assert doc["source_commit"] == commit and doc["earlier_skill_clone"] is (head in script.LEGACY_SOURCE_SHAS)
+    assert "commit fijado" in proc.stderr
+    assert _ups(env) == [] and env.calls("git") == [] and not (env.home / "docker").exists()
+    pre, _ = env.run("preflight", "--port", port)
+    assert pre["service"]["source_at_pin"] is False and pre["service"]["source_commit"] == commit
+    # Accepting another commit than the one there does nothing either.
+    env.run("deploy", "--port", port, "--accept-source", "a" * 40, "--timeout", "10", "--interval", "0.2", expect=1)
+    assert _ups(env) == []
+    if commit is None:
+        return
+    doc, _ = env.run("deploy", "--port", port, "--accept-source", commit.upper(), "--timeout", "10", "--interval", "0.2")
+    assert doc["ok"] and doc["source"] == "present-accepted" and len(_ups(env)) == 1
+    assert env.calls("git") == [], "the folder is never replaced"
+
+
+def test_a_clone_that_does_not_land_on_the_pin_is_not_built(env):
+    env.extra_env["FAKE_GIT_HEAD"] = "e" * 40
+    env.set_docker(daemon=True, compose="2.29.1", root_dir=str(env.tmp), containers={}, volumes=[],
+                   networks=[], after_up=_running(), serve_health=True)
+    doc, _ = env.run("deploy", "--port", str(_free_port()), "--timeout", "10", "--interval", "0.2", expect=1)
+    assert doc["reason"] == "source_not_at_pin" and doc["source_commit"] == "e" * 40
+    assert _ups(env) == []
+
+
+def test_local_activation_refuses_a_server_built_from_another_commit(env, honcho_api):
+    env.install_plugin()
+    _source_at(env, "f" * 40)
+    (env.home / "config.yaml").write_text("memory:\n  provider: holographic\n", encoding="utf-8")
+    before = _snapshot(env)
+    doc, _ = env.run("activate", "--mode", "local", "--port", str(honcho_api.port), expect=1)
+    assert doc["reason"] == "source_not_at_pin" and _snapshot(env) == before and honcho_api.calls == []
+    doc, _ = env.run("activate", "--mode", "local", "--port", str(honcho_api.port), "--accept-source", "f" * 40)
+    assert doc["ok"] and _provider(env) == "honcho"
 
 
 def test_deploy_reports_the_failing_container_with_redacted_logs(env):
@@ -516,10 +721,218 @@ def test_deploy_refuses_without_docker_and_never_escalates(env):
     assert not (env.home / "docker").exists()
 
 
+# ── rebuild (the server an earlier release built -> the pinned one, data kept) ─
+
+
+DB_PASSWORD = "c0ffee" * 8
+
+
+def _old_install(env: Env, *, head: str | None = None, **docker) -> str:
+    """What an earlier release of the skill left: its server clone, its deployed files and four
+    running containers on the data volumes. Returns the old commit."""
+    script = _load_script()
+    head = head or next(iter(script.LEGACY_SOURCE_SHAS))
+    _source_at(env, head)
+    deploy_dir = env.home / "docker"
+    deploy_dir.mkdir()
+    (deploy_dir / "honcho-compose.yml").write_bytes(COMPOSE.read_bytes())
+    (deploy_dir / "honcho-llm.env").write_text(f"{script.LLM_ENV_MARKER}\nAUTH_USE_AUTH=false\n", encoding="utf-8")
+    (deploy_dir / "honcho-db.env").write_text(
+        f"{script.DB_ENV_MARKER}\nPOSTGRES_USER=janitor_0a1b2c3d\nPOSTGRES_PASSWORD={DB_PASSWORD}\n"
+        f"DB_CONNECTION_URI=postgresql+psycopg://janitor_0a1b2c3d:{DB_PASSWORD}@honcho-database:5432/honcho\n",
+        encoding="utf-8")
+    env.set_docker(**{"daemon": True, "compose": "2.29.1", "root_dir": str(env.tmp), "containers": _running(),
+                      "volumes": ["janitor-honcho-pgdata", "janitor-honcho-redis-data", "janitor-honcho-api-data"],
+                      "networks": ["janitor-honcho-network"], "db_revision": "e4eba9cfaa6f", **docker})
+    return head
+
+
+def _rebuild(env: Env, *args: str, expect: int | None = 0):
+    return env.run("rebuild", "--port", str(_free_port()), "--timeout", "4", "--interval", "0.2", *args,
+                   expect=expect)
+
+
+def _changes(env: Env) -> list[list[str]]:
+    """Docker calls that change something (everything but the read-only probes)."""
+    return [c for c in env.calls("docker") if c[:1] not in (["info"], ["inspect"], ["logs"])
+            and c[:2] not in (["volume", "inspect"], ["network", "inspect"], ["compose", "version"])]
+
+
+def test_rebuild_without_the_users_confirmation_only_shows_the_plan(env):
+    """Owner decision (2026-12-14): the old server is rebuilt only after the user saw the plan:
+    what is rebuilt, the volumes kept, where the backup goes, how long, and that it is one way."""
+    old = _old_install(env)
+    pre, proc = env.run("preflight")
+    assert pre["service"]["rebuild_available"] is True and "rebuild" in proc.stderr
+    for confirm in ((), ("--confirm", _load_script().HONCHO_GIT_SHA), ("--confirm", "a" * 40)):
+        doc, _ = _rebuild(env, *confirm)
+        assert doc["ok"] and doc["confirmed"] is False
+        plan = doc["plan"]
+        assert plan["from_commit"] == old and plan["to_commit"] == _load_script().HONCHO_GIT_SHA
+        assert plan["one_way"] is True and plan["volumes_removed"] is False
+        assert set(plan["volumes_kept"]) == {"janitor-honcho-pgdata", "janitor-honcho-redis-data", "janitor-honcho-api-data"}
+        assert plan["backup"].startswith(str(env.home / ".backup" / "honcho-")) and plan["estimate"]
+    assert _changes(env) == [] and env.calls("git") == []
+    assert (env.home / "src" / "honcho" / ".git" / "HEAD").read_text(encoding="utf-8").strip() == old
+
+
+def test_rebuild_backs_up_the_database_first_and_builds_the_pin_keeping_the_volumes(env):
+    old = _old_install(env, up_sequence=[{"containers": _running(), "serve": True, "db_revision": "b8c2e4f1a9d3"}])
+    doc, _ = _rebuild(env, "--confirm", old.upper())
+    pin = _load_script().HONCHO_GIT_SHA
+    assert doc["ok"] and doc["confirmed"] and doc["volumes_removed"] is False
+    assert doc["before"] == doc["after"] | {"revision": "e4eba9cfaa6f"} and doc["after"]["revision"] == "b8c2e4f1a9d3"
+    dump = Path(doc["backup"])
+    assert dump.parent.parent == env.home / ".backup" and dump.read_text(encoding="utf-8").startswith("PGDMP")
+    assert oct(dump.stat().st_mode & 0o777) == "0o600"
+    # The old code and image are kept aside, never deleted; the new clone is at the pin.
+    src = env.home / "src"
+    previous = [p for p in src.iterdir() if p.name.startswith("honcho.anterior-")]
+    assert len(previous) == 1 and (previous[0] / ".git" / "HEAD").read_text(encoding="utf-8").strip() == old
+    assert (src / "honcho" / ".git" / "HEAD").read_text(encoding="utf-8").strip() == pin
+    assert env.docker()["tags"] == [["janitor-honcho:local", "janitor-honcho:anterior"]]
+    assert {str(previous[0]), str(dump)} <= set(doc["kept"])
+    # Order: old image kept, API and deriver stopped, backup, build, start. Nothing removed.
+    calls = _changes(env)
+
+    def step(pred) -> int:
+        return next(i for i, c in enumerate(calls) if pred(c))
+
+    tag = step(lambda c: c[:2] == ["image", "tag"])
+    stop = step(lambda c: "stop" in c)
+    dump_at = step(lambda c: "pg_dump" in " ".join(c))
+    build = step(lambda c: "build" in c)
+    up = step(lambda c: c[-2:] == ["up", "-d"])
+    assert tag < stop < dump_at < build < up
+    assert calls[stop][-2:] == ["honcho-api", "honcho-deriver"]
+    assert not [c for c in env.calls("docker") if _forbidden(c)]
+    assert set(env.docker()["volumes"]) >= {"janitor-honcho-pgdata", "janitor-honcho-redis-data", "janitor-honcho-api-data"}
+    assert not [c for c in env.calls("docker") if DB_PASSWORD in " ".join(c)], "never in a process argv"
+
+
+def test_a_rebuild_that_fails_after_migrating_puts_back_the_backup_and_the_old_server(env):
+    """The migration is one way (the old server refuses the migrated schema): a failed rebuild
+    restores the dump into a new ``honcho`` database, keeps the migrated one renamed, and starts
+    the old image from the old code. An early compose had no ``image:``: its API image is
+    ``docker-honcho-api``, and that is the one kept and put back."""
+    early_api = {"status": "running", "health": "healthy", "image": "docker-honcho-api"}
+    old = _old_install(env, containers={**_running(), "janitor-honcho-api": early_api}, up_sequence=[
+        {"containers": {**_running(), "janitor-honcho-api": {"status": "exited", "health": None}},
+         "db_revision": "b8c2e4f1a9d3"},
+        {"containers": _running(), "serve": True}])
+    doc, _ = _rebuild(env, "--confirm", old, expect=1)
+    assert doc["reason"] == "rebuild_failed" and doc["step"] == "health"
+    assert doc["restored_database"] is True and doc["restarted_previous"] is True
+    assert doc["previous_probe"]["revision"] == "e4eba9cfaa6f" and doc["volumes_removed"] is False
+    state = env.docker()
+    assert state["restored_bytes"] == len("PGDMP fake dump of honcho")
+    sql = "".join(state.get("exec_stdin", []))
+    assert f"ALTER DATABASE honcho RENAME TO {doc['failed_database']};" in sql and "CREATE DATABASE honcho;" in sql
+    assert "DROP" not in sql.upper(), "the database the new server touched is kept, renamed"
+    src = env.home / "src"
+    assert (src / "honcho" / ".git" / "HEAD").read_text(encoding="utf-8").strip() == old
+    assert [p.name.split("-")[0] for p in src.iterdir() if p.name != "honcho"] == ["honcho.fallida"]
+    assert state["tags"] == [["docker-honcho-api", "janitor-honcho:anterior"],
+                             ["janitor-honcho:anterior", "janitor-honcho:local"]]
+    assert not [c for c in env.calls("docker") if _forbidden(c)]
+
+
+def test_a_rebuild_whose_backup_fails_changes_nothing_and_restarts_the_old_server(env):
+    old = _old_install(env, dump_rc=1)
+    doc, _ = _rebuild(env, "--confirm", old, expect=1)
+    assert doc["reason"] == "backup_failed" and doc["restarted_previous"] is True
+    assert (env.home / "src" / "honcho" / ".git" / "HEAD").read_text(encoding="utf-8").strip() == old
+    assert [p.name for p in (env.home / "src").iterdir()] == ["honcho"] and env.calls("git") == []
+    calls = _changes(env)
+    assert not [c for c in calls if "build" in c] and calls[-1][-2:] == ["up", "-d"]
+
+
+@pytest.mark.parametrize("case,reason", [("pin", "already_at_pin"), ("other", "source_not_ours"),
+                                         ("user_compose", "compose_not_ours")])
+def test_rebuild_is_only_for_the_server_an_earlier_release_of_the_skill_built(env, case, reason):
+    head = {"pin": _load_script().HONCHO_GIT_SHA, "other": "f" * 40}.get(case)
+    old = _old_install(env, head=head)
+    if case == "user_compose":
+        with (env.home / "docker" / "honcho-compose.yml").open("a", encoding="utf-8") as fh:
+            fh.write("# mío\n")
+    doc, _ = _rebuild(env, "--confirm", old, expect=1)
+    assert doc["reason"] == reason and _changes(env) == []
+    pre, _ = env.run("preflight")
+    assert pre["service"]["rebuild_available"] is (case == "user_compose")
+
+
+# ── plugin (catalog entry, pinned commit) ────────────────────────────────
+
+
+def test_the_plugin_pin_is_the_reviewed_catalog_entry():
+    """Janitor installs Honcho through Hermes' catalog (decision D8): the commit it pins must
+    be the one the catalog entry reviewed, from the same repository and subdirectory, or the
+    install is a custom source outside the catalog's review. An upstream sync that moves the
+    catalog pin fails here until the Janitor pin is reviewed and moved with it."""
+    script = _load_script()
+    entry = yaml.safe_load((REPO_ROOT / "plugin-catalog" / "honcho.yaml").read_text(encoding="utf-8"))
+    assert re.fullmatch(r"[0-9a-f]{40}", script.PLUGIN_SHA)
+    assert (entry["repo"], entry.get("subdir"), entry["sha"]) == (
+        script.PLUGIN_REPO, script.PLUGIN_SUBDIR, script.PLUGIN_SHA)
+    assert entry["category"] == "memory"
+
+
+def test_install_plugin_runs_the_engine_install_at_the_pin_once(env):
+    before = _snapshot(env)
+    pre, _ = env.run("preflight", "--port", str(_free_port()))
+    assert pre["plugin"]["installed"] is False and pre["plugin"]["blockers"] == []
+    first = env.install_plugin()
+    second, _ = env.run("install-plugin")
+    pin = _load_script().PLUGIN_SHA
+    assert first["plugin_action"] == "installed" and second["plugin_action"] == "present"
+    assert first["enabled"] is False and first["dependencies"] == "on_activate"
+    assert second["plugin"]["at_pin"] is True and second["plugin"]["revision"] == pin
+    # One download, at the pinned commit, disabled and without dependencies (activation does those).
+    assert env.calls("janitor") == [["plugins", "install", "honcho", "--ref", pin, "--no-deps"]]
+    assert _snapshot(env) == before, "downloading the plugin changes no setting"
+
+
+def test_a_plugin_that_is_not_at_the_pin_is_reported_and_never_activated(env, honcho_api):
+    pin = _load_script().PLUGIN_SHA
+    env.extra_env["FAKE_JANITOR_REVISION"] = "d" * 40
+    (env.home / "config.yaml").write_text("memory:\n  provider: holographic\n", encoding="utf-8")
+    before = _snapshot(env)
+    doc, _ = env.run("install-plugin", expect=1)
+    assert doc["reason"] == "plugin_not_at_pin" and doc["plugin_action"] == "installed"
+    assert doc["plugin"]["revision"] == "d" * 40 and doc["plugin"]["pin"] == pin and doc["enabled"] is False
+    again, _ = env.run("install-plugin", expect=1)
+    assert again["reason"] == "plugin_not_at_pin" and again["plugin_action"] == "present"
+    assert len(env.calls("janitor")) == 1, "never replaced"
+    doc, _ = env.run("activate", "--mode", "local", "--port", str(honcho_api.port), expect=1)
+    assert doc["reason"] == "plugin_not_at_pin" and _snapshot(env) == before and honcho_api.calls == []
+    doc, _ = env.run("activate", "--mode", "local", "--port", str(honcho_api.port),
+                     "--accept-plugin-revision", "c" * 40, expect=1)
+    assert doc["reason"] == "plugin_not_at_pin" and _snapshot(env) == before
+    doc, _ = env.run("activate", "--mode", "local", "--port", str(honcho_api.port), "--accept-plugin-revision", "d" * 40)
+    assert doc["ok"] and _provider(env) == "honcho"
+
+
+def test_install_plugin_failure_is_reported_with_its_log(env):
+    env.extra_env["FAKE_JANITOR_FAIL"] = "1"
+    doc, _ = env.run("install-plugin", expect=1)
+    assert doc["reason"] == "plugin_install_failed" and doc["plugin"]["installed"] is False
+    assert any("unable to access" in line for line in doc["log"])
+
+
 # ── activate / verify / rollback ─────────────────────────────────────────
 
 
+def test_activation_without_the_plugin_is_refused_and_touches_nothing(env, honcho_api):
+    (env.home / "config.yaml").write_text("memory:\n  provider: holographic\n", encoding="utf-8")
+    before = _snapshot(env)
+    doc, _ = env.run("activate", "--mode", "local", "--port", str(honcho_api.port), expect=1)
+    assert doc["reason"] == "plugin_not_installed"
+    assert _snapshot(env) == before
+    assert honcho_api.calls == []
+
+
 def test_activation_is_refused_when_verification_fails_and_touches_nothing(env):
+    env.install_plugin()
     (env.home / "config.yaml").write_text("memory:\n  provider: holographic\n", encoding="utf-8")
     (env.home / "honcho.json").write_text('{"peerName": "me", "hosts": {"hermes": {"aiPeer": "x"}}}\n',
                                           encoding="utf-8")
@@ -532,6 +945,7 @@ def test_activation_is_refused_when_verification_fails_and_touches_nothing(env):
 
 def test_cloud_activation_without_a_launcher_credential_is_refused(env):
     # No HONCHO_API_KEY and no apiKey / OAuth grant in honcho.json: refuse, write nothing.
+    env.install_plugin()
     (env.home / "honcho.json").write_text(json.dumps({"hosts": {"hermes": {"aiPeer": "x"}}}), encoding="utf-8")
     before = _snapshot(env)
     doc, _ = env.run("activate", "--mode", "cloud", expect=1)
@@ -571,6 +985,7 @@ def test_cloud_gate_agrees_with_the_launcher_fail_safe(env, monkeypatch, honcho_
 
 
 def test_local_activation_backs_up_a_user_edited_honcho_json(env, honcho_api):
+    env.install_plugin()
     (env.home / "config.yaml").write_text("memory:\n  provider: holographic\n", encoding="utf-8")
     user_json = {"peerName": "reck", "dialecticCadence": 7,
                  "hosts": {"hermes": {"aiPeer": "Janitor", "workspace": "mine", "recallMode": "tools"}}}
@@ -581,18 +996,25 @@ def test_local_activation_backs_up_a_user_edited_honcho_json(env, honcho_api):
     assert doc["ok"] and doc["takes_effect"] == "next_session"
     assert doc["post_check"]["ok"] is True
     assert Path(doc["honcho_json_backup"]).read_bytes() == original
+    # Written through the plugin's own writer: the user's settings land in this profile's
+    # block (schema 2), next to the local server's URL.
     written = json.loads((env.home / "honcho.json").read_text(encoding="utf-8"))
-    assert written["baseUrl"] == f"http://127.0.0.1:{honcho_api.port}"
-    assert written["dialecticCadence"] == 7 and written["peerName"] == "reck"
-    assert written["hosts"]["hermes"]["workspace"] == "mine" and written["hosts"]["hermes"]["recallMode"] == "tools"
+    block = written["hosts"]["hermes"]
+    assert block["schemaVersion"] == 2
+    assert block["baseUrl"] == f"http://127.0.0.1:{honcho_api.port}"
+    assert block["dialecticCadence"] == 7 and block["peerName"] == "reck"
+    assert block["workspace"] == "mine" and block["aiPeer"] == "Janitor"
     assert _provider(env) == "honcho"
     env_text = (env.home / ".env").read_text(encoding="utf-8")
     assert f"HONCHO_BASE_URL=http://127.0.0.1:{honcho_api.port}" in env_text
     assert all(f"{k}={v}" in env_text for k, v in SECRETS.items())
-    assert any(c[:2] == ("POST", "/v3/workspaces/mine/peers") for c in honcho_api.calls)
+    posts = [c for c in honcho_api.calls if c[0] == "POST"]
+    assert ("POST", "/v3/workspaces", {"id": "mine"}) in posts
+    assert ("POST", "/v3/workspaces/mine/peers", {"id": "Janitor"}) in posts
 
 
 def test_rollback_restores_the_previous_provider_and_keeps_data(env, honcho_api):
+    env.install_plugin()
     (env.home / "config.yaml").write_text("memory:\n  provider: holographic\n", encoding="utf-8")
     env.set_docker(daemon=True, compose="2.29.1", root_dir=str(env.tmp), containers=_running(),
                    volumes=["janitor-honcho-pgdata"], networks=["janitor-honcho-network"])
@@ -604,6 +1026,8 @@ def test_rollback_restores_the_previous_provider_and_keeps_data(env, honcho_api)
     assert _provider(env) == "holographic"
     assert "HONCHO_BASE_URL" not in (env.home / ".env").read_text(encoding="utf-8")
     assert (env.home / "honcho.json").exists()
+    assert (env.home / "plugins" / "honcho" / "__init__.py").is_file(), "rollback keeps the plugin"
+    assert any("plugins/honcho" in item for item in doc["kept_on_disk"])
     calls = env.calls("docker")
     assert ["stop", *CONTAINERS] in calls
     assert not [c for c in calls if _forbidden(c)]
@@ -625,7 +1049,7 @@ def _launcher_fail_safe(root: Path, config: str | None = None) -> subprocess.Com
     env = launcher_env(root)
     env = {k: v for k, v in env.items() if not k.startswith("HONCHO_")}
     return subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=env,
-                          cwd=str(root), timeout=180)
+                          cwd=str(root), timeout=180, check=False)
 
 
 def test_seeded_home_activation_passes_the_launcher_fail_safe(env, honcho_api):
@@ -633,12 +1057,18 @@ def test_seeded_home_activation_passes_the_launcher_fail_safe(env, honcho_api):
 
     ensure_home(env.home)
     env.write_env()
+    env.install_plugin()
     doc, _ = env.run("activate", "--mode", "local", "--port", str(honcho_api.port))
     assert doc["ok"] and _provider(env) == "honcho"
-    # Built from the shipped template: the user's peer name, no placeholder, no foreign host.
+    # Built from the shipped template: one schema-2 block for this profile, with the user's
+    # peer name and the template's identity; no placeholder, no foreign host, no top-level keys.
     written = json.loads((env.home / "honcho.json").read_text(encoding="utf-8"))
-    assert written["peerName"] == written["hosts"]["hermes"]["peerName"] == "tester"
-    assert list(written["hosts"]) == ["hermes"]
+    template = json.loads((REPO_ROOT / "assets" / "janitor" / "honcho.json").read_text(encoding="utf-8"))
+    assert list(written) == ["hosts"] and list(written["hosts"]) == ["hermes"]
+    block = written["hosts"]["hermes"]
+    assert block["peerName"] == "tester" and block["schemaVersion"] == 2
+    assert {k: block[k] for k in ("aiPeer", "workspace")} == {
+        k: template["hosts"]["hermes"][k] for k in ("aiPeer", "workspace")}
 
     result = _launcher_fail_safe(env.tmp)
     assert result.returncode == 0 and "PASSED" in result.stdout, result.stderr[-2000:]
@@ -654,3 +1084,42 @@ def test_seeded_home_activation_passes_the_launcher_fail_safe(env, honcho_api):
     (env.home / "honcho.json").write_text(json.dumps(written), encoding="utf-8")
     blocked = _launcher_fail_safe(env.tmp)
     assert blocked.returncode == 1 and "janitor memory off" in blocked.stderr
+
+
+def _honcho_setup_module():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("janitor_honcho_setup_under_test", SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_a_port_published_on_every_address_is_busy():
+    """Docker publishes the API port on 0.0.0.0. With SO_REUSEADDR a bind to 127.0.0.1 alone
+    shares that port on macOS and takes it over on Windows, so the bind said "free" there."""
+    import socket
+
+    port_free = _honcho_setup_module().port_free
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+        listener.bind(("0.0.0.0", 0))
+        listener.listen()
+        assert port_free(listener.getsockname()[1]) is False
+
+
+def test_a_port_left_in_time_wait_by_a_stopped_api_is_free():
+    import socket
+
+    port_free = _honcho_setup_module().port_free
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)  # as a real server (uvicorn) sets it
+    listener.bind(("127.0.0.1", 0))
+    listener.listen()
+    port = listener.getsockname()[1]
+    client = socket.create_connection(("127.0.0.1", port))
+    served, _ = listener.accept()
+    served.close()  # the API closes first: its side of the connection stays in TIME_WAIT
+    listener.close()
+    client.close()
+
+    assert port_free(port) is True

@@ -77,6 +77,112 @@ if len(sys.argv) > 1 and sys.argv[1] == "update":
         print(f"✗ La actualización no pudo arrancar: {e}\n  Vuelve a ejecutar `janitor update`.", file=sys.stderr)
         sys.exit(1)
 
+_PROFILE_FLAGS = ("-p", "--profile")
+
+_UNFINISHED_UPDATE_NOTICE = (
+    "⚠ Tu última actualización de Janitor quedó a medias: alguien la cortó antes de terminar.\n"
+    "  Ejecuta `janitor update` y la remato. Mientras tanto arranco con lo que hay."
+)
+
+
+def _launch_word(argv: list[str]) -> str | None:
+    """First positional word of ``argv`` (``-p``/``--profile`` values skipped). A plain
+    scan: it runs before ``hermes_cli`` (and its real parser) may be imported."""
+    i = 1
+    while i < len(argv):
+        token = argv[i]
+        if token in _PROFILE_FLAGS:
+            i += 2
+        elif token.startswith("-"):
+            i += 1
+        else:
+            return token
+    return None
+
+
+#: Phases of a ``janitor update`` transaction in which the checkout holds the new code and
+#: its dependencies may not be installed yet: a start then would load one with the other.
+_UPDATE_MOVING_PHASES = frozenset({"moving", "syncing"})
+#: How long a start waits for such an update to finish (seconds), then exits with 75.
+_UPDATE_WAIT_SECONDS = 120.0
+_UPDATE_RUNNING_NOTICE = (
+    "⏳ Hay una actualización de Janitor instalando la versión nueva ahora mismo. "
+    "Espero a que termine para no arrancar a medias (hasta 2 minutos)..."
+)
+_UPDATE_STILL_RUNNING = (
+    "✗ La actualización de Janitor sigue en marcha. No arranco con el código a medio cambiar: "
+    "vuelve a abrir Janitor cuando termine."
+)
+
+
+def _update_running(root: Path | None) -> bool:
+    """A live ``janitor update`` holds the update lock of this checkout. A lock module that
+    cannot be imported (a partly broken tree) never blocks a start."""
+    try:
+        from hermes_cli.update_lock import read_live_update
+    except Exception:  # health: allow BLE001 -- an unimportable lock module must not keep Janitor from starting
+        return False
+    return read_live_update(install_root=root or REPO_ROOT) is not None
+
+
+def _warn_unfinished_update(argv: list[str], root: Path | None = None,
+                            limit: float = _UPDATE_WAIT_SECONDS) -> None:
+    """Before ``hermes_bootstrap``: while a live ``janitor update`` has the new code on disk
+    and is still installing its dependencies, wait (up to ``limit``) for it to finish, and
+    exit with 75 if it does not; a record left by an update that is no longer running is
+    announced on stderr and the start goes on. ``janitor update`` itself is never held.
+
+    Without a transaction record the cost is one file read: no git, no process."""
+    if _launch_word(argv) == "update":
+        return
+    try:
+        from janitor.update_core import pending_transaction
+
+        tx = pending_transaction(root)
+    except Exception:  # health: allow BLE001 -- a notice must never keep Janitor from starting
+        return
+    if tx is None:
+        return
+    # Before hermes_bootstrap repairs the console: a cp1252 stderr cannot encode «⚠».
+    from janitor.stdio import utf8_stream
+
+    stream = utf8_stream(sys.stderr)
+    if tx.get("phase") in _UPDATE_MOVING_PHASES and _update_running(root):
+        import time
+
+        if stream is not None:
+            print(_UPDATE_RUNNING_NOTICE, file=stream, flush=True)
+        deadline = time.monotonic() + limit
+        while _update_running(root):
+            if time.monotonic() >= deadline:
+                if stream is not None:
+                    print(_UPDATE_STILL_RUNNING, file=stream, flush=True)
+                sys.exit(75)
+            time.sleep(0.5)
+        try:
+            tx = pending_transaction(root)
+        except Exception:  # health: allow BLE001 -- a notice must never keep Janitor from starting
+            return
+        if tx is None:
+            return
+    if stream is not None:  # pythonw: no console, and stdout must stay clean
+        print(_UNFINISHED_UPDATE_NOTICE, file=stream)
+
+
+_warn_unfinished_update(sys.argv)
+
+# Upstream's entry points import hermes_bootstrap before anything else (hermes_cli/main.py):
+# Windows UTF-8 stdio, import-path hardening, repair of an interrupted update, finishing a
+# pending dependency sync (it may re-exec this same launcher) and PM dependency activation.
+# It comes after HERMES_HOME is pinned above, so PM resolves the Janitor root, and after the
+# ``update`` intercept, which must still run on a tree whose dependencies do not activate.
+# Same guard as upstream: only a missing module is skipped.
+try:
+    import hermes_bootstrap
+except ModuleNotFoundError as exc:
+    if exc.name != "hermes_bootstrap" and not "hermes_bootstrap".startswith(f"{exc.name}."):
+        raise
+
 import argparse
 
 _original_argparser_init = argparse.ArgumentParser.__init__
@@ -99,7 +205,7 @@ try:
     from janitor.seed import ensure_home
 
     ensure_home(janitor_home())
-except Exception as _seed_exc:  # noqa: BLE001
+except Exception as _seed_exc:  # health: allow BLE001 -- a failed seed must not stop the launcher; it is reported
     print(f"⚠ Janitor home seeding failed: {_seed_exc}", file=sys.stderr)
 
 # Backend messages (TUI gateway, desktop backend, messaging gateways) read
@@ -111,7 +217,7 @@ try:
     from janitor.locales import ensure_exported as _export_locales
 
     _export_locales()
-except Exception as _locale_exc:  # noqa: BLE001
+except Exception as _locale_exc:  # health: allow BLE001 -- upstream's catalogs are a working fallback; it is reported
     print(f"⚠ Janitor message catalogs unavailable: {_locale_exc}", file=sys.stderr)
 
 # What a gateway hand-off replays (``_hand_off_gateway``): the argv and
@@ -123,17 +229,24 @@ _LAUNCH_ENV = dict(os.environ)
 # Upstream resolves ``--profile`` / ``active_profile`` (and loads that home's
 # .env) when hermes_cli.main is imported; ``cli`` reads the home at import, so
 # it must come second or a profile process starts on the root profile's state.
-import hermes_cli.main  # noqa: E402,F401
+import hermes_cli.main
 
 # The home is final now (root or the ``--profile`` home): bring its skill
 # selection up to the catalog before ``cli`` loads the config. A no-op rewrite
 # is skipped, a config without ``janitor.skills`` is untouched, and a broken
 # catalog/config only warns.
-from janitor.catalog import apply_quietly  # noqa: E402
+# The layout migration goes first: it edits ``config.yaml`` in place, keeping the
+# user's comments, and the catalog rewrite below would otherwise reach a pre-v3
+# selection (retired skill ids) before the migration could map it.
+# Both under the home's migration lock: a start that lost it to another process (the app's
+# backend, an update) and could not see the layout current in time skips the catalog this
+# time instead of rewriting config.yaml under the migration.
+from janitor.migrations import migrate_and_apply_catalog
 
-apply_quietly(Path(os.environ["HERMES_HOME"]))
+for _catalog_note in migrate_and_apply_catalog([Path(os.environ["HERMES_HOME"])]):
+    print(f"⚠ {_catalog_note}", file=sys.stderr)
 
-import cli  # noqa: E402
+import cli
 
 
 def _ensure_janitor_skin_file():
@@ -200,8 +313,7 @@ _FAILSAFE_EXEMPT_FLAGS = frozenset({"-h", "--help", "-V", "--version"})
 
 
 def _honcho_json_has_credential(path: Path) -> bool:
-    """Fallback when the Honcho plugin cannot be imported: ``apiKey`` / ``baseUrl`` / an OAuth
-    grant at the root or in any host block of ``path``."""
+    """``apiKey`` / ``baseUrl`` / an OAuth grant at the root or in any host block of ``path``."""
     import json
 
     try:
@@ -216,20 +328,27 @@ def _honcho_json_has_credential(path: Path) -> bool:
     return any(b.get(k) for b in blocks for k in ("apiKey", "baseUrl", "base_url", "oauth"))
 
 
+def _honcho_config_path() -> Path:
+    """The Honcho config file in effect: ``$HERMES_HOME/honcho.json``, else the root home's
+    ``honcho.json``, else ``~/.honcho/config.json`` (the first that exists; the last one when
+    none does). The order Honcho's Hermes client has always used. Honcho is no longer part
+    of the engine (a catalog plugin, plan decision D8), so the launcher reads the files
+    itself instead of importing the plugin."""
+    from hermes_constants import get_default_hermes_root
+
+    home = Path(os.environ["HERMES_HOME"])
+    for path in (home / "honcho.json", Path(get_default_hermes_root()) / "honcho.json"):
+        if path.is_file():
+            return path
+    return Path.home() / ".honcho" / "config.json"
+
+
 def _honcho_credential_configured() -> bool:
     """Does Honcho have something to connect with: a key or URL in the environment, or an API
-    key / OAuth grant / base URL in the Honcho config upstream's client resolves
-    (``$HERMES_HOME/honcho.json`` > default profile > ``~/.honcho/config.json``)?"""
+    key / OAuth grant / base URL in the Honcho config file in effect (:func:`_honcho_config_path`)?"""
     if any(os.environ.get(n, "").strip() for n in ("HONCHO_API_KEY", "HONCHO_BASE_URL", "HONCHO_URL")):
         return True
-    try:
-        from plugins.memory.honcho.client import HonchoClientConfig
-
-        cfg = HonchoClientConfig.from_global_config()
-    except Exception:  # noqa: BLE001 — plugin missing or broken: read the profile's file
-        return _honcho_json_has_credential(Path(os.environ["HERMES_HOME"]) / "honcho.json")
-    host_block = ((cfg.raw or {}).get("hosts") or {}).get(cfg.host) or {}
-    return bool(cfg.api_key or cfg.base_url or (isinstance(host_block, dict) and host_block.get("oauth")))
+    return _honcho_json_has_credential(_honcho_config_path())
 
 
 def _honcho_failsafe_refusal(cfg: dict) -> str | None:
@@ -280,9 +399,6 @@ def _owasp_honcho_fail_safe(argv: list[str] | None = None):
     if refusal:
         print(refusal, file=sys.stderr)
         sys.exit(1)
-
-
-_PROFILE_FLAGS = ("-p", "--profile")
 
 
 def _first_positional(argv: list[str]) -> int | None:
@@ -456,7 +572,7 @@ def _finish_profile_create(args, profile: Path) -> int:
             pt.carry_skill_opt_out(profile, source)
             return 0
         pt.complete_created_profile(profile, Path(get_default_hermes_root()))
-    except Exception as exc:  # noqa: BLE001 — the profile exists; say what is missing
+    except Exception as exc:  # health: allow BLE001 -- the profile exists; say what is missing
         print(f"⚠ El agente '{args.profile_name}' se creó, pero sin la configuración de Janitor: {exc}",
               file=sys.stderr)
         return 1
@@ -484,12 +600,6 @@ def main():
     We do NOT run HermesCLI here directly — we configure the environment
     first so that when HermesCLI initializes, it picks up the Janitor identity.
     """
-    # Before Hermes starts: a future layout step may need the home as the
-    # previous release left it (directive #10).
-    from janitor.migrations import auto_migrate
-
-    auto_migrate()
-
     _ensure_janitor_skin_file()
 
     try:
@@ -501,20 +611,24 @@ def main():
 
     _owasp_honcho_fail_safe()
 
+    # By now the home is seeded and migrated and the environment exported (``HERMES_HOME``,
+    # ``JANITOR_SKILLS_ROOT``, ``HERMES_BUNDLED_LOCALES``). A gateway runtime is handed off
+    # here; the desktop's ``gateway ensure --json`` / ``gateway attach`` run in this process,
+    # and the launcher writes nothing to stdout, so their one JSON document is all it carries.
     _hand_off_gateway()
 
-    # Monkey-patch tips to the Janitor Spanish corpus without touching core Hermes.
-    import hermes_cli.tips as _hermes_tips_mod
+    # Janitor's Spanish tips wherever the engine picks one (directive #14).
+    from janitor.tips_es import apply_to_engine as _use_janitor_tips
 
-    from janitor.tips_es import JANITOR_TIPS, get_janitor_tip
+    _use_janitor_tips()
 
-    _hermes_tips_mod.TIPS = JANITOR_TIPS
-    _hermes_tips_mod.get_random_tip = get_janitor_tip
+    # A profile created from this process (``janitor profile create``) is prepared as a
+    # Janitor agent before upstream seeds skills or default plugins; the gateway gets the
+    # same hook from the plugin's ``register()`` (overlay touchpoint profile-create-hooks).
+    from hermes_cli.profile_provision import register_create_hook
+    from janitor.profile_ensure import on_profile_created
 
-    # The passive update probe (banner, TUI badge) follows the release channel, not main.
-    from janitor.release_channel import apply_to_engine
-
-    apply_to_engine()
+    register_create_hook(on_profile_created)
 
     # Monkey-patch ``hermes update`` so it pulls from the Janitor fork only.
     import hermes_cli.main as _hermes_main_mod

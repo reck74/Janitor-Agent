@@ -21,7 +21,7 @@ import shlex
 from pathlib import Path
 
 import pytest
-import yaml
+import hermes_yaml as yaml
 
 from hermes_cli import projects_cmd
 from hermes_cli._parser import build_top_level_parser

@@ -126,7 +126,7 @@ async def sync_avatar(bot: Any, avatar_path: Optional[Path] = None) -> bool:
             from telegram import InputProfilePhotoStatic
         except ImportError:
             InputProfilePhotoStatic = None
-        with open(avatar_path, "rb") as photo_file:
+        with open(avatar_path, "rb") as photo_file:  # noqa: ASYNC230 -- small local image; the bot uploads from this handle
             if InputProfilePhotoStatic is not None:
                 await bot.set_my_profile_photo(photo=InputProfilePhotoStatic(photo=photo_file))
             else:

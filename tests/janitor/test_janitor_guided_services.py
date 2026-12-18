@@ -19,12 +19,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
-import yaml
+import hermes_yaml as yaml
 
 from janitor import services
 from tests.janitor.legacy_home import REPO_ROOT
 
-pytestmark = pytest.mark.linux_only
+pytestmark = pytest.mark.platforms("linux")
 
 SERVICES_DIR = REPO_ROOT / "janitor" / "skills" / "services"
 
@@ -178,7 +178,7 @@ class Env:
 
     def run(self, *args: str, docker: bool = True, expect: int | None = 0) -> dict:
         proc = subprocess.run([sys.executable, str(self.skill.script), *args], capture_output=True, text=True,
-                              env=self.env(docker=docker), timeout=120)
+                              env=self.env(docker=docker), timeout=120, check=False)
         if expect is not None:
             assert proc.returncode == expect, proc.stdout + proc.stderr
         self.check_no_leak(proc)
@@ -187,7 +187,7 @@ class Env:
     def deploy_sh(self, *args: str) -> dict:
         env = {**self.env(), "JANITOR_HOME": str(self.home)}
         proc = subprocess.run([shutil.which("bash"), str(self.skill.dir / "scripts" / "deploy.sh"), *args],
-                              capture_output=True, text=True, env=env, timeout=120)
+                              capture_output=True, text=True, env=env, timeout=120, check=False)
         assert proc.returncode == 0, proc.stdout + proc.stderr
         self.check_no_leak(proc)
         return json.loads(proc.stdout)

@@ -16,6 +16,15 @@ model:
 janitor:
   language_instruction: "CRITICAL OUTPUT ENCODING RESTRICTION: Use exclusively English or Spanish. All text and punctuation MUST strictly be in the ASCII or Latin-1 supplement character set."
 agent:
+  # The app offers neither upstream's Skills Hub nor its plugin catalog, by link
+  # or from the chat (directive 19): the desktop chat's `catalog` toolset
+  # (`manage_catalog`: search + install through an approval card) stays off. The
+  # engine subtracts this list from the toolsets a desktop session folds in by
+  # itself too (tui_gateway/agent_factory.py::_with_session_toolsets). Janitor's
+  # own optional plugins (holographic, Honcho) install through their skills and
+  # `janitor plugins install`, not through this tool.
+  disabled_toolsets:
+    - catalog
   personalities:
     janitor:
       description: "Limpiador de deuda técnica sin paciencia."
@@ -65,6 +74,39 @@ approvals:
 plugins:
   enabled:
     - janitor
+  # Upstream installs every catalog plugin marked `default: true` into each home
+  # (hermes_cli/default_plugins.py: today the Hermes mobile app connector, the
+  # Google provider and the QQ and WeChat adapters), and the live catalog can add
+  # more at any time. The base downloads no plugin (owner, 2026-12-14):
+  # `install_defaults: false` (Janitor touchpoint `default-plugins-off`) turns that
+  # whole pass off, and three of the four known ones are also listed as disabled.
+  # `google` (the Gemini provider) is not (owner, 2026-12-18): upstream's left-core
+  # migration installs it, at the catalog's pin, only into a home that uses Gemini,
+  # and leaves it on there; a home that never uses Gemini never downloads it.
+  # `security.allow_lazy_installs` stays on: on-demand downloads still work, like
+  # the browser the first time the agent browses (plan decision 2.10).
+  install_defaults: false
+  disabled:
+    - hermes-mobile-app-connector
+    - qqbot
+    - weixin
+  # Catalog plugins Janitor installs (holographic, Honcho) stay at the commit
+  # Janitor pinned: no unattended update from the live catalog, and no daily
+  # check against it either (owner, 2026-12-14).
+  auto_apply: false
+  auto_update_check_hours: 0
+# Nothing of a Nous account: no free tier on first use (no guest identity, no
+# nous/welcome model) and no hosted connectors through the Nous tool gateway.
+nous:
+  guest: false
+tools:
+  connectors:
+    enabled: false
+# The only command Janitor puts on the PATH is `janitor`: no `hermes*`
+# launchers. Read by `hermes_cli._launchers.expose_cli` (POSIX; on Windows the
+# installer owns the PATH).
+cli:
+  expose_on_path: false
 # The app has one «Proyectos»: Janitor's tab. Upstream's sidebar project
 # grouping is hidden at build time (apps/desktop-janitor/brand/hidden-surfaces.mjs)
 # and its scan of the disk for Git repos stays off (plan proyectos.md, decision 7.3).

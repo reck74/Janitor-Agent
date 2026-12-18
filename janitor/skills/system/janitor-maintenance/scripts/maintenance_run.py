@@ -109,7 +109,7 @@ def save_rotation(state_dir: Path, current: dict) -> None:
 
 def run_audit(audit_script: Path, extra: list[str]) -> dict:
     proc = subprocess.run([sys.executable, str(audit_script), "--quiet", *extra],
-                          capture_output=True, text=True, timeout=900, stdin=subprocess.DEVNULL)
+                          capture_output=True, text=True, timeout=900, stdin=subprocess.DEVNULL, check=False)
     if proc.returncode != 0:
         raise RuntimeError(f"la auditoría terminó con código {proc.returncode}: {proc.stderr.strip()[:500]}")
     return json.loads(proc.stdout)

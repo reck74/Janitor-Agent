@@ -115,6 +115,44 @@ test('the package carries the updater with the release public key, or an empty k
   assert.match(policy, /exec\.path">\/usr\/lib\/janitor-desktop\/janitor-update-helper</)
 })
 
+// electron-builder names the AppImage's desktop entry and icon after its own
+// rules (they changed between 26 and 27): the package must not depend on them.
+test('build() and package() take the icon from .DirIcon and drop the AppImage\'s own entry, whatever its name', { skip: LINUX_ONLY }, t => {
+  const dir = tmpdir(t)
+  const out = path.join(dir, 'pkg')
+  renderArchPackage({ appimage: fakeAppimage(dir), tag: 'v1.0.4-janitor.1', outDir: out })
+
+  const root = path.join(out, 'squashfs-root')
+  fs.mkdirSync(path.join(root, 'usr', 'lib'), { recursive: true })
+  fs.mkdirSync(path.join(root, 'resources'))
+  fs.writeFileSync(path.join(root, 'Janitor'), '#!/bin/sh\n', { mode: 0o755 })
+  fs.writeFileSync(path.join(root, 'chrome-sandbox'), '')
+  fs.writeFileSync(path.join(root, 'AppRun'), '')
+  fs.writeFileSync(path.join(root, 'resources', 'app.asar'), 'asar')
+  fs.writeFileSync(path.join(root, 'ai.janitor.desktop.desktop'), '[Desktop Entry]\n')
+  fs.writeFileSync(path.join(root, 'ai.janitor.desktop.png'), 'icon-bytes')
+  fs.symlinkSync('ai.janitor.desktop.png', path.join(root, '.DirIcon'))
+
+  // magick resizes; here it copies, so the installed icon must be the AppImage's.
+  const script = [
+    'set -euo pipefail',
+    'magick() { cp "$1" "${@: -1}"; }',
+    'source PKGBUILD',
+    `srcdir=${JSON.stringify(out)}; pkgdir=${JSON.stringify(path.join(dir, 'root'))}`,
+    'build; package'
+  ].join('\n')
+  const run = spawnSync('bash', ['-c', script], { cwd: out, encoding: 'utf8' })
+
+  assert.equal(run.status, 0, run.stderr)
+
+  const installed = path.join(dir, 'root')
+  const appdir = path.join(installed, 'opt', 'janitor-desktop')
+
+  assert.deepEqual(fs.readdirSync(appdir).sort(), ['Janitor', 'chrome-sandbox', 'resources'])
+  assert.equal(fs.readFileSync(path.join(installed, 'usr/share/icons/hicolor/256x256/apps/janitor-desktop.png'), 'utf8'), 'icon-bytes')
+  assert.ok(fs.existsSync(path.join(installed, 'usr/share/applications/Janitor.desktop')))
+})
+
 test('rendering refuses a malformed tag before writing anything', t => {
   const dir = tmpdir(t)
   const out = path.join(dir, 'pkg')

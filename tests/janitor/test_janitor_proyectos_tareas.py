@@ -118,13 +118,13 @@ def test_se_crean_y_se_mueven_tarjetas_entre_columnas(cliente, proyectos):
 
 def test_el_titulo_es_texto_del_usuario_limpio_y_en_una_linea(cliente, proyectos):
     _proyecto(proyectos, "tienda")
-    hecha = _crear(cliente, "tienda", "  Tarea\x1b[31m roja\n con‮ salto  ")
+    hecha = _crear(cliente, "tienda", "  Tarea\x1b[31m roja\n con\u202e salto  ")
     assert hecha["titulo"] == "Tarea[31m roja con salto"
 
     # Lo que alguien escribió a mano en el estado tampoco llega sin limpiar.
     with estado.modificar() as datos:
         datos["tareas"][str(proyectos / "tienda")]["tarjetas"].append(
-            {"id": "t_00000000abcd", "titulo": "a mano​\x07", "columna": "inventada"})
+            {"id": "t_00000000abcd", "titulo": "a mano\u200b\x07", "columna": "inventada"})
         datos["tareas"][str(proyectos / "tienda")]["tarjetas"].append({"id": "../x", "titulo": "rara"})
     tarjetas = cliente.get(_url("tienda")).json()["tarjetas"]
     assert [(t["titulo"], t["columna"]) for t in tarjetas] == [(hecha["titulo"], "por_hacer"), ("a mano", "por_hacer")]
@@ -181,7 +181,7 @@ def test_un_proyecto_con_acentos_tiene_su_lista_sin_mezclarse_con_uno_parecido(c
     assert cliente.get(_url("Diseño Web")).json()["proyecto"] == "Diseño Web"
 
 
-@pytest.mark.linux_only  # dos carpetas que solo difieren en mayúsculas no caben en macOS ni Windows
+@pytest.mark.platforms("linux")  # dos carpetas que solo difieren en mayúsculas no caben en macOS ni Windows
 def test_dos_proyectos_que_solo_difieren_en_mayusculas_tienen_listas_separadas(cliente, proyectos):
     for nombre in ("Diseño Web", "Diseño web"):
         _proyecto(proyectos, nombre)
@@ -394,7 +394,7 @@ def test_un_ciclo_real_del_dispatcher_con_agente_por_defecto_no_ejecuta_ninguna_
     por_defecto = load_config()["kanban"]["default_assignee"]
     assert por_defecto == "default"
     # Sin presión de memoria inventada por la máquina que corre la prueba (la costura de upstream).
-    monkeypatch.setattr(kbd, "_system_memory_sample", lambda: {})
+    monkeypatch.setattr(kbd, "_system_memory_sample", dict)
 
     tienda = _proyecto(proyectos, "Tienda Ñandú")
     _git(tienda, "init", "-q", "-b", "main")
@@ -424,7 +424,6 @@ def test_un_ciclo_real_del_dispatcher_con_agente_por_defecto_no_ejecuta_ninguna_
 
     def lanzar(task, workspace, board=None):  # el lanzamiento del proceso se intercepta
         lanzadas.append((task.id, task.title, task.assignee, workspace))
-        return None
 
     for tablero in kb.list_boards():
         with kbc.connect_closing(board=tablero["slug"]) as conn:

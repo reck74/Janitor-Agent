@@ -12,7 +12,7 @@ import json
 from pathlib import Path
 
 import pytest
-import yaml
+import hermes_yaml as yaml
 
 from janitor import catalog as cat
 from janitor import profile_templates as pt

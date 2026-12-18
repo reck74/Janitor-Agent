@@ -13,7 +13,7 @@ import sys
 from pathlib import Path
 
 import pytest
-import yaml
+import hermes_yaml as yaml
 
 from hermes_cli import plugins
 from janitor import catalog as cat
@@ -38,7 +38,7 @@ def _janitor(tmp_path: Path, *argv: str, check: bool = True) -> subprocess.Compl
     result = subprocess.run(
         [sys.executable, "-m", "janitor.cli", *argv],
         capture_output=True, text=True, encoding="utf-8", errors="replace",
-        env=env, cwd=str(tmp_path), timeout=240, stdin=subprocess.DEVNULL,
+        env=env, cwd=str(tmp_path), timeout=240, stdin=subprocess.DEVNULL, check=False,
     )
     if check:
         assert result.returncode == 0, result.stdout + result.stderr
@@ -147,13 +147,18 @@ def test_un_perfil_que_ya_existia_no_se_toca_aunque_upstream_no_despache(root, t
 
 
 def _perfil_borrado_que_reaparece(root: Path, tmp_path: Path, nombre: str) -> Path:
-    """``profile delete`` deja la marca de borrado; algo (logs, cron) vuelve a crear la carpeta vacía."""
-    from hermes_constants import named_profile_is_deleted
+    """``profile delete`` deja la marca de borrado; algo (logs, cron) vuelve a crear la carpeta vacía.
+
+    Desde v1.0.4 un proceso que importa el motor no puede recrearla (``hermes_constants``, gancho de
+    auditoría sobre ``os.mkdir``), pero uno que no lo importa, o una restauración de copia, sí; aquí se
+    simula con la puerta de la restauración."""
+    from hermes_constants import named_profile_is_deleted, restoring_profile_homes
 
     _janitor(tmp_path, "profile", "create", nombre, "--no-alias")
     _janitor(tmp_path, "profile", "delete", nombre, "--yes")
     perfil = root / "profiles" / nombre
-    (perfil / "logs").mkdir(parents=True)
+    with restoring_profile_homes():
+        (perfil / "logs").mkdir(parents=True)
     assert named_profile_is_deleted(perfil), "premisa: la carpeta reaparecida sigue marcada como borrada"
     return perfil
 

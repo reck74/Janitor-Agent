@@ -1,23 +1,24 @@
 """Updates the desktop app triggers go through Janitor's single update core.
 
 The app applies an update by running ``scripts/desktop-update/posix.sh`` from
-the installed checkout, which invokes ``<venv>/bin/<cli> update --yes
-[--gateway] [--keep-stash] --branch B``. Directive #13 requires that to be
-``janitor update`` (``janitor/update_core.py``), not upstream's ``hermes
-update``. These tests pin the hand-off, the flags the core must accept, the
-``--keep-stash`` contract on a real git checkout, and the venv the core
-installs into (``hermes-agent/venv``, the app's layout).
+the installed checkout, which invokes ``<root>/.hermes/bin/janitor update --yes
+[--gateway] [--keep-stash] [--branch B] [--commit SHA]``. Directive #13
+requires that to be ``janitor update`` (``janitor/update_core.py``), never
+upstream's ``hermes update``. These tests pin the hand-off, the flags the core
+must accept, how the hand-off reads the core's result (exit code and the
+``.update_engine_committed`` / ``.update_exit_code`` files) and the
+``--keep-stash`` contract on a real git checkout.
 """
 
 from __future__ import annotations
 
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
 
 import janitor.update_core as juc
+from janitor.release_channel import RELEASE_BRANCH
 from tests.janitor.desktop_update_harness import run_posix_handoff
 
 
@@ -26,20 +27,30 @@ from tests.janitor.desktop_update_harness import run_posix_handoff
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.linux_only
-def test_handoff_forwards_branch_and_gateway_choice_to_janitor_update(tmp_path):
-    seen = run_posix_handoff(tmp_path, "--branch", "next", "--no-gateway")
+@pytest.mark.platforms("linux")
+def test_handoff_forwards_the_channel_branch_and_gateway_choice_to_janitor_update(tmp_path):
+    seen = run_posix_handoff(tmp_path, "--branch", "stable", "--no-gateway")
 
     assert seen["hermes"] == []
     assert len(seen["core"]) == 1
     args = seen["core"][0]
-    assert args["branch"] == "next"
+    assert args["branch"] == "stable"
     assert args["gateway"] is False
     assert args["keep_stash"] is True
     assert seen["result"]["ok"] is True
 
 
-@pytest.mark.linux_only
+@pytest.mark.platforms("linux")
+def test_a_branch_other_than_the_channel_is_never_forwarded(tmp_path):
+    """Owner decision 2026-12-17: the app reads the branch from the checkout (an old install
+    on main); the engine follows its channel and puts the checkout back on it."""
+    seen = run_posix_handoff(tmp_path, "--branch", "main")
+
+    (args,) = seen["core"]
+    assert args["branch"] is None and seen["result"]["ok"] is True
+
+
+@pytest.mark.platforms("linux")
 def test_handoff_without_janitor_script_still_runs_hermes_update(tmp_path):
     """A checkout whose venv has no `janitor` script keeps upstream behaviour."""
     seen = run_posix_handoff(tmp_path, with_janitor=False)
@@ -49,12 +60,105 @@ def test_handoff_without_janitor_script_still_runs_hermes_update(tmp_path):
     assert seen["hermes"][0].split()[:2] == ["update", "--yes"]
 
 
+@pytest.mark.platforms("linux")
+def test_a_janitor_tree_without_its_launcher_still_never_runs_hermes_update(tmp_path):
+    """The launcher's own fallback: upstream's launcher running ``janitor.cli``."""
+    seen = run_posix_handoff(tmp_path, with_janitor=False, janitor_tree=True)
+
+    assert seen["core"] == []
+    assert len(seen["hermes"]) == 1
+    assert seen["hermes"][0].split()[:4] == ["--run-module", "janitor.cli", "update", "--yes"]
+
+
+@pytest.mark.platforms("linux")
+def test_upstream_channels_never_reach_janitor_update(tmp_path):
+    """``--channel`` has no Janitor meaning: the engine follows its own release branch."""
+    seen = run_posix_handoff(tmp_path, "--channel", "stable")
+
+    (args,) = seen["core"]
+    assert args["branch"] is None and args["commit"] is None, args
+    assert seen["result"]["ok"] is True, seen["result"]
+
+
+@pytest.mark.platforms("linux")
+def test_exit_2_says_another_update_is_running(tmp_path):
+    seen = run_posix_handoff(tmp_path, env={"JANITOR_TEST_CORE_EXIT": "2"})
+
+    result = seen["result"]
+    assert result["ok"] is False and result["exit_code"] == 2, result
+    assert "otra actualización de Janitor en curso" in result["message"], result
+    assert len(seen["core"]) == 1  # a refusal is not retried
+
+
+@pytest.mark.platforms("linux")
+def test_a_failure_after_the_commit_point_is_an_error_that_names_the_new_version(tmp_path):
+    """Owner decision 2026-12-14: past the commit point a failed step exits with an error."""
+    seen = run_posix_handoff(
+        tmp_path, env={"JANITOR_TEST_CORE_EXIT": "1", "JANITOR_TEST_CORE_COMMITTED": "1"}
+    )
+
+    result = seen["result"]
+    assert result["ok"] is False and result["exit_code"] == 1, result
+    assert "ya está en la versión nueva" in result["message"] and "janitor update" in result["message"], result
+
+
+@pytest.mark.platforms("linux")
+def test_a_failure_before_the_commit_point_carries_the_engines_own_words(tmp_path):
+    says = "✗ No se instaló la versión nueva; tu instalación queda como estaba."
+    seen = run_posix_handoff(tmp_path, env={"JANITOR_TEST_CORE_EXIT": "1", "JANITOR_TEST_CORE_SAYS": says})
+
+    result = seen["result"]
+    assert result["ok"] is False, result
+    assert "falló (salida 1)" in result["message"] and says in result["message"], result
+    assert "ya está en la versión nueva" not in result["message"], result
+
+
+@pytest.mark.platforms("linux")
+def test_an_engine_that_dies_before_its_end_is_told_apart_from_a_failure(tmp_path):
+    seen = run_posix_handoff(tmp_path, env={"JANITOR_TEST_CORE_EXIT": "137", "JANITOR_TEST_CORE_CRASH": "1"})
+
+    result = seen["result"]
+    assert result["ok"] is False and "se cortó antes de terminar" in result["message"], result
+
+
+@pytest.mark.platforms("linux")
+def test_signal_files_of_an_earlier_run_are_not_read_as_this_ones(tmp_path):
+    (tmp_path / ".update_engine_committed").write_text('{"commit": "old"}', encoding="utf-8")
+    (tmp_path / ".update_exit_code").write_text("0", encoding="utf-8")
+
+    seen = run_posix_handoff(tmp_path, env={"JANITOR_TEST_CORE_EXIT": "1", "JANITOR_TEST_CORE_CRASH": "1"})
+
+    message = seen["result"]["message"]
+    assert "ya está en la versión nueva" not in message and "se cortó antes de terminar" in message, message
+
+
+@pytest.mark.platforms("linux")
+def test_a_refused_request_is_told_apart_from_another_update_in_progress(tmp_path):
+    """Codex F10-52 #4: exit 2 also means "unsupported request"; the reason travels in this
+    request's own result file and the message says which."""
+    seen = run_posix_handoff(tmp_path, env={"JANITOR_TEST_CORE_EXIT": "2", "JANITOR_TEST_CORE_REASON": "unsupported"})
+
+    message = seen["result"]["message"]
+    assert "no admite la petición" in message and "otra actualización" not in message, message
+
+
+@pytest.mark.platforms("linux")
+def test_another_runs_shared_exit_code_is_not_read_as_this_ones(tmp_path):
+    """Codex F10-52 #2: a chat /update refused meanwhile leaves `2` in the shared
+    `.update_exit_code`; this request reads its own result, which has no end: it was cut."""
+    seen = run_posix_handoff(tmp_path, env={"JANITOR_TEST_CORE_EXIT": "137", "JANITOR_TEST_CORE_CRASH": "1",
+                                            "JANITOR_TEST_OTHER_RUN_EXIT": "2"})
+
+    message = seen["result"]["message"]
+    assert "se cortó antes de terminar" in message and "falló" not in message, message
+
+
 # ---------------------------------------------------------------------------
 # posix.sh after updating the engine from an AppImage (design 3.3)
 # ---------------------------------------------------------------------------
 
 # Records how it was launched, then stays up like an app that booted.
-_FAKE_APPIMAGE = """#!/bin/bash
+_FAKE_APPIMAGE = """#!/usr/bin/env bash
 printf '%s\\n' "$PWD" "$@" > "$JANITOR_TEST_APPIMAGE_RECORD"
 echo $$ > "$JANITOR_TEST_APPIMAGE_RECORD.pid"
 exec sleep 30
@@ -84,7 +188,7 @@ def _from_appimage(tmp_path, appimage_value: str, record: Path, *extra: str) -> 
     )
 
 
-@pytest.mark.linux_only
+@pytest.mark.platforms("linux")
 def test_engine_update_from_an_appimage_reopens_that_appimage(tmp_path, appimage):
     path, record = appimage
     cwd = tmp_path / "launched-from"
@@ -100,7 +204,7 @@ def test_engine_update_from_an_appimage_reopens_that_appimage(tmp_path, appimage
     assert "hermes" not in result["message"].lower() and "AppImage/deb/rpm" not in result["message"], result
 
 
-@pytest.mark.linux_only
+@pytest.mark.platforms("linux")
 def test_without_appimage_a_foreign_binary_keeps_the_skew_outcome(tmp_path, appimage):
     _, record = appimage
     mounted = tmp_path / "opt" / "janitor"
@@ -116,7 +220,7 @@ def test_without_appimage_a_foreign_binary_keeps_the_skew_outcome(tmp_path, appi
     assert "AppImage/deb/rpm" not in result["message"], result
 
 
-@pytest.mark.linux_only
+@pytest.mark.platforms("linux")
 @pytest.mark.parametrize("kind", ["not-executable", "relative", "directory"])
 def test_an_untrustworthy_appimage_value_is_ignored(tmp_path, appimage, kind):
     path, record = appimage
@@ -142,10 +246,10 @@ def test_an_untrustworthy_appimage_value_is_ignored(tmp_path, appimage, kind):
     assert "AppImage/deb/rpm" not in result["message"], result
 
 
-@pytest.mark.linux_only
+@pytest.mark.platforms("linux")
 def test_an_appimage_that_dies_at_once_downgrades_to_reopen_by_hand(tmp_path, appimage):
     path, record = appimage
-    path.write_text("#!/bin/bash\nexit 1\n", encoding="utf-8")
+    path.write_text("#!/usr/bin/env bash\nexit 1\n", encoding="utf-8")
 
     seen = _from_appimage(tmp_path, str(path), record)
 
@@ -155,9 +259,9 @@ def test_an_appimage_that_dies_at_once_downgrades_to_reopen_by_hand(tmp_path, ap
 
 
 def test_parser_accepts_every_flag_the_desktop_handoff_passes():
-    args = juc.parse_update_args(["--yes", "--gateway", "--keep-stash", "--branch", "main"])
+    args = juc.parse_update_args(["--yes", "--gateway", "--keep-stash", "--branch", RELEASE_BRANCH])
 
-    assert (args.yes, args.gateway, args.keep_stash, args.branch) == (True, True, True, "main")
+    assert (args.yes, args.gateway, args.keep_stash, args.branch) == (True, True, True, RELEASE_BRANCH)
     assert juc.parse_update_args([]).keep_stash is False
 
 
@@ -189,12 +293,12 @@ def checkout(tmp_path, monkeypatch):
 
     origin = tmp_path / "origin.git"
     seed = tmp_path / "seed"
-    _git(tmp_path, "init", "--bare", "-b", "main", str(origin))
-    _git(tmp_path, "init", "-b", "main", str(seed))
+    _git(tmp_path, "init", "--bare", "-b", RELEASE_BRANCH, str(origin))
+    _git(tmp_path, "init", "-b", RELEASE_BRANCH, str(seed))
     (seed / "tracked.txt").write_text("v1\n", encoding="utf-8")
     _git(seed, "add", ".")
     _git(seed, "commit", "-m", "one")
-    _git(seed, "push", str(origin), "main")
+    _git(seed, "push", str(origin), RELEASE_BRANCH)
 
     clone = tmp_path / "hermes-agent"
     _git(tmp_path, "clone", str(origin), str(clone))
@@ -202,51 +306,40 @@ def checkout(tmp_path, monkeypatch):
     (seed / "new.txt").write_text("upstream\n", encoding="utf-8")
     _git(seed, "add", ".")
     _git(seed, "commit", "-m", "two")
-    _git(seed, "push", str(origin), "main")
+    _git(seed, "push", str(origin), RELEASE_BRANCH)
 
     (clone / "tracked.txt").write_text("local edit\n", encoding="utf-8")
     return clone
 
 
+class _Head:
+    def __init__(self, root: Path) -> None:
+        self.root = root
+
+    def head(self) -> str:
+        return _git(self.root, "rev-parse", "HEAD")
+
+
 def _stub_everything_but_git(monkeypatch, root: Path, home: Path, parked: list):
+    """The real core and lock on a real checkout; only the child processes are simulated."""
+    from tests.janitor.update_harness import FakeChildren
+
     home.mkdir(exist_ok=True)
+    monkeypatch.setenv("HERMES_HOME", str(home))
     monkeypatch.setattr(juc, "PROJECT_ROOT", root)
     monkeypatch.setattr(juc, "get_hermes_home", lambda: home)
-    monkeypatch.setattr(juc, "_acquire_update_lock", lambda: (None, None))
-    monkeypatch.setattr(juc, "_run_pre_update_backup", lambda args: None)
-    monkeypatch.setattr(juc, "_install_hangup_protection", lambda gateway_mode=False: {})
-    monkeypatch.setattr(juc, "_finalize_update_output", lambda state: None)
-    monkeypatch.setattr(juc, "_discard_lockfile_churn", lambda git_cmd, cwd: None)
-    monkeypatch.setattr(juc, "_normalize_managed_eol", lambda git_cmd, cwd: None)
-    monkeypatch.setattr(juc, "_stash_local_changes_if_needed", lambda g, c: juc._local_stash(g, c))
-    monkeypatch.setattr(
-        juc, "_restore_stashed_changes", lambda g, c, ref, **kw: juc._local_restore_stash(g, c, ref)
-    )
-    monkeypatch.setattr(juc, "_park_stashed_changes", parked.append)
-    monkeypatch.setattr(juc, "_capture_head_sha", lambda g, c: _git(c, "rev-parse", "HEAD"))
-    monkeypatch.setattr(juc, "_validate_critical_files_syntax", lambda r: (True, None, None))
-    monkeypatch.setattr(juc, "_invalidate_update_cache", lambda: None)
-    monkeypatch.setattr(juc, "_clear_bytecode_cache", lambda r: 0)
-    monkeypatch.setattr(juc, "_reload_helper_modules_after_pull", lambda: None)
-    monkeypatch.setattr(juc, "_install_python_dependencies", lambda r: None)
-    monkeypatch.setattr(juc, "_refresh_active_lazy_features", lambda: None)
-    monkeypatch.setattr(juc, "_install_node_dependencies", lambda r: [])
-    monkeypatch.setattr(juc, "_run_config_check_fresh", lambda: (1, 1))
-    monkeypatch.setattr(juc, "_run_migrate_config_fresh", lambda **kw: {})
-    monkeypatch.setattr(juc, "_print_update_completion", lambda message: None)
-    monkeypatch.setattr(juc, "_build_web_ui", lambda *a, **kw: True)
-    monkeypatch.setattr(juc, "_gateways_in_update_scope", lambda: [])
-    monkeypatch.setattr(juc, "_fleet_runs_stale_code", lambda: False)
+    monkeypatch.setattr(juc, "_run_child", FakeChildren(_Head(root), home))
+    monkeypatch.setattr(juc, "_park_stash", parked.append)
 
 
 def test_keep_stash_updates_and_leaves_local_edits_parked(checkout, tmp_path, monkeypatch):
     parked: list = []
     _stub_everything_but_git(monkeypatch, checkout, tmp_path / "home", parked)
 
-    rc = juc.run_janitor_update(juc.parse_update_args(["--yes", "--keep-stash", "--branch", "main"]))
+    rc = juc.run_janitor_update(juc.parse_update_args(["--yes", "--keep-stash", "--branch", RELEASE_BRANCH]))
 
     assert rc == 0
-    assert _git(checkout, "rev-parse", "HEAD") == _git(checkout, "rev-parse", "origin/main")
+    assert _git(checkout, "rev-parse", "HEAD") == _git(checkout, "rev-parse", f"origin/{RELEASE_BRANCH}")
     assert (checkout / "tracked.txt").read_text(encoding="utf-8") == "v1\n"
     stashes = _git(checkout, "stash", "list", "--format=%H").splitlines()
     assert parked == stashes and len(stashes) == 1
@@ -256,47 +349,18 @@ def test_without_keep_stash_local_edits_are_restored(checkout, tmp_path, monkeyp
     parked: list = []
     _stub_everything_but_git(monkeypatch, checkout, tmp_path / "home", parked)
 
-    rc = juc.run_janitor_update(juc.parse_update_args(["--branch", "main"]))
+    rc = juc.run_janitor_update(juc.parse_update_args(["--branch", RELEASE_BRANCH]))
 
     assert rc == 0
-    assert _git(checkout, "rev-parse", "HEAD") == _git(checkout, "rev-parse", "origin/main")
+    assert _git(checkout, "rev-parse", "HEAD") == _git(checkout, "rev-parse", f"origin/{RELEASE_BRANCH}")
     assert (checkout / "tracked.txt").read_text(encoding="utf-8") == "local edit\n"
     assert parked == []
     assert _git(checkout, "stash", "list") == ""
 
 
-# ---------------------------------------------------------------------------
-# Which venv the dependency install targets
-# ---------------------------------------------------------------------------
+@pytest.mark.platforms("linux")
+def test_a_commit_not_yet_published_is_told_as_such(tmp_path):
+    seen = run_posix_handoff(tmp_path, env={"JANITOR_TEST_CORE_EXIT": "2", "JANITOR_TEST_CORE_REASON": "not_published"})
 
-
-@pytest.mark.parametrize(
-    "dirs, expected",
-    [
-        (("venv",), "venv"),  # desktop app / install.sh: ~/.janitor/hermes-agent/venv
-        (("venv", ".venv"), "venv"),
-    ],
-)
-def test_uv_install_targets_the_checkouts_own_venv(tmp_path, monkeypatch, dirs, expected):
-    for name in dirs:
-        (tmp_path / name).mkdir()
-    seen: dict = {}
-
-    def fake_install(prefix, *, env=None, group="all"):
-        seen["venv"] = env["VIRTUAL_ENV"]
-
-    monkeypatch.setattr(juc, "_resolve_uv_bin", lambda pip_cmd: "/usr/bin/uv")
-    monkeypatch.setattr(juc, "_is_termux_env", lambda *a: False)
-    monkeypatch.setattr(juc, "_is_android_python", lambda: False)
-    monkeypatch.setattr(juc, "_install_python_dependencies_with_optional_fallback", fake_install)
-
-    juc._install_python_dependencies(tmp_path)
-
-    assert seen["venv"] == str(tmp_path / expected)
-
-
-@pytest.mark.parametrize("dirs", [(), (".venv",)])
-def test_out_of_tree_venv_falls_back_to_the_running_interpreter(tmp_path, dirs):
-    for name in dirs:
-        (tmp_path / name).mkdir()
-    assert juc._project_venv(tmp_path) == Path(sys.prefix)
+    message = seen["result"]["message"]
+    assert "todavía no está publicada" in message and "otra actualización" not in message, message

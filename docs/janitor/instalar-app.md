@@ -23,8 +23,11 @@ Todo está en la página de versiones del proyecto:
 | Arch Linux | `janitor-desktop-bin-<versión>-1-x86_64.pkg.tar.zst` (y sus fuentes para `makepkg`: `janitor-desktop-bin-<versión>.src.tar.gz`) |
 | Windows (x64) | `Janitor-win-x64.exe` |
 | macOS (Apple Silicon) | `Janitor-mac-arm64.dmg` |
-| macOS (Intel, experimental) | `Janitor-mac-x64.dmg`, solo si aparece en la versión |
 | Todos | `SHA256SUMS` (sumas para verificar la descarga) |
+
+macOS con procesador Intel ya no tiene app desde la versión `1.0.4-janitor.1`: las
+versiones `0.21.5-janitor.N` anteriores traían un `Janitor-mac-x64.dmg`
+experimental, que no recibe más actualizaciones.
 
 En el paquete de Arch, `<versión>` es la etiqueta sin la `v` y con puntos en lugar
 de guiones: la etiqueta `v0.21.5-janitor.2` da
@@ -121,26 +124,34 @@ intentar la instalación desde la app.
 
 1. **La app instala el motor.** Verás las etapas de la instalación en pantalla.
    El motor queda en `~/.janitor` (en Windows, `%USERPROFILE%\.janitor`):
-   configuración, sesiones, memoria y el código del motor en
-   `~/.janitor/hermes-agent`.
+   configuración, sesiones, memoria, el código del motor en
+   `~/.janitor/hermes-agent` y el Python y las herramientas que usa, también
+   dentro de `~/.janitor`. No toca el Python de tu sistema.
 2. **Eliges el proveedor de IA.** **MiniMax** es el recomendado y viene
    preconfigurado (modelo por defecto `MiniMax-M3`); necesitas tu propia clave
    API de MiniMax. Puedes elegir otro proveedor si lo prefieres.
 3. **El navegador no se instala de entrada.** El navegador que usa el agente para
    navegar (Chromium) se descarga la primera vez que el agente lo necesita: esa
    primera navegación tarda bastante más que las siguientes.
+4. **Janitor queda en segundo plano al iniciar sesión.** La instalación deja el
+   servicio de fondo del motor arrancando solo cuando entras en tu sesión. Se
+   apaga en los Ajustes de la app.
 
 Los aplicativos opcionales (Honcho, n8n, LightRAG, NocoDB, WAHA, Firecrawl, Open
-Design) no se instalan con la base. Se añaden después, pidiéndoselos a Janitor.
-Todos menos Open Design usan Docker, y solo entonces hace falta. En Windows los
-que usan Docker no están disponibles.
+Design) y la memoria local `holographic` no se instalan con la base. Se añaden
+después, pidiéndoselos a Janitor. Todos menos Open Design y `holographic` usan
+Docker, y solo entonces hace falta. En Windows los que usan Docker no están
+disponibles.
 
 ## 7. El comando `janitor`
 
 La instalación deja también el comando `janitor`:
 
 - Linux y macOS: `~/.local/bin/janitor`.
-- Windows: `%USERPROFILE%\.janitor\bin`, añadido a tu `PATH` de usuario.
+- Windows: `%USERPROFILE%\.local\bin\janitor.exe`, con esa carpeta añadida a tu
+  `PATH` de usuario.
+
+No instala ningún comando `hermes`.
 
 Abre una terminal **nueva** para que lo encuentre. Usa el mismo home (`~/.janitor`)
 y las mismas sesiones que la app:
@@ -216,9 +227,12 @@ Quitar la app **no** borra el motor ni tus datos. Si quieres borrarlo todo:
 1. Si instalaste aplicativos opcionales con Docker, quítalos antes, uno por uno:
    `janitor services uninstall <nombre>` (`janitor services list` te dice cuáles
    tienes).
-2. Mueve a la papelera la carpeta del motor. **Ahí están tus sesiones, tu memoria
+2. Quita el arranque en segundo plano: `janitor gateway uninstall`.
+3. Mueve a la papelera la carpeta del motor. **Ahí están tus sesiones, tu memoria
    y tus claves API (`.env`)**: si quieres conservar algo, cópialo antes.
    - Linux y macOS: `~/.janitor` y el comando `~/.local/bin/janitor`.
-   - Windows: `%USERPROFILE%\.janitor`, y quita `%USERPROFILE%\.janitor\bin` de tu
-     `PATH` de usuario (Configuración → Sistema → Información → Configuración
-     avanzada del sistema → Variables de entorno).
+   - Windows: `%USERPROFILE%\.janitor` y el comando
+     `%USERPROFILE%\.local\bin\janitor.exe`. Si en `%USERPROFILE%\.local\bin` no
+     queda nada más, quita esa carpeta de tu `PATH` de usuario (Configuración →
+     Sistema → Información → Configuración avanzada del sistema → Variables de
+     entorno).

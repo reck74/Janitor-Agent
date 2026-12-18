@@ -12,13 +12,14 @@ import { test } from 'node:test'
 import { pathToFileURL } from 'node:url'
 import vm from 'node:vm'
 
-import { REPO_ROOT, RELEASE_CHANNEL_PATCHES, healedBranchSource, readReleaseBranch } from '../brand/release-channel.mjs'
+import { REPO_ROOT, RELEASE_CHANNEL_PATCHES, readReleaseBranch } from '../brand/release-channel.mjs'
 
-import { allPatches } from './brand-patches.mjs'
 import { APP_DIR } from './build.mjs'
 import { computePatchedFiles } from './patch-engine.mjs'
 
-const patched = computePatchedFiles(APP_DIR, allPatches())
+// P19 alone: what these patches do does not depend on the rest of the build's
+// patches (build.mjs --check and brand.test.mjs cover the whole set together).
+const patched = computePatchedFiles(APP_DIR, RELEASE_CHANNEL_PATCHES)
 const text = file => {
   assert.ok(patched.has(file), `${file} is not patched`)
 
@@ -49,65 +50,58 @@ test('the build reads the same channel Python does (janitor/release_channel.py)'
   }
 })
 
-/** The patched main.ts's DEFAULT_UPDATE_BRANCH and resolveHealedBranch, run against fakes. */
-function loadHealedBranch({ probeCode, configBranch }) {
+test('the default update branch is the channel', () => {
   const main = text('electron/main.ts')
-  const constLine = main.match(/^const DEFAULT_UPDATE_BRANCH = .*$/m)[0]
-  const fn = healedBranchSource()
 
-  // What ships is exactly the tested function, once.
-  assert.equal(main.split(fn).length - 1, 1, 'patched resolveHealedBranch not found verbatim in main.ts')
+  assert.equal(main.match(/^const DEFAULT_UPDATE_BRANCH = '([^']+)'/m)?.[1], channel)
+})
 
-  const calls = { git: [], writes: [] }
-  const context = vm.createContext({
-    OFFICIAL_REPO_HTTPS_URL: 'https://example.invalid/official.git',
-    getOriginUrl: async () => 'https://github.com/reck74/Janitor-Agent.git',
-    isOfficialSshRemote: () => false,
-    runGit: async args => {
-      calls.git.push(args)
+/** The patched buildManualUpdateCommand (electron/updater/checkout.ts), run as JS. */
+function manualCommand() {
+  const source = text('electron/updater/checkout.ts')
+  const body = source.match(/export function buildManualUpdateCommand\(currentBranch[^)]*\): string \{\n([\s\S]*?)\n\}\n/)
 
-      return { code: probeCode, stdout: '', stderr: '' }
-    },
-    rememberLog: () => {},
-    readDesktopUpdateConfig: () => ({ branch: configBranch }),
-    writeDesktopUpdateConfig: config => calls.writes.push(config)
-  })
+  assert.ok(body, 'buildManualUpdateCommand not found')
+  const context = vm.createContext({})
+  vm.runInContext(`this.build = function (currentBranch) {\n${body[1]}\n}`, context)
 
-  vm.runInContext(`${constLine.replace(/^const /, 'var ')}\n${fn}\nthis.resolveHealedBranch = resolveHealedBranch`, context)
-
-  return { resolve: context.resolveHealedBranch, calls, defaultBranch: context.DEFAULT_UPDATE_BRANCH }
+  return context.build
 }
 
-test('an install on the channel stays on it, and a branch gone from origin heals to the channel, not main', async () => {
-  const onChannel = loadHealedBranch({ probeCode: 2, configBranch: channel })
+test('the manual update command is `janitor update`, pinned only off the channel', () => {
+  const build = manualCommand()
 
-  assert.equal(onChannel.defaultBranch, channel)
-  assert.equal(await onChannel.resolve('/engine', channel), channel)
-  assert.equal(await onChannel.resolve('/engine', ''), channel)
-  assert.equal(onChannel.calls.git.length, 0, 'the channel itself is never probed')
+  assert.equal(build(channel), 'janitor update')
+  assert.equal(build(null), 'janitor update')
+  assert.equal(build('HEAD'), 'janitor update')
+  assert.equal(build('main'), 'janitor update --branch main')
+  assert.equal(build('janitor-app/dev'), 'janitor update --branch janitor-app/dev')
+})
 
-  const gone = loadHealedBranch({ probeCode: 2, configBranch: 'feature/gone' })
+test('the backend\'s commits-behind line names the channel', () => {
+  const source = text('src/lib/version-status.ts')
 
-  assert.equal(await gone.resolve('/engine', 'feature/gone'), channel)
-  assert.deepEqual(gone.calls.writes.map(config => config.branch), [channel])
-
-  // A developer's branch origin still publishes, and a network error (exit 128), keep the branch.
-  for (const probeCode of [0, 128]) {
-    const kept = loadHealedBranch({ probeCode, configBranch: 'janitor-app/dev' })
-
-    assert.equal(await kept.resolve('/engine', 'janitor-app/dev'), 'janitor-app/dev')
-    assert.equal(kept.calls.writes.length, 0)
-  }
+  assert.ok(source.includes(`branch: client ? branch : '${channel}',`), 'version-status.ts does not fall back to the channel')
+  assert.ok(!source.includes("branch: client ? branch : 'main'"))
 })
 
 test('a non-git build stamps the channel as the install branch', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'janitor-stamp-'))
 
   try {
-    fs.copyFileSync(path.join(APP_DIR, 'scripts', 'utils.mjs'), path.join(dir, 'utils.mjs'))
-    fs.writeFileSync(path.join(dir, 'write-build-stamp.mjs'), text('scripts/write-build-stamp.mjs'))
+    // The patched script beside links to the real files it imports (../product-identity.cjs,
+    // ../../../scripts/msix-shared.mjs, ./utils.mjs, ./bundle-env.mjs): Node resolves those by real path.
+    const scripts = path.join(dir, 'apps', 'desktop', 'scripts')
+    fs.mkdirSync(scripts, { recursive: true })
+    fs.mkdirSync(path.join(dir, 'scripts'))
+    for (const name of ['utils.mjs', 'bundle-env.mjs']) {
+      fs.symlinkSync(path.join(APP_DIR, 'scripts', name), path.join(scripts, name))
+    }
+    fs.symlinkSync(path.join(APP_DIR, 'product-identity.cjs'), path.join(dir, 'apps', 'desktop', 'product-identity.cjs'))
+    fs.symlinkSync(path.join(REPO_ROOT, 'scripts', 'msix-shared.mjs'), path.join(dir, 'scripts', 'msix-shared.mjs'))
+    fs.writeFileSync(path.join(scripts, 'write-build-stamp.mjs'), text('scripts/write-build-stamp.mjs'))
 
-    const stamp = await import(pathToFileURL(path.join(dir, 'write-build-stamp.mjs')).href)
+    const stamp = await import(pathToFileURL(path.join(scripts, 'write-build-stamp.mjs')).href)
     const resolved = stamp.resolveStamp({ env: {}, execFn: () => null, repoRoot: dir })
 
     assert.equal(resolved.source, 'fallback')

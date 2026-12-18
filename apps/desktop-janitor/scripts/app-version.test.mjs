@@ -4,6 +4,7 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
+import module from 'node:module'
 import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
@@ -91,20 +92,48 @@ test('the builder config carries Janitor\'s version, not apps/desktop/package.js
   assert.doesNotMatch(merged.artifactName, /version/)
 })
 
-test('P21 resolves against apps/desktop and the shipped helper converts the engine version', () => {
+// A top-level `function name(` … `\n}\n` of a patched source, types stripped.
+function topLevelFunction(source, name, prefix = 'function') {
+  const start = source.indexOf(`\n${prefix} ${name}(`)
+
+  assert.ok(start >= 0, `${name} not found`)
+
+  return module.stripTypeScriptTypes(source.slice(start, source.indexOf('\n}\n', start) + 3)).replace(/^\nexport /, '\n')
+}
+
+test('P21 resolves against apps/desktop and the shipped code shows the engine version in its display form', async () => {
   const { ok, results } = checkPatches(APP_DIR, APP_VERSION_PATCHES)
 
   assert.ok(ok, JSON.stringify(results.filter(r => !r.ok)))
 
-  const main = computePatchedFiles(APP_DIR, APP_VERSION_PATCHES).get('electron/main.ts').toString('utf8')
+  const patched = computePatchedFiles(APP_DIR, APP_VERSION_PATCHES)
+  const main = patched.get('electron/main.ts').toString('utf8')
   // Evaluate the injected definition exactly as it ships.
-  const start = main.indexOf('function janitorDisplayVersion(')
-  const end = main.indexOf('\n}\n', start) + 2
   const context = vm.createContext({})
 
-  vm.runInContext(main.slice(start, end), context)
+  vm.runInContext(topLevelFunction(main, 'janitorDisplayVersion'), context)
 
   for (const [raw, shown] of DISPLAY_CASES) {
     assert.equal(context.janitorDisplayVersion(raw), shown, raw)
   }
+
+  // The connected backend: /api/health displayVersion of a fork checkout is pyproject's PEP 440 version.
+  const backend = vm.createContext({
+    resolveGatewayVersion: async request => (await request('/api/health')).displayVersion,
+    handleHermesApiRequest: async ({ path: route }) => (route === '/api/health' ? { displayVersion: '1.0.4+janitor.1' } : null)
+  })
+
+  vm.runInContext(`${topLevelFunction(main, 'janitorDisplayVersion')}\n${topLevelFunction(main, 'resolveHermesVersion')}`, backend)
+  assert.equal(await vm.runInContext('resolveHermesVersion({})', backend), '1.0.4-janitor.1')
+
+  // This machine's engine: `--version` prints the Janitor banner line (touchpoint banner).
+  const local = vm.createContext({})
+
+  vm.runInContext(topLevelFunction(patched.get('electron/local-runtime-version.ts').toString('utf8'), 'parseLocalRuntimeVersion', 'export function'), local)
+
+  const parse = output => vm.runInContext(`parseLocalRuntimeVersion(${JSON.stringify(output)})`, local)
+
+  assert.equal(parse('THE JANITOR v1.0.4-janitor.1 (2026.12.10)\nInstall directory: /home/ana/.janitor/hermes-agent\n'), '1.0.4-janitor.1')
+  assert.equal(parse('Hermes Agent v1.0.4 (2026.12.10)\n'), '1.0.4', "upstream's line still reads")
+  assert.equal(parse('Python: 3.14.0\n'), '')
 })

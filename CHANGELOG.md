@@ -9,6 +9,56 @@ retiró.
 
 ## Sin publicar
 
+### Salto del motor a Hermes `v1.0.4` (versión `1.0.4+janitor.1`, sin etiqueta)
+
+Rama `upstream-sync-v1.0.4`: del motor de Hermes `v2026.9.24` al `v1.0.4`, 20
+versiones de golpe. Plan y decisiones del dueño:
+`docs/janitor/plans/sincronizacion-upstream-v1.md`.
+
+#### Cambia
+- **Instalación sin venv.** El motor se instala con `pm`, el gestor de upstream:
+  Python 3.14 y las herramientas viven dentro de `~/.janitor`; sin Chromium ni
+  `cua-driver` de entrada y sin comandos `hermes*` en el PATH.
+- El comando `janitor` es un lanzador propio (`~/.local/bin/janitor`); en Windows,
+  un `janitor.exe` en `%USERPROFILE%\.local\bin` (antes, `%USERPROFILE%\.janitor\bin`).
+- **Servicio en segundo plano al iniciar sesión, por defecto**, con interruptor en
+  los Ajustes de la app. Conserva el nombre del servicio de upstream (excepción a la
+  directiva #5).
+- **`janitor update` rehecho sobre `pm`**: cada paso que necesita el código nuevo
+  corre en un proceso aparte; si la actualización falla antes del punto de
+  confirmación, vuelve a la versión anterior y solo dice que quedó como estaba si lo
+  comprobó; si falla después, sale con error y el siguiente `janitor update` lo
+  termina. Pausa el servicio en segundo plano mientras mueve el motor y lo reanuda
+  siempre. No ejecuta la rutina de mantenimiento de upstream. El botón de
+  actualizar del panel web remite a `janitor update`.
+- **Memoria opcional**: `holographic` (local, sin Docker) y Honcho se instalan
+  como plugins del catálogo de upstream fijados a un commit, cada uno con su
+  skill guiada (`janitor-holographic` nueva).
+- **La base no descarga ningún plugin** de los que upstream instala por defecto y
+  no consulta el catálogo de plugins a diario; nada de la cuenta ni del nivel
+  gratuito de Nous. Nous Portal sigue como proveedor en «Otros proveedores».
+- **Homes existentes**: al arrancar o al actualizar, la migración de layout v3
+  lleva al `config.yaml` de cada agente esas mismas claves, sin pisar las que ya
+  tengas, con copia previa en `~/.janitor/.backup/`
+  (`scripts/migrate-janitor-layout-v3.sh --dry-run` para verlo antes).
+- Skills: `docx`, `xlsx` y `powerpoint` pasan a `microsoft-office`; `notion`
+  desaparece (upstream la retiró).
+- **App**: enlaces `janitor://` en lugar de `hermes://`; textos del motor en
+  español a partir del catálogo de upstream con marca Janitor; la pantalla
+  «Agentes» de Janitor pasa a llamarse «Plantillas»; «Proyectos» es una página de
+  la barra en la navegación nueva. Ocultos: nube y cuenta de Nous, modelo
+  gratuito, conectores alojados, chat de configuración guiada, la variante en la
+  nube de «Pantalla» y las métricas compartidas.
+- Paquetes: Linux (AppImage y Arch), Windows x64 (instalador NSIS sin firmar) y
+  macOS Apple Silicon. macOS Intel se retira.
+
+#### Sin verificar
+- Ninguna instalación real desde la app compilada, ningún paquete compilado ni la
+  app abierta; nada en Windows ni en macOS reales; el CI no ha corrido en GitHub.
+- El paso de las instalaciones `0.21.5-janitor.N` (reinstalar sobre el mismo home)
+  y la versión de corte `0.21.5-janitor.7`: pendientes.
+- `janitor update` de punta a punta con `pm` real y servicios vivos.
+
 ## `0.21.5+janitor.6` — etiqueta `v0.21.5-janitor.6` (2026-12-12)
 
 ### Añadido

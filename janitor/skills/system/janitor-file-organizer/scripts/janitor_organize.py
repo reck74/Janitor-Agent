@@ -21,7 +21,7 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import janitor_fs_safety as fs  # noqa: E402
+import janitor_fs_safety as fs
 
 SCHEMA = "janitor-organizer-plan/1"
 UNDO_SCHEMA = "janitor-organizer-undo/1"
@@ -391,7 +391,7 @@ def cmd_apply(a: argparse.Namespace) -> int:
     return 0
 
 
-def _make_dirs(path: str, root: str, journal: "fs.Journal", jot) -> str | None:
+def _make_dirs(path: str, root: str, journal: fs.Journal, jot) -> str | None:
     """Create the missing folders of *path*, journaling each one before mkdir."""
     missing = []
     cur = path

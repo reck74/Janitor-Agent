@@ -2,9 +2,9 @@
 // "untranslated" report. Pure functions over source text; the patch engine
 // (scripts/patch-engine.mjs) decides when to write.
 
-import { ALLOWLIST, FORBIDDEN, RULES } from '../brand/catalog-rules.mjs'
+import { ALLOWLIST, CATALOG_SCOPES, FORBIDDEN, RULES } from '../brand/catalog-rules.mjs'
 
-import { classifyLiterals, literalText, rewriteLiterals, skeleton } from './ts-literals.mjs'
+import { classifyLiterals, literalText, rewriteLiterals, scopedValues, skeleton } from './ts-literals.mjs'
 
 const MASK_OPEN = '\u0000'
 const MASK_CLOSE = '\u0001'
@@ -34,11 +34,12 @@ function unmask(text, saved) {
 }
 
 /**
- * Apply the brand rules to every value literal of a catalog.
+ * Apply the brand rules to every value literal of a catalog (only the Spanish
+ * ones when `scope` is given, see CATALOG_SCOPES).
  * Returns { output, stats } where stats = { matchesBefore, replaced: {rule: n}, allowlisted: {entry: n} }.
  */
-export function brandCatalog(source, { rules = RULES, allowlist = ALLOWLIST } = {}) {
-  const { values } = classifyLiterals(source)
+export function brandCatalog(source, { rules = RULES, allowlist = ALLOWLIST, scope } = {}) {
+  const values = scopedValues(source, scope)
   const stats = { matchesBefore: 0, replaced: {}, allowlisted: {} }
 
   for (const rule of rules) stats.replaced[rule.id] = 0
@@ -71,10 +72,10 @@ export function brandCatalog(source, { rules = RULES, allowlist = ALLOWLIST } = 
  * Guard: every value literal, minus allowlisted substrings, must be free of
  * FORBIDDEN. Returns the violations as [{ path, value }].
  */
-export function catalogViolations(source, { allowlist = ALLOWLIST, forbidden = FORBIDDEN } = {}) {
+export function catalogViolations(source, { allowlist = ALLOWLIST, forbidden = FORBIDDEN, scope } = {}) {
   const violations = []
 
-  for (const literal of classifyLiterals(source).values) {
+  for (const literal of scopedValues(source, scope)) {
     const value = literalText(source, literal)
     let stripped = value
 
@@ -94,16 +95,16 @@ export function formatViolations(file, violations) {
  * Structural invariant of the transform: same key paths, and every token
  * outside string/template text is byte-identical.
  */
-export function assertOnlyLiteralTextChanged(before, after) {
-  const keysBefore = classifyLiterals(before).keys.map(k => k.path)
-  const keysAfter = classifyLiterals(after).keys.map(k => k.path)
+export function assertOnlyLiteralTextChanged(before, after, options = {}) {
+  const keysBefore = classifyLiterals(before, options).keys.map(k => k.path)
+  const keysAfter = classifyLiterals(after, options).keys.map(k => k.path)
 
   if (JSON.stringify(keysBefore) !== JSON.stringify(keysAfter)) {
     throw new Error('catalog transform changed the set of object keys')
   }
 
-  const a = skeleton(before)
-  const b = skeleton(after)
+  const a = skeleton(before, options)
+  const b = skeleton(after, options)
 
   if (a.length !== b.length || a.some((token, n) => token !== b[n])) {
     throw new Error('catalog transform changed code outside string literals')
@@ -111,11 +112,11 @@ export function assertOnlyLiteralTextChanged(before, after) {
 }
 
 /** Patch-engine transform: brand the catalog, then fail on any leftover. */
-export function catalogTransform(file) {
+export function catalogTransform(file, scope = CATALOG_SCOPES[file]) {
   return source => {
-    const { output } = brandCatalog(source)
-    assertOnlyLiteralTextChanged(source, output)
-    const violations = catalogViolations(output)
+    const { output } = brandCatalog(source, { scope })
+    assertOnlyLiteralTextChanged(source, output, { jsx: Boolean(scope?.jsx) })
+    const violations = catalogViolations(output, { scope })
 
     if (violations.length > 0) {
       throw new Error(

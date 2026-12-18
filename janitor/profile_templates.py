@@ -29,7 +29,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, Iterator, List, Optional
 
-import yaml
+import hermes_yaml as yaml
 
 from janitor.home import ASSETS_ROOT, PACKAGE_ROOT
 
@@ -72,8 +72,8 @@ class Created:
     name: str
     path: Path
     template: str
-    skills: List[str] = field(default_factory=list)
-    env_keys: List[str] = field(default_factory=list)
+    skills: list[str] = field(default_factory=list)
+    env_keys: list[str] = field(default_factory=list)
 
 
 def _load(directory: Path) -> Template:
@@ -101,7 +101,7 @@ def _load(directory: Path) -> Template:
     )
 
 
-def list_templates(root: Path = TEMPLATES_ROOT) -> List[Template]:
+def list_templates(root: Path = TEMPLATES_ROOT) -> list[Template]:
     return [_load(d) for d in sorted(root.iterdir()) if (d / "template.yaml").is_file()] if root.is_dir() else []
 
 
@@ -145,7 +145,7 @@ def _serving(home_root: Path) -> Iterator[None]:
             os.environ["HERMES_HOME"] = previous
 
 
-def provider_env_keys(config: dict) -> List[str]:
+def provider_env_keys(config: dict) -> list[str]:
     """The ``.env`` variables the model provider of ``config`` reads: its API keys and base URL."""
     model = config.get("model")
     provider = model.get("provider") if isinstance(model, dict) else None
@@ -155,7 +155,7 @@ def provider_env_keys(config: dict) -> List[str]:
     from hermes_cli.providers import get_provider, normalize_provider
 
     canonical = normalize_provider(str(provider))
-    keys: List[str] = list(_UNREGISTERED_PROVIDER_KEYS.get(canonical, ()))
+    keys: list[str] = list(_UNREGISTERED_PROVIDER_KEYS.get(canonical, ()))
     # A custom endpoint (``providers.<name>``) names its own key variable.
     custom = (config.get("providers") or {}).get(str(provider))
     if isinstance(custom, dict):
@@ -171,15 +171,18 @@ def provider_env_keys(config: dict) -> List[str]:
     return keys
 
 
-def _env_values(path: Path) -> Dict[str, str]:
+def _env_values(path: Path) -> dict[str, str]:
+    """The root ``.env`` as the engine reads it (``hermes_cli.dotenv_parser``: UTF-16 and a
+    BOM decoded, latin-1 fallback, NULs dropped), ``${VAR}`` resolved as ``dotenv_values``
+    did: earlier lines first, then this process's environment."""
     if not path.is_file():
         return {}
-    from dotenv import dotenv_values
+    from hermes_cli.dotenv_parser import load_dotenv_dict
 
-    return {k: v for k, v in (dotenv_values(path, encoding="utf-8-sig") or {}).items() if v and v.strip()}
+    return {k: v for k, v in load_dotenv_dict(path, lookup_env=dict(os.environ)).items() if v.strip()}
 
 
-def _copy_provider_env(root_env: Path, profile_env: Path, keys: List[str]) -> List[str]:
+def _copy_provider_env(root_env: Path, profile_env: Path, keys: list[str]) -> list[str]:
     values = _env_values(root_env)
     copied = [k for k in keys if k in values]
     if not copied:
@@ -293,7 +296,8 @@ def _clean_source(root: Path, model: dict) -> Iterator[None]:
     _remove_stale_seeds(profiles)
     source = Path(tempfile.mkdtemp(prefix=SEED_PREFIX, dir=profiles))
     try:
-        (source / "config.yaml").write_text(yaml.safe_dump({"model": model}, sort_keys=False), encoding="utf-8")
+        seed = yaml.safe_dump({"model": model}, sort_keys=False, width=yaml.ROUNDTRIP_YAML_WIDTH)
+        (source / "config.yaml").write_text(seed, encoding="utf-8")
         with _serving(source):
             if Path(get_default_hermes_root()).resolve() != root.resolve():
                 raise TemplateError("no se puede crear el agente sin credenciales en esta instalación")
@@ -370,6 +374,9 @@ def provision_profile(profile: Path, root: Path, template: str, soul: str, overr
     skin_dst = profile / "skins" / SKIN_FILE
     skin_dst.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(skin_src if skin_src.is_file() else ASSETS_ROOT / SKIN_FILE, skin_dst)
+    from janitor.profile_ensure import mark_done
+
+    mark_done(profile)  # born with Janitor's setup: the start-up pass never revisits it
     return config
 
 

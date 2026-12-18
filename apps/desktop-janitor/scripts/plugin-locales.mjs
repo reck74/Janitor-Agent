@@ -23,13 +23,45 @@ export const PLUGIN_LOCALES = [
       `const es: KanbanMessages = ${literal}\n\nexport const KANBAN_LOCALES: PluginLocaleBundles = { en, es, ja, zh, 'zh-hant': zhHant }`
   },
   {
+    // v1.0.4: upstream's own partial Spanish wins; ours fills the keys it lacks.
     plugin: 'hermes-bots',
     file: 'src/plugins/hermes-bots/i18n.ts',
     english: 'const en: BotsMessages = ',
-    spanish: 'const es: BotsMessages = ',
-    find: "export const BOTS_LOCALES: PluginLocaleBundles = { en, ja, zh, 'zh-hant': zhHant }",
+    spanish: 'const janitorBotsEs: JanitorBotsEs = ',
+    upstreamSpanish: { exportName: 'BOTS_LOCALES', key: 'es' },
+    find: '/** Registered via `ctx.i18n.register` at plugin load (disposer tracked). */\nexport const BOTS_LOCALES: PluginLocaleBundles = {\n',
     replace: literal =>
-      `const es: BotsMessages = ${literal}\n\nexport const BOTS_LOCALES: PluginLocaleBundles = { en, es, ja, zh, 'zh-hant': zhHant }`
+      [
+        '// Janitor build (P11, apps/desktop-janitor/brand/plugin-locales/hermes-bots.es.mjs): Spanish for',
+        "// the Bot Mode keys upstream's es lacks, merged under upstream's own Spanish.",
+        'type JanitorBotsEs = { [K in keyof BotsMessages]?: Partial<BotsMessages[K]> }',
+        '',
+        `const janitorBotsEs: JanitorBotsEs = ${literal}`,
+        '',
+        'function janitorBotsMerge(base: object, over: object): NonNullable<PluginLocaleBundles[\'en\']> {',
+        '  const out: Record<string, unknown> = { ...base }',
+        "  const nested = (v: unknown) => typeof v === 'object' && v !== null && !Array.isArray(v)",
+        '',
+        '  for (const [key, value] of Object.entries(over)) {',
+        '    out[key] = nested(out[key]) && nested(value) ? janitorBotsMerge(out[key] as object, value as object) : value',
+        '  }',
+        '',
+        "  return out as NonNullable<PluginLocaleBundles['en']>",
+        '}',
+        '',
+        '/** Registered via `ctx.i18n.register` at plugin load (disposer tracked). */',
+        'export const BOTS_LOCALES: PluginLocaleBundles = {',
+        ''
+      ].join('\n')
+  },
+  {
+    // Second half of the same change: es = ours merged under upstream's.
+    plugin: 'hermes-bots',
+    id: 'P11-locale-es:hermes-bots#merge',
+    file: 'src/plugins/hermes-bots/i18n.ts',
+    find: '  es: { canonical: CANONICAL_GROUP_LOCALES.es, crossGateway: CROSS_GATEWAY_GROUP_LOCALES.es, ...GROUP_SURFACE_ES }\n}\n',
+    replace: () =>
+      '  es: janitorBotsMerge(janitorBotsEs, { canonical: CANONICAL_GROUP_LOCALES.es, crossGateway: CROSS_GATEWAY_GROUP_LOCALES.es, ...GROUP_SURFACE_ES })\n}\n'
   },
   {
     plugin: 'radio',
@@ -57,7 +89,7 @@ export function bundleLiteral(plugin) {
 
 export function pluginLocalePatches(entries = PLUGIN_LOCALES) {
   return entries.map(entry => ({
-    id: `P11-locale-es:${entry.plugin}`,
+    id: entry.id ?? `P11-locale-es:${entry.plugin}`,
     purpose: `Spanish bundle for the ${entry.plugin} plugin (brand/plugin-locales/${entry.plugin}.es.mjs)`,
     file: entry.file,
     find: entry.find,

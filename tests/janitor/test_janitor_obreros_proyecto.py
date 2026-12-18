@@ -13,7 +13,7 @@ import json
 import os
 import shlex
 import threading
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -572,7 +572,7 @@ def test_autorizar_la_carpeta_de_proyectos_avisa_y_pide_confirmacion(raiz, carpe
     assert codigo == 0 and trabajos.carpetas(raiz) == (str(carpeta),)
 
 
-@pytest.mark.linux_only  # crear enlaces en Windows pide permisos; como en test_janitor_proyectos.py
+@pytest.mark.platforms("linux")  # crear enlaces en Windows pide permisos; como en test_janitor_proyectos.py
 def test_por_un_enlace_tambien_avisa(raiz, carpeta, tmp_path):
     atajo = tmp_path / "atajo"
     atajo.symlink_to(carpeta, target_is_directory=True)
@@ -671,7 +671,7 @@ def test_lo_que_pide_el_agente_no_se_hace_pasar_por_el_alcance(raiz, carpeta):
     # Sin «< > : " / \\ | ? *» ni punto o espacio final: una carpeta válida en los tres sistemas.
     "a b;$(id) » - Permisos= todo `x` 'y'",
     # Con «:» (y «"»), que Windows no admite en un nombre: solo donde el sistema lo deja crear.
-    pytest.param('a b;$(id) » - Permisos: "todo"', marks=pytest.mark.linux_only),
+    pytest.param('a b;$(id) » - Permisos: "todo"', marks=pytest.mark.platforms("linux")),
 ])
 def test_un_nombre_de_proyecto_hostil_no_abre_lineas_ni_ejecuta_al_pegar(raiz, carpeta, nombre):
     proyecto = adoptado(carpeta, nombre)
@@ -799,7 +799,7 @@ def test_preferencias_escritas_a_mano_fuera_de_margen_no_valen(raiz, carpeta):
     assert enviar(raiz, tienda).datos["proyecto"]["nombre"] == "tienda"
 
 
-@pytest.mark.linux_only  # `chmod(0)` no quita la lectura en Windows
+@pytest.mark.platforms("linux")  # `chmod(0)` no quita la lectura en Windows
 def test_un_registro_ilegible_del_equipo_bloquea_el_envio(raiz, carpeta):
     if hasattr(os, "geteuid") and os.geteuid() == 0:
         pytest.skip("como root se lee cualquier archivo")
@@ -854,7 +854,7 @@ def test_solo_cuentan_los_tokens_de_las_ultimas_24_horas(raiz, carpeta):
     preferencias.fijar("tienda", {"tope_tokens_dia": 1000})
     viejo = enviar(raiz, tienda)
     gastar(raiz, viejo.id, 5000)
-    hace_dos_dias = (datetime.now(timezone.utc) - timedelta(days=2)).isoformat(timespec="seconds")
+    hace_dos_dias = (datetime.now(UTC) - timedelta(days=2)).isoformat(timespec="seconds")
     registro.escribir_json(viejo.ruta / registro.TRABAJO, {**viejo.datos, "creado": hace_dos_dias})
     assert enviar(raiz, tienda).datos["proyecto"]["nombre"] == "tienda"
 
@@ -870,7 +870,7 @@ def test_un_trabajo_de_otro_agente_que_arranca_cuenta_en_marcha(raiz, carpeta):
     with pytest.raises(Rechazo, match="ya tiene 1 trabajos en marcha"):
         enviar(raiz, tienda)
     # Pasada la gracia sin ejecutor, ya no está en marcha.
-    hace_una_hora = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat(timespec="seconds")
+    hace_una_hora = (datetime.now(UTC) - timedelta(hours=1)).isoformat(timespec="seconds")
     registro.escribir_json(arrancando.ruta / registro.TRABAJO, {**arrancando.datos, "creado": hace_una_hora})
     assert enviar(raiz, tienda).datos["proyecto"]["nombre"] == "tienda"
 

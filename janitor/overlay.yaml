@@ -23,8 +23,8 @@ schema: 1
 
 upstream:
   repo: https://github.com/NousResearch/hermes-agent.git
-  # Hermes v2026.9.24 — upstream parent of the last chore(sync) merge.
-  base: f97608f178d1ffeca59860195ab7da295f7c8e5f
+  # Hermes v1.0.4 — upstream parent of the last chore(sync) merge.
+  base: 3158e0779add50282a6fa69e16e4eb2a26a9a623
 
 fork_paths:
   - janitor/**
@@ -36,6 +36,7 @@ fork_paths:
   - scripts/verify-firecrawl-pgcron.sh
   # Janitor's half of the desktop update hand-off, sourced by posix.sh (plan Fase 9).
   - scripts/desktop-update/janitor-app.sh
+  - scripts/desktop-update/janitor-app.ps1
   # Root name the banner touchpoints import janitor.version by.
   - janitor_version.py
   - janitor-tui.png
@@ -46,8 +47,13 @@ fork_paths:
 
 touchpoints:
   - id: version
-    files: [pyproject.toml, hermes_cli/__init__.py, uv.lock]
-    why: Version carries the `+janitor.N` local segment.
+    files: [pyproject.toml, uv.lock, hermes_cli/version_info.py]
+    why: >-
+      pyproject declares `<hermes>+janitor.N` (upstream keeps `0.0.0` and derives
+      its version from git tags); `version_info._git_version_info` reports that
+      declared local-segment version instead of reachable `vX.Y.Z` tags, which in
+      a Janitor checkout are the fork's own or a stray local tag.
+    upstream_candidate: true
     verify: test:version
     merge: reapply
 
@@ -65,36 +71,18 @@ touchpoints:
       - hermes_cli/cli_render.py
       - hermes_cli/_startup_fast.py
       - tests/hermes_cli/test_startup_fast_guards.py
+      - tests/hermes_cli/test_chat_launch.py
+      - tests/hermes_cli/test_update_channel_root_scope.py
+      - tests/e2e/core/windows/test_boot_lifecycle.py
+      - tests/e2e/core/windows_update/test_fresh_install_update.py
+      - tests/e2e/core/windows_update/test_paths_and_acls.py
     why: >-
-      Version label reads `THE JANITOR v<display_version>`; upstream tests
-      asserting the label follow AGENTS.md directive #12.
+      Version label reads `THE JANITOR v<display_version>`, without upstream's release date
+      (`hermes_cli.__release_date__` is upstream's, not this build's) and, on a git checkout
+      whose channel resolves to main, with `· local <HEAD>` instead of `· upstream
+      <origin/main>` (on a Janitor checkout origin/main is the fork's main as of the clone,
+      not upstream); upstream tests asserting the label follow AGENTS.md directive #12.
     verify: test:banner
-    merge: reapply
-    upstream_candidate: true
-
-  - id: update-channel
-    files: [hermes_cli/banner.py]
-    why: >-
-      The passive update probe of a local checkout (`_check_via_local_git`,
-      `_compute_git_banner_state`) compares against the module constant
-      `_UPDATE_BRANCH` instead of a fixed `main`. Upstream's value stays
-      `"main"`, so upstream behaviour is unchanged; Janitor's launcher and
-      plugin set it to the release channel (`janitor/release_channel.py`,
-      branch `stable`) so the banner and the TUI badge announce tagged
-      releases only. The nix embedded-revision path (`_upstream_main_sha`,
-      `_check_via_rev`) is untouched. Every changed line carries `# JANITOR:`.
-    verify: test:update-channel
-    merge: reapply
-    upstream_candidate: true
-
-  - id: mcp-dashboard-endpoints
-    files:
-      - hermes_cli/mcp_config.py
-      - hermes_cli/web_routers/mcp.py
-    why: >-
-      `POST /api/mcp/servers/{name}/discover` (tools with inputSchema) and
-      `GET /api/mcp/servers/{name}/logs` (per-server stderr slice).
-    verify: test:mcp-dashboard-endpoints
     merge: reapply
     upstream_candidate: true
 
@@ -113,53 +101,104 @@ touchpoints:
     merge: reapply
     upstream_candidate: true
 
-  - id: update-single-flight
-    files:
-      - gateway/slash_commands.py
+  - id: plugin-skill-offer-gate
+    files: [agent/skill_commands.py]
     why: >-
-      The messaging /update handler rewrote .update_pending.json and removed
-      .update_exit_code before spawning, so a second /update (or one sent
-      while the app or a terminal held the update lock) made the first
-      update's watcher announce a failure with the real update still running.
-      `_update_already_running` answers "already running" before any marker
-      is touched: the shared lock is held, or a pending/claimed marker
-      younger than the watcher's 30-minute ceiling still exists (its watcher
-      has not delivered the result yet). The defect is
-      upstream's. Every changed line carries `# JANITOR:`.
-    verify: test:update-single-flight
+      v1.0.4 gives every plugin skill a `/<plugin>:<skill>` slash command (CLI, TUI, the
+      app's local sessions) that loads it without `pre_tool_call`, filtered only by the
+      SKILL.md on disk. `_scan_plugin_skill_commands` also applies the offer gates the
+      prompt index already applies to the frontmatter given to `ctx.register_skill`
+      (platforms / environments / requires_apps), so a skill registered out of offer gets
+      no command either. Janitor's approved project skills register with
+      `requires_apps` naming no declared app (janitor/plugin/proyectos_skills.py): they
+      are announced and loaded only in their project. Two `# Janitor:` lines.
+    verify: test:plugin-skill-offer-gate
+    merge: reapply
+    upstream_candidate: true
+
+  - id: default-plugins-off
+    files: [hermes_cli/default_plugins.py]
+    why: >-
+      The base downloads no plugin (owner, 2026-12-14), including any default the live
+      catalog adds later. `plugins.install_defaults: false` makes `fetch_policy` (the
+      default-plugin pass and its ensure/boot callers) deny that home, so `install_defaults`
+      reports `skipped: install-defaults-off` and no installer child is spawned;
+      `fetch_allowed` (on-demand catalog installs) reads the policy without that key, and
+      `security.allow_lazy_installs` / the browser download are untouched. Without the key
+      upstream behaves as before. Every changed line carries `# Janitor:`.
+    verify: test:default-plugins-off
+    merge: reapply
+    upstream_candidate: true
+
+  - id: profile-create-hooks
+    files: [hermes_cli/profile_provision.py]
+    why: >-
+      Every Janitor agent is born without upstream's skill pack, without default catalog
+      plugins and with Janitor's settings, whoever creates it (directive #19, task F10-52):
+      the app's «Agentes» page and bots page (`profiles.create`, `POST /api/profiles`), the
+      gateway and the terminal all end in `provision_profile`. A generic seam:
+      `register_create_hook(hook)` adds a `hook(path, request)` that `provision_profile` runs
+      right after the core create and before any post-create step (bundled skills, default
+      plugins, logins, model); a hook that raises is one more warning, never undoes the create.
+      The Janitor plugin registers `janitor.profile_ensure.on_profile_created` from
+      `register()`, which runs in the app's single gateway (it never goes through the
+      launcher). Without a registered hook upstream behaves as before. Every changed line
+      carries `# Janitor:`.
+    verify: test:profile-create-hooks
     merge: reapply
     upstream_candidate: true
 
   - id: runtime-copy
     files:
       - agent/i18n.py
-      - gateway/run_turn.py
-      - gateway/run_notifications.py
-      - hermes_cli/commands.py
-      - hermes_cli/commands_platforms.py
       - hermes_cli/web_server_messaging.py
       - hermes_cli/_startup_fast.py
     why: >-
-      English literals the engine sends to a user with no key in upstream's
-      en.yaml ask the i18n catalog first: `agent.i18n.t_default(key,
-      english)` returns the catalog text, else the inline English, so
-      upstream catalogs give upstream output byte for byte. Call sites: the
-      one-time "no home channel" notice (run_turn), the /update watcher and
-      post-update/restart notices (run_notifications), command descriptions
-      in gateway /help, /commands and the Telegram command menu
-      (`commands.localized_description`), and the Telegram QR pairing errors
-      (web_server_messaging; expired/claimed stay English because the app
-      matches those words in the 410 body), and the `--version` lines after the
-      banner (_startup_fast, also in touchpoint banner). Keys live under `runtime_copy.*`
-      in janitor/locales/es.yaml. Every changed line carries `# JANITOR:`.
+      English literals with no key in upstream's en.yaml ask the catalog first via
+      `agent.i18n.t_default(key, english)` (else the inline English, byte for byte).
+      Call sites: the Telegram QR pairing errors (web_server_messaging; expired/claimed
+      stay English because the app matches those words in the 410 body) and the
+      `--version` lines after the banner (_startup_fast, also in touchpoint banner).
+      Notices and command descriptions are upstream catalog keys since v1.0.x,
+      rebranded by `janitor.locales.brand`. Keys live under `runtime_copy.*` in
+      janitor/locales/es.yaml. Every changed line carries `# JANITOR:`.
     verify: test:runtime-copy
     merge: reapply
     upstream_candidate: true
 
-  - id: web-typecheck
-    files: [web/package.json]
-    why: "`tsc -b --noEmit`; upstream's `tsc -p .` checks no files (tsconfig has `files: []`)."
-    verify: ci:janitor-ci
+  - id: left-core-copy
+    files:
+      - hermes_cli/memory_provider_migration.py
+      - hermes_cli/left_core_migration/migrate.py
+      - hermes_cli/left_core_migration/hints.py
+    why: >-
+      Upstream's migration of features that left core into catalog plugins runs in Janitor
+      (owner, 2026-12-18, directive #8): it installs, at the catalog's pin, the plugin of a
+      feature the user already used. Its notices and install hints are English literals that
+      name `hermes`, a command a Janitor install does not have. `_profile_command` (the one
+      builder of every `hermes [-p <profile>] plugins install|enable|update <name>` those
+      notices print, memory providers included) takes the command name from the catalog key
+      `runtime_copy.cli_command` (`janitor` in Janitor's Spanish overlay), and the notices a
+      user of a moved feature reads (installed, installed but off, install failed, feature off,
+      the provider hints appended to «unknown provider») ask the catalog first through
+      `agent.i18n.t_default` (keys `runtime_copy.left_core.*`, janitor/locales/es.yaml), the
+      same mechanism as touchpoint runtime-copy. Without those keys the English prints byte
+      for byte. Every changed statement is marked `# JANITOR: left-core-copy`.
+    verify: test:left-core-copy
+    merge: reapply
+    upstream_candidate: true
+
+  - id: left-core-provider-recheck
+    files: [hermes_cli/left_core_migration/migrate.py]
+    why: >-
+      `recover_for_provider` (runtime resolution, before any agent exists) skipped a home this
+      process had already tried even when its config.yaml or .env changed since, although the
+      package promises a retry then (`recover_at_startup` already compares
+      `settings_fingerprint`). Upstream every home has the Gemini plugin by default; a Janitor
+      home gets it only when it uses Gemini (owner, 2026-12-18), so a user who picks Gemini while
+      the app's gateway runs hit «unknown provider» until a restart. The early return now also
+      requires the same fingerprint. Two marked lines.
+    verify: test:left-core-provider-recheck
     merge: reapply
     upstream_candidate: true
 
@@ -169,16 +208,10 @@ touchpoints:
       - ui-tui/src/components/branding.tsx
       - ui-tui/src/__tests__/brandingSkinTagline.test.ts
     why: >-
-      Skin keys `branding.tagline` / `branding.vendor` replace the hardcoded
-      Nous Research tagline and vendor label. The Janitor look itself is the
+      Skin keys `branding.tagline` / `branding.vendor` override the i18n catalog
+      taglines (`chatBits.branding.tagFull/tagMid`) and the hardcoded Nous
+      Research vendor label (tiny banner tier, session panel). The Janitor look itself is the
       `sentry-janitor` skin (assets/janitor/sentry-janitor.yaml).
-    verify: ci:janitor-ci
-    merge: reapply
-    upstream_candidate: true
-
-  - id: tui-test-timeout
-    files: [ui-tui/vitest.config.ts]
-    why: 15s vitest timeout; cursorDriftRegression.test.ts flakes at the 5s default on CI runners.
     verify: ci:janitor-ci
     merge: reapply
     upstream_candidate: true
@@ -186,122 +219,176 @@ touchpoints:
   - id: install-ps1
     files: [scripts/install.ps1]
     why: >-
-      The Windows twin of install-sh (F6-05): the desktop app downloads it and
-      runs it stage by stage with Windows PowerShell 5.1. It clones
-      reck74/Janitor-Agent (git and ZIP fallback) into %USERPROFILE%\.janitor by
-      default (the same ~/.janitor on every platform), defaults -Branch to the
-      release channel (`stable`, janitor/release_channel.py), installs the
-      browser (Playwright Chromium, Browser Use CLI) only with -WithBrowser and
-      Computer Use only with -WithComputerUse, stages only the `janitor`
-      launcher (requires venv\Scripts\janitor.exe; never hermes / hermes-acp),
-      and in the config-templates stage runs `python -m janitor.seed --home`
-      and writes .no-bundled-skills instead of syncing upstream's bundled
-      skills. HERMES_HOME is never persisted as a user variable (it would
-      hijack, or be hijacked by, a real Hermes install). PortableGit still lands
-      in <home>\git and is published through HERMES_GIT_BASH_PATH, as upstream.
-      A home holding the legacy terminal install (`janitor-core/`) is refused
-      in every -Stage, in -Ensure / -PostInstall and in the full run before
-      anything is written, with the Spanish reason in the {ok:false} JSON frame
-      the app reads. New visible text is Spanish; the file stays pure ASCII
-      (accents as \uXXXX through Get-JanitorText). Upstream's dead second
-      autostash-restore block (old `installers` touchpoint) is gone. Every
-      changed hunk carries a `# JANITOR:` comment. Review fixes: a seed that
-      cannot run (no venv python, janitor.seed exit != 0) fails the
-      config-templates stage; an existing checkout whose origin is not the fork
-      is refused before any stash/fetch/reset; recreating the venv stops only
-      processes running from THAT venv and only gateway tasks whose action
-      points into this home (no system-wide `taskkill /IM hermes.exe`); the
-      repository/path stage titles are Spanish; -IncludeDesktop is refused.
+      The Windows twin of install-sh: a thin layer over upstream's PM installer (v1.0) that
+      the desktop app runs stage by stage with Windows PowerShell 5.1. Marked lines set the
+      defaults (repo reck74/Janitor-Agent; -Branch `stable` = janitor/release_channel.py
+      RELEASE_BRANCH; home %USERPROFILE%\.janitor and <home>\hermes-agent, never an
+      inherited HERMES_HOME, also in Initialize-ResolvedPaths; no Chromium and no
+      cua-driver unless -WithBrowser / -WithComputerUse), a -Commit pin lands on the branch
+      (checkout -B), never a detached HEAD, on clone and repair, and Invoke-JanitorPreflight
+      runs at the entry right after -Manifest. One `# Janitor:` block before the dot-source
+      guard redefines or wraps upstream functions: preflight refuses, before any write and
+      in every -Stage and the whole run, a home with `janitor-core/` (Spanish reason in the
+      {ok:false} frame), any -Channel and -IncludeDesktop; repository refuses an existing
+      readable checkout whose origin is not the fork; config runs `python -m janitor.seed
+      --home` after upstream's templates; products runs janitor/update_child.py `finish`
+      (none of upstream's maintenance) and publishes janitor.exe in
+      %USERPROFILE%\.local\bin with `janitor.seed --link-command`, the helper `janitor
+      update` shares (a distlib launcher like upstream's hermes.exe that runs janitor.cli
+      before hermes_bootstrap), puts only that folder on the User PATH and takes <home>\bin
+      off it (upstream re-stages hermes.exe / hermes-acp.exe there at every engine start and
+      registers it only for the home new consoles resolve, which a Janitor install never
+      stores); setup runs no wizard; gateway installs the login service by default (D5,
+      F10-49), also under -NonInteractive (manifest needs_user_input false), with
+      `janitor.exe gateway install --if-missing --start-on-login --no-start-now` (idempotent,
+      honours a saved refusal) checked by `gateway service-status --json`; -NoGatewayService
+      saves `--decline`; a service that does not turn on is a warning, never a failed
+      install; the task keeps upstream's name (owner's exception to directive #5); desktop is
+      refused. Visible text is Spanish without Hermes (ConvertTo-JanitorText); the code
+      stays ASCII and the JSON frames escape accents as \uXXXX. A repair over a checkout whose HEAD already contains its
+      target (-Commit, else origin/stable) keeps HEAD, a divergence that would take the
+      engine back is refused (Assert-JanitorNotGoingBack), and untracked files in the way
+      of the target (ignored ones included) are moved to <git dir>\janitor-rescue\ first
+      (Move-JanitorCollisionsAside). ~\.hermes and %LOCALAPPDATA%\hermes are refused as
+      physical paths; a reparse point whose target cannot be read is refused. Upstream's
+      -Ensure is gone.
     verify: test:install-ps1
     merge: reapply
 
   - id: install-sh
     files: [scripts/install.sh]
     why: >-
-      The desktop app's installer installs the fork: clones reck74/Janitor-Agent
-      into ~/.janitor by default, links `janitor` (never the hermes /
-      hermes-agent / hermes-acp launchers) via `python -m janitor.seed
-      --link-command`, defaults to --no-skills, and runs `python -m
-      janitor.seed --home` in the config stage before any skills sync. A
-      home that already holds the legacy terminal install (`janitor-core/`)
-      is refused in every --stage, in --ensure and in the monolithic run before anything
-      is written, with a Spanish message (and the {ok:false} JSON frame's
-      reason) telling the user to uninstall the old one first: the app is a clean
-      start and adopts nothing (plan decision 2.9, F1-22). cua-driver (Computer
-      Use) is opt-in (`--with-computer-use`): it writes outside the home and seeds
-      a telemetry id (F1-26). The browser (Playwright Chromium, Browser Use CLI)
-      is opt-in too (`--with-browser`): the base ships none and the engine
-      downloads it on first use (plan decision 2.10, F1-29). The default branch
-      is the release channel (`stable`, `janitor/release_channel.py`): without
-      `--branch` it installs the latest tagged version, never `main` (F1-28). One fork block after `print_success` redefines the
-      banner, the final summary and the log helpers so what the app shows reads in
-      Spanish with `janitor` commands (a message the table does not list prints
-      upstream's English); a failed stage's JSON reason is Spanish. Every changed
-      hunk carries a `# JANITOR:` comment.
+      Thin layer over upstream's PM installer (v1.0): marked lines set the defaults (repo
+      reck74/Janitor-Agent; branch `stable` = janitor/release_channel.py RELEASE_BRANCH;
+      home ~/.janitor, never an inherited HERMES_HOME; no Chromium and no cua-driver: PM
+      records `--without agent-browser --without cua-driver` unless --with-browser /
+      --with-computer-use), a --commit pin lands on the local `stable` branch, never a
+      detached HEAD (clone and repair: the update probe follows the checked-out branch),
+      and janitor_preflight runs right after check_platform. One `# Janitor:` block before
+      the main guard redefines or wraps upstream functions: preflight refuses, before any
+      write and in every --stage and the whole run, a home with `janitor-core/` (Spanish
+      reason in the {ok:false} frame, F1-22), any --channel and --include-desktop;
+      repository refuses an existing checkout whose origin is not the fork; config runs
+      `python -m janitor.seed --home` after upstream's templates on the dependency
+      interpreter; products runs janitor/update_child.py `finish` (none of upstream's
+      maintenance) and publishes `janitor` with `janitor.seed --link-command`, the helper
+      `janitor update` shares; setup runs no wizard; gateway installs the login service by
+      default (D5, F10-49), also under --non-interactive (manifest needs_user_input false),
+      with `~/.local/bin/janitor gateway install --if-missing --start-on-login
+      --no-start-now` (idempotent, honours a saved refusal) checked by `gateway
+      service-status --json`; --no-gateway-service saves `--decline`; a service that does
+      not turn on is a warning, never a failed install; the unit keeps upstream's name
+      (owner's exception to directive #5); desktop is refused; log helpers, frame reasons, manifest titles, banner and
+      summary are Spanish without Hermes (janitor_tr). A `--commit` repair over a
+      checkout whose HEAD already contains the pin keeps HEAD (on `stable`, no stash)
+      and the receipt names HEAD, as `janitor update --commit` never goes back; without
+      --commit the same holds against origin/stable, and a divergence that would take the
+      engine back is refused before anything changes (janitor_refuse_going_back). Before
+      a repair's first checkout, untracked files (ignored ones included, which the stash
+      leaves) at a path the target starts to track, or in the way of one, are moved to
+      <git dir>/janitor-rescue/install-<stamp>/ and named (janitor_set_aside_collisions).
+      `--dir` only: an inherited HERMES_INSTALL_DIR is ignored, and nothing installs in
+      ~/.hermes (physical paths). `--ensure` no longer exists upstream.
     verify: test:install-sh
     merge: reapply
 
   - id: desktop-update-posix
     files: [scripts/desktop-update/posix.sh, scripts/desktop-update/repro.sh]
     why: >-
-      The desktop app's POSIX update hand-off runs `venv/bin/janitor update`
-      (or `python -m janitor.cli update` on the bricked-alias fallback)
-      instead of `hermes update` whenever the checkout's venv has the
-      `janitor` script, so app-driven updates go through
-      janitor/update_core.py (directive #13). One `# JANITOR:` block right
-      after the update invoke is chosen. When the running binary is not the
-      checkout's rebuilt one and `$APPIMAGE` (AppImage runtime, inherited
-      from the app's env) is an absolute path to an executable regular file,
-      the gate relaunches that AppImage instead of ending in `skew`, with a
-      neutral note: the app decides app/engine compatibility at boot
-      (design actualizacion-diseno.md 3.3). Without `$APPIMAGE` (deb/rpm)
-      `skew` stays, with a notice that points to the fork's releases. Since
-      Fase 9 (docs/janitor/plans/actualizacion-automatica.md) the script also
-      sources the fork-only `janitor-app.sh` and, when the app passes a
-      delivery (`--target-commit`, `--app-kind`, `--app-installer`, ...),
-      installs the new app BEFORE the engine (AppImage: verified copy renamed
-      over the file; Arch: `pkexec` of the package's own root helper), leaves
-      the engine alone if that fails, pins `janitor update` with `--commit`,
-      and always reopens an install kind the app vouched for (`janitor_gate`).
-      Without those arguments nothing changes. Every Linux-visible text — result messages (main.ts boot
-      dialog `detail`, ui.html shim, notify-send/zenity/kdialog), stage names
-      and the notification title — is Spanish, plus a message of its own for
-      exit 2 (another update holds the lock); macOS-only bundle-swap copy and
-      log lines stay upstream's. repro.sh's launch matrix matches the Spanish
-      messages. Each line carries `# JANITOR:`.
+      The desktop app's POSIX update hand-off sources the fork-only
+      `janitor-app.sh` and calls into it at a few marked points, so the
+      Janitor logic lives in that file and posix.sh keeps upstream's flow.
+      Engine (directive #13): right after upstream picks its invoke, a Janitor
+      checkout runs `<root>/.hermes/bin/janitor update` (or, without that
+      launcher, upstream's launcher with `--run-module janitor.cli`), never
+      `hermes update`; `--branch` only when the app passed one (else the
+      engine follows its release channel), never upstream's `--channel`,
+      `--commit <sha>` for a signed delivery, `--no-gateway-restart` for a
+      remote-served app. Its result is read with the core's contract (exit 0/1/
+      2/130, `.update_engine_committed` at the commit point and
+      `.update_exit_code` at the end, both only if newer than this run): 2 is
+      "another update is running", a failure after the commit point is an
+      error that says the engine is already on the new version (owner decision
+      2026-12-14), an engine that died before its end is told apart. App (Fase
+      9, docs/janitor/plans/actualizacion-automatica.md): with a delivery
+      (`--target-commit`, `--app-kind`, `--app-installer`, ...) the new app is
+      installed BEFORE the engine (AppImage: verified copy renamed over the
+      file; Arch: `pkexec` of the package's own root helper), the engine is
+      left alone if that fails, and an install kind the app vouched for always
+      reopens (`janitor_gate`); without the arguments nothing of that runs.
+      The linux gate's skew branch reopens a valid `$APPIMAGE` (the app judges
+      app/engine compatibility at boot, P13) and otherwise points to the
+      fork's releases. Every Linux-visible text — result file (the app's boot
+      dialog), shim status, notify-send/zenity/kdialog and their title — goes
+      through `janitor_es` (Spanish, directive #17). repro.sh's launch matrix
+      matches the Spanish messages. Each changed line carries `# JANITOR:`.
     verify: test:desktop-update-posix
     merge: reapply
 
   - id: desktop-update-windows
     files: [scripts/desktop-update/windows.ps1]
     why: >-
-      The desktop app's Windows update hand-off (F6-06). When the checkout's
-      venv has janitor.exe it runs `python.exe -m janitor.cli update --yes
-      [--gateway] --branch <b> --keep-stash` (janitor/update_core.py,
-      directive 13) instead of upstream's `hermes_cli.main update ... --force`
-      (the strict Janitor parser exits 2 on an unknown flag), waits for
-      janitor.exe instead of hermes.exe to unlock, skips the apps/desktop
-      build verification (the Janitor app is installed from its release, not
-      built in the checkout) and restarts gateways with `-m janitor.cli
-      gateway start --all`. Upstream's lines stay in place, overridden right
-      after (`if ($janitorCheckout)`). Result messages, stage names and the
-      WinForms card are Spanish, with a message of its own for exit 2
-      (another update holds the lock). New text is ASCII (Get-JanitorText).
-      Each changed line carries `# JANITOR:`. A Janitor checkout is recognised
-      by janitor\cli.py (not by its launcher), so upstream's updater never runs
-      on one; without -Branch no --branch is passed (the engine follows its
-      channel); -NoGateway adds --no-gateway-restart.
+      The desktop app's Windows update hand-off dot-sources the fork-only
+      `janitor-app.ps1` and calls into it at a few marked points (same design
+      as posix.sh + janitor-app.sh). A Janitor checkout (janitor\cli.py) runs
+      `janitor update` (directive 13): `%USERPROFILE%\.local\bin\janitor.exe`
+      when the checkout is the one it serves, else the checkout's launcher
+      running janitor.cli (runtime.ps1 `-Module janitor.cli`), never
+      `hermes_cli.main update`; flags `update --yes [--gateway] --keep-stash`,
+      `--branch` only when the app passed -Branch, `--commit` for -TargetCommit
+      (validated, exit 64), `--no-gateway-restart` with -NoGateway, never
+      `--channel`/`--force`; upstream's --help probe, legacy retry and
+      apps/desktop build verification are skipped (the Janitor app is installed
+      from its release) and gateways restart through the same command. Its
+      result is read with the core's contract: this request's own result file
+      (JANITOR_UPDATE_RESULT_FILE: committed, exit, reason of a 2 -- locked or
+      unsupported), else, with an engine that predates it, `.update_engine_committed`
+      and `.update_exit_code` only if newer than this run; a failure after the commit
+      point is an error. Upstream's "Update complete!" exit-124 heuristic is applied
+      only to upstream's engine. Result file,
+      progress window and WinForms card are Spanish (ConvertTo-JanitorText);
+      new text is ASCII (\uXXXX through Get-JanitorText) for PS 5.1. Each
+      changed line carries `# JANITOR:`. Only the engine is updated on Windows.
     verify: test:desktop-update-windows
     merge: reapply
 
-  - id: desktop-update-ui
-    files: [scripts/desktop-update/ui.html]
+  - id: dashboard-update-janitor
+    files: [hermes_cli/web_routers/actions.py]
     why: >-
-      The shim window shown while the app updates (served by serve-ui.py) is
-      in Spanish and names Janitor: `lang`, title, default heading/line,
-      elapsed clock, the done/manual/error/disconnected states. `done` shows
-      the orchestrator's note when there is one (AppImage relaunch) and
-      `error` shows the orchestrator's reason instead of a fixed hint. Each
+      `POST /api/hermes/update` (the web panel's update button, and the
+      desktop app's backend leg when it is connected to a remote backend)
+      spawns upstream's `hermes update` (`runtime_command(PROJECT_ROOT,
+      ["update"])`), which on a Janitor checkout bypasses `janitor update`
+      (directive #13: release channel, pinned commit, lock and recovery). On a
+      tree that has `janitor/update_core.py` the route answers with upstream's
+      own refusal shape (`update_not_in_place`, Spanish message, command
+      `janitor update`) before anything is spawned. Three marked lines.
+    verify: test:dashboard-update-janitor
+    merge: reapply
+
+  - id: agents-md-fork-block
+    files: [scripts/ci/check_agents_md_size.py]
+    why: >-
+      Upstream caps the root AGENTS.md at 12,100 chars and its own guide already
+      takes 11,910, so no summary of the fork's 20 directives can fit. Owner
+      decision (2026-12-15): the root keeps a normative summary of the
+      directives (full, binding text in docs/janitor/directivas.md) and this
+      check leaves that block, everything above upstream's guide heading, out
+      of upstream's root and chain caps, under a cap of its own (21,000) so it
+      cannot grow back. Upstream's guide is still measured against upstream's
+      numbers. Marked lines only.
+    verify: test:agents-md-fork-block
+    merge: reapply
+
+  - id: desktop-update-ui
+    files: [scripts/desktop-update/ui.html, scripts/desktop-update/update-panel.js]
+    why: >-
+      The window shown while the app updates is in Spanish and names Janitor:
+      ui.html (Linux, served by serve-ui.py) — `lang`, title, default
+      heading/line, elapsed clock, the done/manual/error/disconnected states;
+      `done` shows the orchestrator's note when there is one (AppImage
+      relaunch) and `error` shows the orchestrator's reason instead of a
+      fixed hint — and update-panel.js (macOS native panel, same states). Each
       changed line carries a `JANITOR` comment (HTML or JS).
     verify: test:desktop-update-ui
     merge: reapply

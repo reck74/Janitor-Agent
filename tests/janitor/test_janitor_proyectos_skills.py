@@ -19,7 +19,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
-import yaml
+import hermes_yaml as yaml
 
 from agent import runtime_cwd
 from hermes_cli import plugins
@@ -178,7 +178,7 @@ def _pull(ruta: Path) -> None:
     _skill(ruta, ".hermes/skills/delta", "DELTA nueva")
 
 
-@pytest.mark.parametrize("con_enlaces", [False, pytest.param(True, marks=pytest.mark.linux_only)])
+@pytest.mark.parametrize("con_enlaces", [False, pytest.param(True, marks=pytest.mark.platforms("linux"))])
 def test_un_pull_no_llega_a_ninguna_sesion_sin_aprobar_de_nuevo(raiz, carpeta, monkeypatch, tmp_path, con_enlaces):
     ruta = _proyecto(carpeta)
     _repo_con_skills(ruta, "v1")
@@ -448,7 +448,7 @@ def test_nombres_que_no_se_pueden_servir_y_skills_anidadas_se_rechazan(raiz, car
     assert all(s.rechazos for s in examen.skills if s.nombre != "buena")
 
 
-@pytest.mark.linux_only
+@pytest.mark.platforms("linux")
 def test_un_enlace_o_algo_que_no_es_un_archivo_rechaza_solo_su_skill(raiz, carpeta, tmp_path):
     ruta = _proyecto(carpeta)
     (tmp_path / "fuera.md").write_text("x", encoding="utf-8")
@@ -625,7 +625,9 @@ def test_la_api_enseña_aprueba_y_retira_y_rechaza_lo_que_no_conoce(raiz, carpet
 
 
 def _vias_sin_guardia(nombre: str) -> str:
-    """Lo que cargan las tres vías del motor que llaman a ``skill_view`` sin ``pre_tool_call``."""
+    """Lo que cargan las vías del motor que llaman a ``skill_view`` sin ``pre_tool_call``. El cargador de
+    los trabajos programados sigue aquí: la guardia impide crearlos con estas skills (``cronjob``), pero
+    el motor los cargaría si existieran (p. ej. creados a mano por el usuario)."""
     from agent.skill_commands import _load_skill_payload, build_preloaded_skills_prompt
     from cron.scheduler_prompt import _load_cron_skill_parts
 
@@ -676,7 +678,7 @@ def test_una_external_dirs_hacia_las_skills_del_proyecto_es_via_nativa_abierta(r
     assert skills.examinar("tienda").via_nativa == ()
 
 
-@pytest.mark.linux_only
+@pytest.mark.platforms("linux")
 def test_una_external_dirs_por_un_enlace_hacia_el_proyecto_tambien_cuenta(raiz, carpeta, tmp_path):
     ruta = _proyecto(carpeta)
     _repo_con_skills(ruta, "v1")
@@ -687,7 +689,7 @@ def test_una_external_dirs_por_un_enlace_hacia_el_proyecto_tambien_cuenta(raiz, 
     assert any("external_dirs" in m for m in skills.examinar("tienda").via_nativa)
 
 
-@pytest.mark.linux_only
+@pytest.mark.platforms("linux")
 def test_un_nombre_de_archivo_ilegible_rechaza_su_skill_y_la_api_responde(raiz, carpeta, cliente):
     ruta = _proyecto(carpeta)
     rara = _skill(ruta, ".agents/skills/rara", "x")
@@ -772,7 +774,7 @@ def test_con_la_ficha_por_revisar_ni_siquiera_se_registran(raiz, carpeta):
     assert skills.registrables("default") == {}
 
 
-@pytest.mark.linux_only
+@pytest.mark.platforms("linux")
 def test_el_bit_de_ejecucion_entra_en_la_huella(raiz, carpeta):
     ruta = _proyecto(carpeta)
     _repo_con_skills(ruta, "v1")
@@ -828,7 +830,7 @@ def test_una_aprobacion_sin_huella_de_copia_no_sirve_nada(raiz, carpeta, monkeyp
         assert s.bloqueada(_nombre(ruta, "alfa"))
 
 
-@pytest.mark.linux_only
+@pytest.mark.platforms("linux")
 def test_un_enlace_que_aparece_tras_mirarlo_no_se_lee(raiz, carpeta, monkeypatch, tmp_path):
     """Entre ver el tipo y abrir el archivo puede aparecer un enlace: la apertura no lo sigue."""
     ruta = _proyecto(carpeta)
@@ -874,7 +876,7 @@ def test_un_estado_con_skills_repetidas_no_sirve_nada(raiz, carpeta):
     assert skills.registrables("default") == {}
 
 
-@pytest.mark.linux_only
+@pytest.mark.platforms("linux")
 def test_un_enlace_dentro_de_la_copia_la_invalida(raiz, carpeta, tmp_path):
     ruta = _proyecto(carpeta)
     _repo_con_skills(ruta, "v1")
@@ -885,3 +887,243 @@ def test_un_enlace_dentro_de_la_copia_la_invalida(raiz, carpeta, tmp_path):
     os.symlink(tmp_path / "fuera.md", alfa / "ref.md")  # no cambia la huella de los archivos normales
     examen = skills.examinar("tienda")
     assert examen.copia_alterada and examen.aprobadas == ()
+
+
+# ── Correcciones tras la auditoría F10-52 (Hermes v1.0.4) ──────────────────
+
+
+def _variantes(ruta: Path, skill: str) -> list[str]:
+    """Formas de escribir el nombre que el modelo podría probar; algunas el motor las resuelve."""
+    servido = f"{skills.identificador(str(ruta))}--{skill}"
+    exacto = f"janitor:{servido}"
+    return [
+        exacto, f"plugin:{exacto}", f"PLUGIN:{exacto}", f"Plugin:{exacto}", f"plugin:plugin:{exacto}",
+        f"Janitor:{servido}", f"JANITOR:{servido.upper()}", f"janitor:{servido.upper()}", f" {exacto}",
+        f"{exacto} ", f"janitor: {servido}", f"janitor:{servido}/", f"/{exacto}", f"janitor/{servido}",
+        f"janitor:{servido.replace('--', '__')}", f"plugin:janitor/{servido}", servido, skill, f"datos/{skill}",
+        f"{skills.identificador(str(ruta))}:{skill}", f"agent-plugin-janitor-00000000:{servido}",
+    ]
+
+
+def _lo_que_sirve_el_motor(nombre: str) -> Path | None:
+    """``skill_view`` del motor, sin el despacho de herramientas (sin guardia): qué ``SKILL.md`` sirve."""
+    from tools.skills_tool import skill_view
+
+    r = json.loads(skill_view(nombre, preprocess=False))
+    return Path(r["skill_dir"]) / "SKILL.md" if r.get("success") and r.get("skill_dir") else None
+
+
+def _comprobar_guardia(raiz, monkeypatch, ruta: Path, fuera: Path, variantes: list[str]) -> int:
+    """Fuera del proyecto, toda forma que el motor resuelva a la copia se bloquea; dentro, se sirve.
+
+    Compara la resolución de la guardia con la del motor para cada forma: si upstream añade otra
+    normalización del nombre que la guardia no conoce, esto falla. Devuelve cuántas formas llegan
+    a la copia (para que la batería no se quede vacía sin avisar).
+    """
+    a_la_copia = 0
+    for cwd, dentro in ((fuera, False), (ruta / "src", True)):
+        with _sesion(raiz, "default", cwd, monkeypatch) as s:
+            for nombre in variantes:
+                del_motor = _lo_que_sirve_el_motor(nombre)
+                de_la_guardia = proyectos_skills._skill_md_del_motor(nombre)
+                es_copia = proyectos_skills._es_copia(del_motor)
+                assert proyectos_skills._es_copia(de_la_guardia) == es_copia, nombre
+                if del_motor is not None:
+                    assert os.path.realpath(de_la_guardia) == os.path.realpath(del_motor), nombre
+                r = s.ver(nombre)
+                if es_copia and not dentro:
+                    a_la_copia += 1
+                    assert s.bloqueada(nombre), nombre
+                    assert proyectos_skills.BLOQUEO in json.dumps(s.ver(nombre, "scripts/run.sh"), ensure_ascii=False)
+                if es_copia and dentro:  # sin «content» si repite lo ya servido en la sesión (resumen del motor)
+                    assert r.get("success") is True, nombre
+                if not dentro:
+                    assert "ALFA v1" not in json.dumps(r, ensure_ascii=False), nombre
+    return a_la_copia
+
+
+def test_la_guardia_decide_por_lo_que_el_motor_serviria_no_por_la_forma_del_nombre(raiz, carpeta, monkeypatch, tmp_path):
+    """``plugin:janitor:<id>--alfa`` (v1.0.4 quita ese ``plugin:``) ya no se salta la guardia, con o sin archivo."""
+    ruta = _proyecto(carpeta)
+    _repo_con_skills(ruta, "v1")
+    _adoptar("tienda")
+    _aprobar("tienda")
+    fuera = tmp_path / "otra"
+    fuera.mkdir()
+    with _sesion(raiz, "default", fuera, monkeypatch) as s:
+        assert s.bloqueada("plugin:" + _nombre(ruta, "alfa"))
+        r = s.ver("plugin:" + _nombre(ruta, "beta"), "scripts/run.sh")
+        assert proyectos_skills.BLOQUEO in json.dumps(r, ensure_ascii=False) and "BETA-SCRIPT" not in json.dumps(r)
+    variantes = _variantes(ruta, "alfa") + _variantes(ruta, "beta")
+    assert _comprobar_guardia(raiz, monkeypatch, ruta, fuera, variantes) >= 4
+
+
+def test_una_external_dirs_hacia_las_copias_tampoco_se_salta_la_guardia(raiz, carpeta, monkeypatch, tmp_path):
+    """Por la búsqueda en carpetas el motor sirve la copia con el nombre corto: la guardia mira la ruta."""
+    ruta = _proyecto(carpeta)
+    _repo_con_skills(ruta, "v1")
+    _adoptar("tienda")
+    examen = _aprobar("tienda")
+    copia = Path(examen.aprobadas[0].skill_md).parent.parent
+    catalogo = yaml.safe_load((raiz / "config.yaml").read_text(encoding="utf-8"))["skills"]["external_dirs"]
+    fuera = tmp_path / "otra"
+    fuera.mkdir()
+    for entrada in (copia, skills.raiz_copias()):
+        _set_config(raiz, "default", external_dirs=[*catalogo, str(entrada)])
+        assert skills.examinar("tienda").via_nativa == ()  # no es la vía nativa: es la copia
+        with _sesion(raiz, "default", fuera, monkeypatch) as s:
+            assert "ALFA v1" not in json.dumps(s.ver("alfa"), ensure_ascii=False), entrada
+        assert _comprobar_guardia(raiz, monkeypatch, ruta, fuera, _variantes(ruta, "alfa")) >= 2, entrada
+
+
+def test_las_skills_de_proyecto_no_entran_en_el_indice_del_prompt_ni_dentro_ni_fuera(raiz, carpeta, monkeypatch, tmp_path):
+    """v1.0.4 pone toda skill de plugin en ``<available_skills>`` de todas las sesiones; estas se anuncian
+    solo con la sección propia, en su proyecto. ``skill_view`` y ``skills_list`` siguen viéndolas."""
+    from agent.prompt_builder import build_skills_system_prompt
+    from tools.skills_tool import skills_list
+
+    ruta = _proyecto(carpeta)
+    _repo_con_skills(ruta, "v1")
+    _adoptar("tienda")
+    _aprobar("tienda")
+    servido = f"{skills.identificador(str(ruta))}--"
+    for cwd in (tmp_path, ruta / "src"):
+        with _sesion(raiz, "default", cwd, monkeypatch) as s:
+            for herramientas in (None, {"skill_view", "skills_list", "terminal"}):
+                indice = build_skills_system_prompt(
+                    available_tools=herramientas, available_toolsets={"skills"} if herramientas else None)
+                assert servido not in indice, (cwd, herramientas)
+            assert (_nombre(ruta, "alfa") in s.seccion()) is (cwd != tmp_path)
+            assert any(servido in x["name"] for x in json.loads(skills_list())["skills"])  # el motor, sin filtro
+    with _sesion(raiz, "default", ruta / "src", monkeypatch) as s:
+        assert "ALFA v1" in s.contenido(_nombre(ruta, "alfa"))
+
+
+def test_el_tablero_y_los_trabajos_programados_no_precargan_skills_de_proyecto(raiz, carpeta, monkeypatch, tmp_path):
+    """``kanban_create(skills=[...])`` y ``cronjob(skill=..., skills=[...])`` las precargan después, sin pasar
+    por ``skill_view``: se bloquean al crearlos, también dentro del proyecto."""
+    from model_tools import handle_function_call
+
+    ruta = _proyecto(carpeta)
+    _repo_con_skills(ruta, "v1")
+    _adoptar("tienda", [("default", "principal"), ("inv", "investigador")])
+    _aprobar("tienda")
+    servido = f"{skills.identificador(str(ruta))}--alfa"
+    for agente, cwd in (("default", tmp_path), ("default", ruta), ("cons", tmp_path)):
+        with _sesion(raiz, agente, cwd, monkeypatch):
+            for pedidas in ([_nombre(ruta, "alfa")], ["plugin:" + _nombre(ruta, "alfa")], [f"JANITOR:{servido.upper()}"],
+                            ["janitor-onboarding", _nombre(ruta, "beta")], _nombre(ruta, "alfa")):
+                args = {"title": "t", "assignee": "inv", "skills": pedidas}
+                r = handle_function_call("kanban_create", args, task_id="t", session_id="t")
+                assert "no se precargan en tareas del tablero" in r, (agente, pedidas)
+                assert proyectos_skills.guardia("kanban_create", args) == {
+                    "action": "block", "message": proyectos_skills.BLOQUEO_TABLERO}, (agente, pedidas)
+                for clave in ("skills", "skill"):
+                    args = {"action": "create", "schedule": "every 1h", "prompt": "x", clave: pedidas}
+                    if clave == "skill" and isinstance(pedidas, list):
+                        args[clave] = pedidas[-1]
+                    for herramienta in ("cronjob_manage", "cronjob"):  # el nombre de v1.0.4 y el antiguo
+                        r = handle_function_call(herramienta, args, task_id="t", session_id="t")
+                        assert "no se precargan en trabajos programados" in r, (agente, herramienta, clave, pedidas)
+            for herramienta in ("kanban_create", "cronjob_manage", "cronjob"):
+                assert proyectos_skills.guardia(herramienta, {"title": "t", "skills": ["janitor-onboarding"]}) is None
+                assert proyectos_skills.guardia(herramienta, {"title": "t"}) is None
+    with _sesion(raiz, "default", ruta, monkeypatch) as s:  # dentro del proyecto, skill_view sigue sirviendo
+        assert "ALFA v1" in s.contenido(_nombre(ruta, "alfa"))
+
+
+def _skill_de_plugin_normal(tmp_path: Path):
+    """Una skill de plugin corriente (sin filtro de oferta), registrada por el mismo plugin."""
+    ctx = proyectos_skills._contextos[proyectos_skills._clave()]
+    md = _skill(tmp_path / "normal", "normal-skill", "NORMAL") / "SKILL.md"
+    return ctx.register_skill("normal-skill", md, "Una skill de plugin corriente")
+
+
+def test_la_copia_de_un_proyecto_no_genera_orden_de_barra_y_una_skill_normal_si(raiz, carpeta, monkeypatch, tmp_path):
+    """v1.0.4 crea ``/<plugin>:<skill>`` para cada skill de plugin en la CLI, el TUI y las sesiones locales
+    de la app, y la carga sin ``pre_tool_call``. Con el touchpoint ``plugin-skill-offer-gate`` la copia de
+    un proyecto (registrada fuera de oferta) no tiene orden ni sale en la paleta; una skill normal sí."""
+    from agent.skill_commands import (
+        build_skill_invocation_message, get_interactive_skill_commands, get_plugin_skill_commands)
+
+    ruta = _proyecto(carpeta)
+    _repo_con_skills(ruta, "v1")
+    _adoptar("tienda", [("default", "principal"), ("inv", "investigador")])
+    _aprobar("tienda")
+    clave = "/" + _nombre(ruta, "alfa").lower()
+    for agente, cwd in (("default", tmp_path), ("inv", tmp_path), ("default", ruta / "src"), ("cons", ruta)):
+        with _sesion(raiz, agente, cwd, monkeypatch) as s:
+            normal = _skill_de_plugin_normal(tmp_path / agente)
+            try:
+                ordenes = get_plugin_skill_commands()
+                assert "/janitor:normal-skill" in ordenes, agente
+                assert not [k for k in ordenes if "--" in k], (agente, sorted(ordenes))
+                assert clave not in get_interactive_skill_commands()
+                assert build_skill_invocation_message(clave, "", task_id=s.id) is None
+                assert "NORMAL" in build_skill_invocation_message("/janitor:normal-skill", "", task_id=s.id)
+            finally:
+                normal.dispose()
+    with _sesion(raiz, "default", ruta / "src", monkeypatch) as s:
+        assert "ALFA v1" in s.contenido(_nombre(ruta, "alfa"))
+
+
+# ── Nombres de las copias en los resultados (auditoría F10-52, ronda 2) ─────
+
+
+def _herramienta(s: _Sesion, nombre: str, args: dict) -> str:
+    from model_tools import handle_function_call
+
+    return handle_function_call(nombre, args, task_id=s.id, session_id=s.id)
+
+
+def test_skills_list_solo_nombra_las_copias_que_esta_sesion_puede_cargar(raiz, carpeta, monkeypatch, tmp_path):
+    ruta = _proyecto(carpeta)
+    _repo_con_skills(ruta, "v1")
+    _adoptar("tienda", [("default", "principal"), ("inv", "investigador")])
+    _aprobar("tienda")
+    servido = f"{skills.identificador(str(ruta))}--"
+    for agente in ("default", "inv"):
+        with _sesion(raiz, agente, tmp_path, monkeypatch) as s:
+            for args in ({}, {"category": "plugin"}):
+                lista = json.loads(_herramienta(s, "skills_list", args))
+                assert servido not in json.dumps(lista), (agente, args)
+                assert lista.get("count", len(lista["skills"])) == len(lista["skills"])
+        with _sesion(raiz, agente, ruta / "src", monkeypatch) as s:  # la sección remite a skills_list
+            nombres = {x["name"] for x in json.loads(_herramienta(s, "skills_list", {}))["skills"]}
+            assert {_nombre(ruta, "alfa"), _nombre(ruta, "beta")} <= nombres, agente
+
+
+@pytest.mark.parametrize("nombre", ["janitor:nada", "plugin:janitor:nada", "JANITOR:nada", "janitor:"])
+def test_un_nombre_del_espacio_janitor_que_no_existe_no_enumera_las_copias(raiz, carpeta, monkeypatch, tmp_path, nombre):
+    """El error del motor para una skill que no existe en un plugin lista las que sí (``available_skills``)."""
+    ruta = _proyecto(carpeta)
+    _repo_con_skills(ruta, "v1")
+    _adoptar("tienda")
+    _aprobar("tienda")
+    servido = f"{skills.identificador(str(ruta))}--"
+    for cwd in (tmp_path, ruta / "src"):
+        with _sesion(raiz, "default", cwd, monkeypatch) as s:
+            r = s.ver(nombre)
+            assert servido not in json.dumps(r), (cwd, r)
+            assert proyectos_skills.BLOQUEO in json.dumps(r, ensure_ascii=False), (cwd, r)
+
+
+def test_la_cabecera_de_hermanas_no_nombra_las_de_otro_proyecto(raiz, carpeta, monkeypatch):
+    """Al cargar una skill de plugin el motor nombra sus «Sibling skills»: todas las del plugin, también las
+    del otro proyecto de un agente que está en los dos equipos."""
+    a = _proyecto(carpeta, "tienda")
+    _repo_con_skills(a, "v1")
+    _adoptar("tienda")
+    _aprobar("tienda")
+    b = _proyecto(carpeta, "banco")
+    _repo_con_skills(b, "v1")
+    _adoptar("banco")
+    _aprobar("banco")
+    del_otro = f"{skills.identificador(str(b))}--"
+    with _sesion(raiz, "default", a / "src", monkeypatch) as s:
+        contenido = s.contenido(_nombre(a, "alfa"))
+        assert "ALFA v1" in contenido and del_otro not in contenido
+        hermana = _nombre(a, "beta")
+        assert f"Sibling skills: {hermana.split(':', 1)[1]}.\n" in contenido
+        assert f"(e.g. {hermana})" in contenido
+        assert del_otro not in s.seccion()

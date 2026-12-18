@@ -58,9 +58,9 @@ export interface ThemeBrand {
   goodbye: string
   tool: string
   helpHeader: string
-  /** Banner tagline; unset keeps the stock Nous Research tagline tiers. */
+  /** Banner tagline; unset keeps the catalog tagline tiers. */
   tagline?: string
-  /** Label after the model name in the session panel. */
+  /** Label after the model name in the session panel and the tiny banner tier. */
   vendor?: string
 }
 

@@ -23,7 +23,7 @@ from .encargo import (
     nombres_de_herramientas,
 )
 
-__all__ = ["MODOS", "Resultado", "construir_argv", "entorno", "analizar_salida", "preparar"]
+__all__ = ["MODOS", "Resultado", "analizar_salida", "construir_argv", "entorno", "preparar"]
 
 # Consulta y revisión: herramientas fijas y solo lectura. Construcción (decisión del dueño,
 # 2026-12-06): el juego completo, terminal incluida, como en uso directo.

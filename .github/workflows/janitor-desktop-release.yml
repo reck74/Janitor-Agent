@@ -1,9 +1,18 @@
 name: Janitor Desktop release
 
 # Builds the Janitor desktop app from the upstream apps/desktop plus the
-# apps/desktop-janitor build overlay (directive #17) for Linux (AppImage),
-# Windows (NSIS installer, x64) and macOS (dmg, arm64; x64 experimental), plus
-# the Arch Linux package repackaged from the AppImage (F1-31). Every artifact is
+# apps/desktop-janitor build overlay (directive #17) for Linux (AppImage, x64),
+# Windows (NSIS installer, x64) and macOS (dmg, Apple Silicon only), plus the
+# Arch Linux package repackaged from the AppImage (F1-31). Those are the
+# platforms of plan Fase 10 decision D4/D4b: the three are required for a
+# release; macOS Intel is retired (no build, no file in the signed manifest).
+# Dependencies come from the root pnpm workspace with the Node and pnpm pinned
+# in pm/lock.json (upstream's .github/actions/setup-pm); build.mjs runs
+# upstream's packaging for Linux and macOS and calls electron-builder directly
+# for the NSIS installer, which upstream's prepared packaging does not admit
+# (packagingPlan / packageNsis in apps/desktop-janitor/scripts/build.mjs).
+# The app's version is pyproject.toml's, in its display form (build.mjs passes
+# it as HERMES_PAYLOAD_VERSION; the stamp checks below read it back). Every artifact is
 # verified from the INSIDE (install stamp, signature, architecture, identity),
 # launched once with Playwright (F6-09: screenshots as `janitor-smoke-<target>`)
 # and, for a `v*` tag, the `release` job attaches every file to the fork's
@@ -46,10 +55,24 @@ on:
       - 'janitor/release_channel.py'
       - 'pyproject.toml'
       - 'package.json'
-      - 'package-lock.json'
+      - 'pnpm-lock.yaml'
+      - 'pnpm-workspace.yaml'
+      - '.npmrc'
+      - 'pm/**'
+      - 'scripts/build/**'
+      - 'scripts/ci/setup_toolchain.py'
+      - '.github/actions/setup-pm/**'
       - 'LICENSE'
       - '.github/workflows/janitor-desktop-release.yml'
   workflow_dispatch:
+    inputs:
+      target:
+        # One system alone (e.g. windows-x64 for F10-47, the NSIS check) is a
+        # cheaper manual run; a release (tag push) always builds all three.
+        description: 'Qué compilar: all, o un solo sistema'
+        type: choice
+        options: [all, linux, windows-x64, macos-arm64]
+        default: all
 
 permissions:
   contents: read
@@ -71,8 +94,14 @@ jobs:
     outputs:
       stamp_branch: ${{ steps.channel.outputs.stamp_branch }}
       expected_tag: ${{ steps.channel.outputs.expected_tag }}
+      matrix: ${{ steps.targets.outputs.matrix }}
+      linux: ${{ steps.targets.outputs.linux }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          # In a PR, refs/pull/N/merge: HEAD^1 is the base tip, so HEAD^1..HEAD
+          # is what the PR changes (see "Targets to build").
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
       # A release is found by its tag (`v` + the version the user sees): refuse a
       # tag that disagrees with pyproject.toml before building anything.
       - name: Tag matches the version
@@ -100,47 +129,67 @@ jobs:
           echo "stamp_branch=$stamp_branch" >> "$GITHUB_OUTPUT"
           echo "expected_tag=$expected_tag" >> "$GITHUB_OUTPUT"
           echo "stamp branch: $stamp_branch, expected tag: $expected_tag"
+      - name: Targets to build
+        id: targets
+        env:
+          # Tag pushes and PRs have no input: they build everything (a PR skips
+          # macOS when it changes nothing macOS packages, see below).
+          WANTED: ${{ github.event_name == 'workflow_dispatch' && inputs.target || 'all' }}
+        run: |
+          # D4/D4b (plan Fase 10): Linux AppImage x64, Windows NSIS x64 and
+          # macOS dmg arm64, the three required for a release. The arguments
+          # are exactly what apps/desktop-janitor/scripts/build.mjs
+          # (packagingPlan, RELEASE_TARGETS) admits; it refuses any other
+          # format or CPU, macOS x64 included. `lipo_arch` is what the dmg's
+          # executable must contain.
+          all='[
+            {"target": "linux", "runner": "ubuntu-latest", "build_args": "--linux AppImage --x64", "artifact": "Janitor-linux-x86_64.AppImage"},
+            {"target": "windows-x64", "runner": "windows-latest", "build_args": "--win nsis --x64", "artifact": "Janitor-win-x64.exe"},
+            {"target": "macos-arm64", "runner": "macos-latest", "build_args": "--mac dmg --arm64", "artifact": "Janitor-mac-arm64.dmg", "lipo_arch": "arm64"}
+          ]'
+          if [ "$WANTED" = all ]; then
+            matrix=$(jq -c . <<<"$all")
+          else
+            matrix=$(jq -c --arg t "$WANTED" '[.[] | select(.target == $t)]' <<<"$all")
+          fi
+          if [ "$(jq length <<<"$matrix")" -eq 0 ]; then
+            echo "::error::Unknown target: $WANTED"
+            exit 1
+          fi
+          # macOS in a PR only when the PR touches what the dmg is made of.
+          # GitHub's hosted macOS arm64 machines are often short ("The job was
+          # not acquired by Runner of type hosted"): a PR that only changes the
+          # app's code or texts (built and launched on Linux and Windows here)
+          # would otherwise go red for lack of a machine. Tags and manual runs
+          # always build it, and a release requires it.
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] && jq -e 'any(.[]; .target == "macos-arm64")' <<<"$matrix" >/dev/null; then
+            mac_paths='^(apps/desktop-janitor/(electron-builder\.janitor\.json|scripts/(build|patch-engine|smoke-packaged)\.mjs|assets/)|apps/desktop/(electron-builder\.config\.cjs|scripts/|package\.json$|assets/)|pm/|package\.json$|pnpm-lock\.yaml$|pnpm-workspace\.yaml$|\.github/workflows/janitor-desktop-release\.yml$|\.github/actions/setup-pm/)'
+            if ! git diff --name-only HEAD^1 HEAD | grep -qE "$mac_paths"; then
+              matrix=$(jq -c '[.[] | select(.target != "macos-arm64")]' <<<"$matrix")
+              echo "::notice::macOS build skipped in this PR: no macOS packaging file changed (it runs on tags and on manual runs)"
+            fi
+          fi
+          # A tag is a release: never a partial build.
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$(jq length <<<"$matrix")" -ne 3 ]; then
+            echo "::error::A tag builds the three systems."
+            exit 1
+          fi
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+          echo "linux=$(jq -r 'any(.[]; .target == "linux")' <<<"$matrix")" >> "$GITHUB_OUTPUT"
+          jq . <<<"$matrix"
 
   build:
     needs: prepare
     name: build (${{ matrix.target }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
-    # macOS x64 is best effort (see the matrix): its failure never blocks or
-    # fails the run, and the release attaches its dmg only if it exists.
-    continue-on-error: ${{ matrix.experimental }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - target: linux
-            runner: ubuntu-latest
-            build_args: --linux AppImage
-            artifact: Janitor-linux-x86_64.AppImage
-            experimental: false
-          - target: windows-x64
-            runner: windows-latest
-            build_args: --win nsis --x64
-            artifact: Janitor-win-x64.exe
-            experimental: false
-          - target: macos-arm64
-            runner: macos-latest
-            build_args: --mac dmg --arm64
-            artifact: Janitor-mac-arm64.dmg
-            lipo_arch: arm64
-            experimental: false
-          # apps/desktop/scripts/run-electron-builder.mjs packages the host's
-          # Electron, so an x64 dmg needs an Intel runner: `--x64` on arm64
-          # would ship an arm64 Electron. If the Intel image is retired the
-          # job never starts; it is still not required by `release`.
-          - target: macos-x64
-            runner: macos-15-intel
-            build_args: --mac dmg --x64
-            artifact: Janitor-mac-x64.dmg
-            lipo_arch: x86_64
-            experimental: true
+        include: ${{ fromJSON(needs.prepare.outputs.matrix) }}
     env:
       STAMP_BRANCH: ${{ needs.prepare.outputs.stamp_branch }}
+      EXPECTED_TAG: ${{ needs.prepare.outputs.expected_tag }}
       ARTIFACT: ${{ matrix.artifact }}
       # electron-builder skips signing in pull_request runs unless told
       # otherwise; the ad hoc signature (`mac.identity: "-"`) is what the
@@ -148,27 +197,57 @@ jobs:
       CSC_FOR_PULL_REQUEST: 'true'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020  # v7.0.0
+      - name: Set up the locked Node toolchain (and Python on Linux and macOS)
+        # Upstream's setup-pm: the Node, npm and pnpm pinned in pm/lock.json
+        # (the root package.json refuses npm and any other pnpm) and pnpm's
+        # store cache. Python, exported as HERMES_PYTHON:
+        # - macOS: upstream's dmg packaging prepares its dmgbuild through pm with
+        #   that interpreter (prepare-dmgbuild.mjs -> scripts/build/python.mjs,
+        #   which refuses to run without HERMES_PYTHON); PM's bare Python is enough.
+        # - Linux: the overlay tests read the engine (palette.test.mjs imports
+        #   hermes_cli.commands, which needs ruamel.yaml), so the engine's test
+        #   environment. Elsewhere those tests skip.
+        # Windows' NSIS route (build.mjs packageNsis) runs no Python.
+        uses: ./.github/actions/setup-pm
         with:
-          node-version: '26'
-          cache: npm
-      - name: Install npm 12
-        run: npm install --global npm@12.2.2
+          toolchain: ${{ runner.os == 'Windows' && 'node' || 'all' }}
+          extras: ${{ runner.os == 'Linux' && '[]' || '' }}
+          test-environment: ${{ runner.os == 'Linux' && 'true' || 'false' }}
+      - name: X11 headers for the HUD helper (Linux)
+        # Upstream's native staging compiles a small X11 helper on Linux and
+        # only warns (a degraded app) when the headers are missing.
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends libx11-dev libxi-dev
       - name: Install dependencies
-        run: npm ci
+        # What `build.mjs --install` runs: the whole root workspace from
+        # pnpm-lock.yaml, with the dependency builds pnpm-workspace.yaml allows.
+        uses: ./.github/actions/retry
+        with:
+          command: pnpm install --frozen-lockfile
       - name: Overlay tests
-        run: node --test apps/desktop-janitor/scripts/build.test.mjs
+        # build.test.mjs (it imports the palette suite, which reads the engine
+        # on Linux with setup-pm's Python: the system python3 has no ruamel);
+        # Janitor CI (desktop-overlay) runs every overlay test on every PR.
+        run: PYTHON="${HERMES_PYTHON:-python3}" node --test apps/desktop-janitor/scripts/build.test.mjs
       - name: Brand patches resolve against apps/desktop
         run: node apps/desktop-janitor/scripts/build.mjs --check
       - name: Build
+        env:
+          # Windows: electron-builder prints the exact makensis command line and
+          # the toolset it runs (the NSIS failures of the first runs were in
+          # that command line, see build.test.mjs).
+          DEBUG: ${{ runner.os == 'Windows' && 'electron-builder' || '' }}
         run: |
           # On a tag STAMP_BRANCH is the release channel (see `prepare`).
           export GITHUB_REF_NAME="$STAMP_BRANCH"
-          # No `--publish never` here: apps/desktop/scripts/run-electron-builder.mjs
-          # already passes it, and a repeated flag reaches electron-builder as
-          # a list, which it does not read as "never". On a tag push it then
-          # tries to publish by itself and fails for lack of a token (first
-          # run of v0.21.5-janitor.1). The `release` job does the publishing.
+          # No `--publish never` here: build.mjs passes it once on both routes
+          # (upstream's run-electron-builder.mjs, and packageNsis for Windows),
+          # and a repeated flag reaches electron-builder as a list, which it
+          # does not read as "never". On a tag push it then tries to publish by
+          # itself and fails for lack of a token (first run of
+          # v0.21.5-janitor.1). The `release` job does the publishing.
           node apps/desktop-janitor/scripts/build.mjs ${{ matrix.build_args }}
       - name: Artifact name and checksum
         run: |
@@ -215,6 +294,8 @@ jobs:
           cat "$stamp"
           test "$(jq -r .commit "$stamp")" = "$GITHUB_SHA"
           test "$(jq -r .branch "$stamp")" = "$STAMP_BRANCH"
+          # pyproject.toml's version, in the form the user sees (v<it> is the tag).
+          test "$(jq -r .displayVersion "$stamp")" = "${EXPECTED_TAG#v}"
           test -x "$root/Janitor"
           echo "APP_EXE=$root/Janitor" >> "$GITHUB_ENV"
 
@@ -234,6 +315,7 @@ jobs:
           cat "$stamp"
           test "$(jq -r .commit "$stamp")" = "$GITHUB_SHA"
           test "$(jq -r .branch "$stamp")" = "$STAMP_BRANCH"
+          test "$(jq -r .displayVersion "$stamp")" = "${EXPECTED_TAG#v}"
 
           # Ad hoc signature (no certificates), valid and complete.
           codesign --verify --deep --strict --verbose=2 "$app"
@@ -290,6 +372,8 @@ jobs:
           $stamp | Format-List
           if ($stamp.commit -ne $env:GITHUB_SHA) { throw "stamp commit $($stamp.commit) != $env:GITHUB_SHA" }
           if ($stamp.branch -ne $env:STAMP_BRANCH) { throw "stamp branch $($stamp.branch) != $env:STAMP_BRANCH" }
+          $version = $env:EXPECTED_TAG -replace '^v', ''
+          if ($stamp.displayVersion -ne $version) { throw "stamp displayVersion $($stamp.displayVersion) != $version" }
 
           $info = (Get-Item $exe).VersionInfo
           $info | Format-List ProductName, CompanyName, FileDescription, ProductVersion, LegalTrademarks
@@ -308,9 +392,160 @@ jobs:
       # F6-09: launch the packaged app once (never clicks install) and keep a
       # screenshot and the visible text, the only view of the app on systems
       # nobody here runs.
+      - name: Make playwright resolvable for the smoke test
+        # smoke-packaged.mjs imports `playwright`. npm hoisted it to the root
+        # node_modules; pnpm keeps it as a dependency of apps/desktop's
+        # @playwright/test only, out of the script's resolution path. Link that
+        # same package next to the script (untracked: node_modules is ignored;
+        # a junction needs no privilege on Windows). A no-op once the script
+        # resolves it by itself.
+        run: |
+          node -e '
+            const fs = require("fs"), path = require("path")
+            const from = path.resolve("apps/desktop-janitor/scripts")
+            try { console.log("playwright resolves:", require.resolve("playwright", { paths: [from] })); process.exit(0) } catch {}
+            const test = fs.realpathSync("apps/desktop/node_modules/@playwright/test")
+            const pw = path.join(test, "..", "..", "playwright")
+            if (!fs.existsSync(path.join(pw, "package.json"))) throw new Error(`no playwright next to ${test}`)
+            const link = path.resolve("apps/desktop-janitor/node_modules/playwright")
+            fs.mkdirSync(path.dirname(link), { recursive: true })
+            fs.symlinkSync(pw, link, "junction")
+            console.log(`${link} -> ${pw}`)
+          '
       - name: Launch smoke test
         timeout-minutes: 8
+        env:
+          # Windows (first launches): Playwright prints the app's stdout/stderr
+          # while it waits for the debugger handshake (pw:browser), and the app
+          # logs to them (ELECTRON_ENABLE_LOGGING). smoke-packaged.mjs also
+          # keeps Chromium's own log (electron.log) and the sandbox's logs.
+          DEBUG: ${{ runner.os == 'Windows' && 'pw:browser*' || '' }}
+          ELECTRON_ENABLE_LOGGING: ${{ runner.os == 'Windows' && '1' || '' }}
         run: node apps/desktop-janitor/scripts/smoke-packaged.mjs "$APP_EXE" "$RUNNER_TEMP/smoke"
+      - name: Launch diagnosis without Playwright (Windows, after a failed smoke test)
+        # Starts the installed Janitor.exe on its own, twice, in a throwaway
+        # profile like the smoke test's. The first smoke failures showed the
+        # process alive with a window titled «Error» and empty output: Electron's
+        # «A JavaScript error occurred in the main process» box. This reads that
+        # box's text (UI Automation and the Win32 child windows), takes a
+        # screenshot, and records state, exit code, processes, stdout/stderr,
+        # Chromium's log and Windows' Application log errors. The second launch
+        # adds NODE_OPTIONS=--trace-uncaught (the build keeps Electron's default
+        # fuses: EnableNodeOptionsEnvironmentVariable is on, as read from the
+        # fuse wire of Janitor.exe) and ELECTRON_ENABLE_STACK_DUMPING.
+        # Everything lands in the smoke artifact (smoke/diagnostico). Windows
+        # PowerShell 5.1 (UIAutomationClient and System.Drawing are part of the
+        # .NET Framework there); a failing probe never hides the others, and
+        # this step never fails the job: the smoke test already did.
+        if: failure() && runner.os == 'Windows'
+        continue-on-error: true
+        timeout-minutes: 6
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $diag = Join-Path $env:RUNNER_TEMP 'smoke\diagnostico'
+          New-Item -ItemType Directory -Force -Path $diag | Out-Null
+          function Note([string]$file, [string]$text) { Add-Content -Path (Join-Path $diag $file) -Value $text -Encoding UTF8; Write-Host $text }
+          try { Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Drawing, System.Windows.Forms } catch { Note 'estado.txt' "Add-Type assemblies: $_" }
+          try {
+            Add-Type -TypeDefinition @'
+          using System; using System.Collections.Generic; using System.Runtime.InteropServices; using System.Text;
+          public static class JanitorWin {
+            delegate bool EnumProc(IntPtr h, IntPtr l);
+            [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc f, IntPtr l);
+            [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr p, EnumProc f, IntPtr l);
+            [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+            [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
+            [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr h, StringBuilder s, int n);
+            [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+            static string Text(IntPtr h) { var s = new StringBuilder(8192); GetWindowText(h, s, s.Capacity); return s.ToString(); }
+            static string Class(IntPtr h) { var s = new StringBuilder(256); GetClassName(h, s, s.Capacity); return s.ToString(); }
+            public static List<IntPtr> TopWindows(uint pid) {
+              var found = new List<IntPtr>();
+              EnumWindows((h, l) => { uint p; GetWindowThreadProcessId(h, out p); if (p == pid && IsWindowVisible(h)) found.Add(h); return true; }, IntPtr.Zero);
+              return found;
+            }
+            public static string Describe(IntPtr top) {
+              var lines = new List<string> { "[" + Class(top) + "] " + Text(top) };
+              EnumChildWindows(top, (h, l) => { lines.Add("  [" + Class(h) + "] " + Text(h)); return true; }, IntPtr.Zero);
+              return string.Join("\n", lines);
+            }
+          }
+          '@
+          } catch { Note 'estado.txt' "Add-Type JanitorWin: $_" }
+
+          function Read-Windows([int]$procId, [string]$tag) {
+            try {
+              foreach ($h in [JanitorWin]::TopWindows([uint32]$procId)) {
+                Note "dialogo-$tag.txt" "--- Win32 window $h"
+                Note "dialogo-$tag.txt" ([JanitorWin]::Describe($h))
+                try {
+                  $root = [System.Windows.Automation.AutomationElement]::FromHandle($h)
+                  Note "dialogo-$tag.txt" "--- UI Automation"
+                  foreach ($e in $root.FindAll([System.Windows.Automation.TreeScope]::Subtree, [System.Windows.Automation.Condition]::TrueCondition)) {
+                    $name = $e.Current.Name
+                    if ($name) { Note "dialogo-$tag.txt" ("  {0}: {1}" -f $e.Current.ControlType.ProgrammaticName, $name) }
+                  }
+                } catch { Note "dialogo-$tag.txt" "UI Automation: $_" }
+              }
+            } catch { Note "dialogo-$tag.txt" "window enumeration: $_" }
+            try {
+              $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+              $bmp = New-Object System.Drawing.Bitmap $bounds.Width, $bounds.Height
+              $g = [System.Drawing.Graphics]::FromImage($bmp)
+              $g.CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
+              $bmp.Save((Join-Path $diag "pantalla-$tag.png"), [System.Drawing.Imaging.ImageFormat]::Png)
+              $g.Dispose(); $bmp.Dispose()
+            } catch { Note 'estado.txt' "screenshot ${tag}: $_" }
+          }
+
+          function Start-Janitor([string]$tag, [hashtable]$extraEnv) {
+            $sandbox = Join-Path $env:RUNNER_TEMP "janitor-diag-$tag"
+            $home2 = Join-Path $sandbox 'home'
+            New-Item -ItemType Directory -Force -Path $home2, (Join-Path $sandbox 'user-data'), (Join-Path $sandbox 'tmp') | Out-Null
+            foreach ($name in @(Get-ChildItem Env: | Where-Object { $_.Name -match '^(HERMES|JANITOR)_' } | ForEach-Object Name)) { Remove-Item "Env:$name" }
+            $env:USERPROFILE = $home2; $env:HOME = $home2
+            $env:APPDATA = Join-Path $home2 'AppData\Roaming'; $env:LOCALAPPDATA = Join-Path $home2 'AppData\Local'
+            $env:TEMP = Join-Path $sandbox 'tmp'; $env:TMP = $env:TEMP
+            # Like smoke-packaged.mjs (prepareSandbox): Electron resolves userData through
+            # the known folders, which fail for an AppData folder that does not exist.
+            New-Item -ItemType Directory -Force -Path $env:APPDATA, $env:LOCALAPPDATA | Out-Null
+            $env:HERMES_HOME = Join-Path $home2 '.janitor'
+            $env:HERMES_DESKTOP_USER_DATA_DIR = Join-Path $sandbox 'user-data'
+            $env:ELECTRON_ENABLE_LOGGING = '1'
+            foreach ($k in $extraEnv.Keys) { Set-Item "Env:$k" $extraEnv[$k] }
+            $started = Get-Date
+            try {
+              $p = Start-Process -FilePath $env:APP_EXE -ArgumentList '--enable-logging=file', "--log-file=$diag\electron-$tag.log" `
+                -RedirectStandardOutput "$diag\stdout-$tag.txt" -RedirectStandardError "$diag\stderr-$tag.txt" -PassThru
+            } catch { Note 'estado.txt' "Start-Process ${tag}: $_"; return }
+            Start-Sleep -Seconds 20
+            Note 'estado.txt' "=== ${tag}: pid $($p.Id), exited after 20 s: $($p.HasExited)"
+            if ($p.HasExited) { Note 'estado.txt' ("exit code: {0} (0x{0:X8})" -f $p.ExitCode) }
+            Note 'estado.txt' (Get-Process -Name Janitor -ErrorAction SilentlyContinue | Select-Object Id, MainWindowTitle, Responding | Format-Table -AutoSize | Out-String)
+            if (-not $p.HasExited) { Read-Windows $p.Id $tag }
+            Get-Process -Name Janitor -ErrorAction SilentlyContinue | Stop-Process -Force
+            Start-Sleep -Seconds 2
+            foreach ($k in $extraEnv.Keys) { Remove-Item "Env:$k" -ErrorAction SilentlyContinue }
+            try {
+              Get-ChildItem -Path $sandbox -Recurse -File -ErrorAction SilentlyContinue |
+                Where-Object { $_.Name -like '*.log' -or $_.Directory.Name -eq 'logs' } |
+                ForEach-Object { Copy-Item $_.FullName -Destination (Join-Path $diag ("$tag--" + ($_.FullName.Substring($sandbox.Length + 1) -replace '[\\/]', '__'))) }
+            } catch { Note 'estado.txt' "sandbox logs ${tag}: $_" }
+            return $started
+          }
+
+          $first = Start-Janitor 'directo' @{}
+          [void](Start-Janitor 'traza' @{ NODE_OPTIONS = '--trace-uncaught --trace-warnings'; ELECTRON_ENABLE_STACK_DUMPING = '1' })
+          try {
+            $since = if ($first) { $first.AddMinutes(-15) } else { (Get-Date).AddMinutes(-20) }
+            Get-WinEvent -FilterHashtable @{ LogName = 'Application'; Level = 1, 2; StartTime = $since } -ErrorAction SilentlyContinue |
+              Where-Object { $_.Message -match 'Janitor|electron' } |
+              Select-Object TimeCreated, ProviderName, Id, Message | Format-List | Out-String -Width 400 |
+              Set-Content -Path "$diag\eventos-aplicacion.txt" -Encoding UTF8
+          } catch { Note 'estado.txt' "event log: $_" }
+          Get-ChildItem $diag | Format-Table Name, Length -AutoSize
+          exit 0
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         if: always()
         with:
@@ -325,8 +560,8 @@ jobs:
     needs: [prepare, build]
     # Only the Linux build matters here: a Windows or macOS failure must not
     # hide the result of this job in a PR. Without the AppImage artifact the
-    # download step fails.
-    if: ${{ !cancelled() && needs.prepare.result == 'success' }}
+    # download step fails. A manual run of another system alone skips it.
+    if: ${{ !cancelled() && needs.prepare.result == 'success' && needs.prepare.outputs.linux == 'true' }}
     runs-on: ubuntu-latest
     container: archlinux:base-devel
     timeout-minutes: 30
@@ -466,7 +701,7 @@ jobs:
   release:
     # Publishing runs only for a pushed `v*` tag — never for pull requests or
     # manual runs. Requires linux, windows-x64, macos-arm64 and the Arch
-    # package; macos-x64 is attached only if it was built.
+    # package (D4: all three systems; macOS Intel is not built any more).
     if: github.event_name == 'push' && github.ref_type == 'tag'
     needs: [prepare, build, arch-package]
     runs-on: ubuntu-latest
@@ -481,9 +716,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           fetch-depth: 0
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020  # v7.0.0
+      - name: Set up the locked Node toolchain
+        # Only to run update-manifest.mjs (no dependencies). No cache is
+        # restored or saved in the job that holds the signing key.
+        uses: ./.github/actions/setup-pm
         with:
-          node-version: '26'
+          toolchain: node
+          cache: 'false'
+          cache-node: 'false'
       # Order (plan F9-14): files first, channel last. The app and
       # `janitor update` learn about a version from the channel branch, so it
       # moves only once the release is published and checked. This step only
@@ -519,9 +759,8 @@ jobs:
             Janitor-win-x64.exe
             Janitor-mac-arm64.dmg
           )
-          optional=(Janitor-mac-x64.dmg)
           shopt -s nullglob
-          for f in "${required[@]}" "${optional[@]}"; do
+          for f in "${required[@]}"; do
             src=(artifacts/*/"$f")
             [ ${#src[@]} -eq 0 ] && continue
             cp "${src[0]}" "${src[0]}.sha256" dist/
@@ -542,7 +781,6 @@ jobs:
               exit 1
             fi
           done
-          [ -f dist/Janitor-mac-x64.dmg ] || echo "::warning::No macOS x64 dmg in this release (experimental build failed or did not run)"
           cd dist
           sha256sum -c ./*.sha256
           cat ./*.sha256 > SHA256SUMS
@@ -601,7 +839,7 @@ jobs:
 
           **Windows (x64):** ejecuta \`Janitor-win-x64.exe\`. El instalador no está firmado: si SmartScreen lo detiene, pulsa «Más información» → «Ejecutar de todas formas».
 
-          **macOS (Apple Silicon: \`Janitor-mac-arm64.dmg\`; Intel: \`Janitor-mac-x64.dmg\` si está publicado):** abre el dmg y arrastra Janitor a Aplicaciones. La app no está notarizada: la primera vez macOS la bloquea; ve a Ajustes del Sistema → Privacidad y seguridad → «Abrir igualmente», o ejecuta \`xattr -dr com.apple.quarantine /Applications/Janitor.app\`.
+          **macOS (Apple Silicon, \`Janitor-mac-arm64.dmg\`; los Mac con procesador Intel ya no tienen versión):** abre el dmg y arrastra Janitor a Aplicaciones. La app no está notarizada: la primera vez macOS la bloquea; ve a Ajustes del Sistema → Privacidad y seguridad → «Abrir igualmente», o ejecuta \`xattr -dr com.apple.quarantine /Applications/Janitor.app\`.
 
           Al abrirla por primera vez, la app instala el motor de Janitor en tu carpeta personal (\`~/.janitor\`).
 

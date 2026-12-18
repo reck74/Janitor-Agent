@@ -71,7 +71,7 @@ class ServiceSpec:
     health_path: str
     healthy_status: Callable[[int], bool]
     generated_secrets: tuple[str, ...]           # created once, kept across deploys
-    build_env: Callable[["Context"], dict]       # the full env file content (no marker)
+    build_env: Callable[[Context], dict]       # the full env file content (no marker)
     min_free_gb: float = 2.0
     legacy_containers: tuple[str, ...] = ()      # names an older install used and we no longer ship
     extra_dirs: tuple[str, ...] = ()             # created under <root>/docker before up
@@ -621,7 +621,7 @@ def cmd_deploy(spec: ServiceSpec, args, homes: Homes) -> int:
         failing = failing or [spec.main_container]
         doc["reason"] = "health_timeout"
         doc["failing"] = [{"container": n, **states[n], "log_tail": tail(
-            (lambda p: (p.stdout or "") + (p.stderr or ""))(run(["docker", "logs", "--tail", "30", n])), 30)}
+            (lambda p: (p.stdout or "") + (p.stderr or ""))(run(["docker", "logs", "--tail", "30", n])), 30)}  # noqa: PLC3002 -- binds one `docker logs` result to read stdout and stderr
             for n in failing]
         hint(f"{spec.title} no contesta. Los volúmenes siguen ahí; re-ejecutar deploy reutiliza los datos.")
     return finish(doc)

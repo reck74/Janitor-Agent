@@ -4,6 +4,17 @@ Users receive tagged versions only. ``stable`` is the branch the release
 workflow fast-forwards to every published ``v…`` tag, so "the latest release"
 is a branch tip the installer, the updater, the banner probe and the desktop
 app can all track; a merge to ``main`` moves nothing a user follows.
+
+The engine needs no setting to follow it. Since Hermes v1.0 the passive update
+probe (``hermes_cli.source_check.check_for_updates``: banner, TUI badge,
+dashboard) gives a fork without a channel record the ``main`` *channel*, which
+compares the checkout against the remote tip of the branch it has checked out
+(``_checked_out_branch``), falling back to ``main`` only when HEAD is detached.
+So the contract is on the checkout: the installer and ``janitor update`` keep
+the engine on the local branch ``stable``, never detached. Upstream's own
+``stable`` channel is something else (the latest ``vX.Y.Z`` release,
+``hermes_cli.update_channel.STABLE_TAG_RE``) and must never be recorded for a
+Janitor install: the fork's tags (``v1.0.4-janitor.1``) do not match it.
 """
 from __future__ import annotations
 
@@ -32,18 +43,8 @@ def check_tag(tag: str, pyproject: Path) -> str | None:
         return None
     return (
         f"The tag {tag!r} does not match the version in {pyproject.name} (expected {expected!r}). "
-        "Bump the version in pyproject.toml and hermes_cli/__init__.py, merge it to main and tag that commit."
+        "Bump the version in pyproject.toml, merge it to main and tag that commit."
     )
-
-
-def apply_to_engine() -> None:
-    """Point upstream's passive update probe (banner, TUI badge, dashboard) at
-    the release channel. Idempotent; a missing module leaves the probe as is."""
-    try:
-        from hermes_cli import banner
-    except Exception:
-        return
-    banner._UPDATE_BRANCH = RELEASE_BRANCH
 
 
 def main(argv: list[str]) -> int:

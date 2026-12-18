@@ -16,7 +16,9 @@ from pathlib import Path
 
 import pytest
 
-from hermes_state import SessionDB
+from persistence.conversation.messages import NewMessage
+from persistence.conversation.sessions import NewSession
+from persistence_assembly import open_persistence, profile_scope
 from janitor.desktop_plugin import proyectos as vistas
 from janitor.proyectos import adopcion, estado, orden
 from tests.janitor.legacy_home import launcher_env
@@ -180,12 +182,9 @@ def test_solo_si_adopta(carpeta, respuesta):
 
 
 def test_la_vista_previa_de_una_sesion_no_pinta_secuencias_de_terminal(carpeta, raiz):
-    db = SessionDB(raiz / "state.db")
-    try:
-        db.create_session("s-esc", "desktop", cwd=str(carpeta / "tienda"))
-        db.append_message("s-esc", "user", "hola \x1b]0;pwned\x07\x1b[2J\x1b[31mrojo")
-    finally:
-        db.close()
+    with open_persistence(profile_scope(home=raiz)) as db:
+        db.sessions.create(NewSession(session_id="s-esc", source="desktop", cwd=str(carpeta / "tienda")))
+        db.messages.append("s-esc", NewMessage(role="user", content="hola \x1b]0;pwned\x07\x1b[2J\x1b[31mrojo"))
     assert "\x1b" in vistas.sesiones_de("tienda")["sesiones"][0]["vista_previa"]  # llega cruda de la base
     codigo, consola = correr(["ver", "tienda"])
     assert codigo == 0 and "hola" in consola.texto and "rojo" in consola.texto
@@ -221,7 +220,7 @@ def test_retirar_deshace_la_adopcion_sin_tocar_el_disco(carpeta):
     assert sorted((str(p.relative_to(carpeta)), p.read_bytes() if p.is_file() else b"") for p in carpeta.rglob("*")) == antes
 
 
-@pytest.mark.linux_only
+@pytest.mark.platforms("linux")
 def test_un_nombre_de_archivo_ajeno_no_pinta_secuencias_de_terminal(carpeta):
     reglas = carpeta / "blog" / ".cursor" / "rules"
     reglas.mkdir(parents=True)
@@ -243,7 +242,7 @@ def test_el_plugin_registra_la_orden_y_el_lanzador_la_ejecuta(tmp_path):
         r = subprocess.run(
             [sys.executable, "-m", "janitor.cli", "proyectos", *argv],
             capture_output=True, text=True, encoding="utf-8", errors="replace",
-            env=env, cwd=str(tmp_path), timeout=240, stdin=subprocess.DEVNULL,
+            env=env, cwd=str(tmp_path), timeout=240, stdin=subprocess.DEVNULL, check=False,
         )
         return r.returncode, r.stdout, r.stderr
 

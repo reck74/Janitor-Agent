@@ -631,6 +631,7 @@ export function readInstallFacts({ env, execPath, fsImpl = fs, pathLookup = () =
 export function createDesktopUpdater(deps) {
   const stateDir = path.join(deps.hermesHome, 'desktop-update')
   let installPromise = null
+  let appCheck = null // { targetCommit, info }: the last good app check, see augmentStatus
 
   const install = () => {
     installPromise ??= (async () => {
@@ -653,21 +654,30 @@ export function createDesktopUpdater(deps) {
   return {
     install,
 
-    /** Add the app's side to the engine's update status (check at startup). Never throws. */
-    async augmentStatus(status) {
+    /**
+     * Add the app's side to the engine's update status. Never throws. The answer
+     * is kept per published commit (the engine's check has its own cache and
+     * runs often); `{ force: true }` asks again, and an error is never kept.
+     */
+    async augmentStatus(status, opts = {}) {
       try {
         const usable = status?.supported && !status.error && typeof status.targetSha === 'string' && !offChannel(status)
+        const targetCommit = usable ? status.targetSha : null
+        const remembered = !opts.force && appCheck && appCheck.targetCommit === targetCommit ? appCheck.info : null
 
-        const info = await checkAppUpdate({
+        const info = remembered ?? await checkAppUpdate({
           install: await install(),
-          targetCommit: usable ? status.targetSha : null,
+          targetCommit,
           appVersion: deps.appVersion,
           publicKeyPem: deps.publicKeyPem,
           stateDir,
           fetchImpl: deps.fetchImpl
         })
 
-        if (info.error) deps.log(`[janitor-update] app check: ${info.error}`)
+        if (!remembered) {
+          appCheck = info.error ? null : { targetCommit, info }
+          if (info.error) deps.log(`[janitor-update] app check: ${info.error}`)
+        }
 
         return { ...status, janitorApp: info, updateAvailable: Boolean(status?.updateAvailable || info.needsApp) }
       } catch (error) {
@@ -675,11 +685,6 @@ export function createDesktopUpdater(deps) {
 
         return status
       }
-    },
-
-    /** A cached status answers for this app only if this app's version produced it. */
-    cacheMatchesApp(cached) {
-      return cached?.status?.janitorApp?.appVersion === deps.appVersion
     },
 
     /**
