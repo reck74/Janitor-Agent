@@ -376,6 +376,27 @@ def test_home_bin_is_dropped_from_a_path_value(tmp_path):
     assert got == [expected if expected is not None else "<none>" for expected in cases.values()], got
 
 
+def commit_engine_environment(home: Path) -> Path:
+    """What the ``venv`` stage leaves for the later stages: pm's record, under ``home``, of a
+    dependency environment for this checkout (``installs/<key>/facts.json`` naming a generation
+    under ``environments/``). Here the generation is a bare venv on this interpreter's base
+    Python that sees this test environment's packages through a ``.pth``: the stage then runs
+    the real seed, offline, through ``pm.environments.project_python`` as it does for a user."""
+    import sysconfig
+    import venv
+
+    from pm.environments import install_key
+
+    state = home / "installs" / install_key(REPO_ROOT)
+    generation = state / "environments" / "gen-test"
+    venv.EnvBuilder(with_pip=False).create(generation)
+    site = Path(sysconfig.get_path("purelib", vars={"base": str(generation), "platbase": str(generation)}))
+    (site / "_janitor_test_environment.pth").write_text(sysconfig.get_path("purelib") + "\n", encoding="utf-8")
+    (state / "facts.json").write_text(
+        json.dumps({"packages": {"venv": {"environment": str(generation)}}}), encoding="utf-8")
+    return generation
+
+
 def run_config_stage(tmp_path: Path, home_setup=None) -> tuple[subprocess.CompletedProcess, Path]:
     """The config stage on a fresh home, offline: the installer's functions are loaded and
     the stage runs with this checkout as the engine and this interpreter as the bootstrap
@@ -384,6 +405,7 @@ def run_config_stage(tmp_path: Path, home_setup=None) -> tuple[subprocess.Comple
     home = tmp_path / ".janitor"
     if home_setup is not None:
         home_setup(home)
+    commit_engine_environment(home)
     script = (
         f"$HermesHome = {_q(home)}; $InstallDir = {_q(REPO_ROOT)}; $env:HERMES_HOME = $HermesHome\n"
         f"$script:BootstrapPython = {_q(sys.executable)}\n"

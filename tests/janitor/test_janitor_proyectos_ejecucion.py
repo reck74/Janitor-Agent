@@ -1141,6 +1141,32 @@ def test_un_archivo_del_registro_que_cambian_entre_mirarlo_y_abrirlo_no_se_lee(t
         reg.abrir(ruta)
 
 
+def test_leer_un_estado_que_un_escritor_reemplaza_justo_al_abrirlo_da_el_nuevo_entero(tmp_path, monkeypatch):
+    """El reemplazo atómico de ``escribir_json`` entre mirar y abrir no es un error para quien
+    lee el estado: lo vuelve a mirar y lee el archivo nuevo, entero (Windows lo provoca a menudo)."""
+    ruta = tmp_path / "estado.json"
+    ruta.write_text('{"vuelta": 1}', encoding="utf-8")
+    nuevo = tmp_path / "nuevo.json"
+    nuevo.write_text('{"vuelta": 2}', encoding="utf-8")
+    pendientes = [lambda r: os.replace(nuevo, r)]
+    monkeypatch.setattr(reg, "os", _OsQueCambiaAlMirar(lambda r: pendientes and pendientes.pop()(r)))
+    assert reg.leer_json_estricto(ruta) == {"vuelta": 2}
+
+
+def test_un_estado_que_no_deja_de_cambiar_al_abrirlo_no_se_lee(tmp_path, monkeypatch):
+    ruta = tmp_path / "estado.json"
+    ruta.write_text("{}", encoding="utf-8")
+
+    def otro_cada_vez(r):
+        otro = tmp_path / "otro.json"
+        otro.write_text("{}", encoding="utf-8")
+        os.replace(otro, r)
+
+    monkeypatch.setattr(reg, "os", _OsQueCambiaAlMirar(otro_cada_vez))
+    with pytest.raises(OSError, match="cambió entre mirarlo y abrirlo"):
+        reg.leer_json_estricto(ruta)
+
+
 @pytest.mark.platforms("linux")  # FIFO de POSIX
 def test_una_fifo_puesta_entre_mirar_y_abrir_no_cuelga_la_lectura(tmp_path, monkeypatch):
     ruta = tmp_path / "trabajo.json"

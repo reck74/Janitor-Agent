@@ -314,7 +314,7 @@ def test_untracked_files_hidden_by_the_users_git_config_are_never_deleted(repo, 
     excludes = base / "excludes"
     excludes.write_text("oculto-global.txt\n", encoding="utf-8")
     (base / "gitconfig").write_text(
-        f"[status]\n\tshowUntrackedFiles = no\n[core]\n\texcludesFile = {excludes}\n", encoding="utf-8")
+        f"[status]\n\tshowUntrackedFiles = no\n[core]\n\texcludesFile = {excludes.as_posix()}\n", encoding="utf-8")
     (repo.root / "tracked.txt").write_text("local-1\n", encoding="utf-8")
     repo.publish("tracked.txt", "v2\n", "two")
     children.fail["finish"] = True
@@ -347,10 +347,8 @@ def test_an_ignored_local_file_survives_every_path(repo, children):
     assert (repo.root / ".env").read_text(encoding="utf-8") == "SECRETO=1\n"
 
 
-def test_a_stale_index_lock_is_removed_and_the_update_goes_on(repo, children, monkeypatch, capsys):
-    """L1: a run killed after the move left `.git/index.lock`; the next run removes it (no
-    git is running on the checkout and it predates the run) and completes."""
-    new = repo.publish("tracked.txt", "v2\n", "two")
+def _killed_with_a_stale_index_lock(repo, children, monkeypatch, capsys) -> None:
+    """A run killed after the move, leaving `.git/index.lock` behind (older than any later run)."""
 
     class Killed(BaseException):
         pass
@@ -369,10 +367,32 @@ def test_a_stale_index_lock_is_removed_and_the_update_goes_on(repo, children, mo
     monkeypatch.setattr(juc, "_run_child", real)
     capsys.readouterr()
 
+
+@pytest.mark.platforms("linux")  # whether a git still works on the checkout is read from /proc
+def test_a_stale_index_lock_is_removed_and_the_update_goes_on(repo, children, monkeypatch, capsys):
+    """L1: a run killed after the move left `.git/index.lock`; the next run removes it (no
+    git is running on the checkout and it predates the run) and completes."""
+    new = repo.publish("tracked.txt", "v2\n", "two")
+    _killed_with_a_stale_index_lock(repo, children, monkeypatch, capsys)
+
     assert update() == 0
 
     assert repo.head() == new and not (repo.root / ".git" / "index.lock").exists()
     assert "index.lock" in capsys.readouterr().out
+
+
+@pytest.mark.platforms("macos", "windows")
+def test_without_proc_a_stale_index_lock_is_kept_and_named(repo, children, monkeypatch, capsys):
+    """L1 where no /proc tells whether a git still works on the checkout: the lock is never
+    removed on a guess; the run stops (exit 1) naming the file and what to do."""
+    repo.publish("tracked.txt", "v2\n", "two")
+    _killed_with_a_stale_index_lock(repo, children, monkeypatch, capsys)
+
+    assert update() == 1
+
+    lock = repo.root / ".git" / "index.lock"
+    out = capsys.readouterr().out
+    assert lock.exists() and "index.lock" in out and "borra ese archivo" in out
 
 
 def test_a_cleanup_step_that_hangs_is_cut_after_its_time_limit(tmp_path, env):
@@ -588,7 +608,7 @@ def test_a_file_the_user_ignores_globally_stays_in_the_checkout(repo, children, 
     base, _home = env
     excludes = base / "excludes"
     excludes.write_text(".envrc\n.idea/\n", encoding="utf-8")
-    (base / "gitconfig").write_text(f"[core]\n\texcludesFile = {excludes}\n", encoding="utf-8")
+    (base / "gitconfig").write_text(f"[core]\n\texcludesFile = {excludes.as_posix()}\n", encoding="utf-8")
     (repo.root / ".envrc").write_text("export X=1\n", encoding="utf-8")
     (repo.root / ".idea").mkdir()
     (repo.root / ".idea" / "workspace.xml").write_text("<x/>\n", encoding="utf-8")
@@ -658,7 +678,9 @@ def test_a_cancel_during_a_failing_stash_still_exits_130(repo, children, monkeyp
     def run_git(git_cmd, args, **kw):
         if list(args[:2]) == ["stash", "push"] and not fired:
             fired.append(True)
-            os.kill(os.getpid(), signal.SIGINT)
+            # raise_signal, not os.kill: on Windows os.kill(pid, SIGINT) terminates the
+            # process instead of delivering the signal to its handler.
+            signal.raise_signal(signal.SIGINT)
             if kw.get("check"):
                 raise subprocess.CalledProcessError(130, ["git", *args])
             return subprocess.CompletedProcess(["git", *args], 130, "", "")
@@ -711,7 +733,7 @@ def _global_ignore(env, *patterns: str) -> None:
     base, _home = env
     excludes = base / "excludes"
     excludes.write_text("".join(f"{p}\n" for p in patterns), encoding="utf-8")
-    (base / "gitconfig").write_text(f"[core]\n\texcludesFile = {excludes}\n", encoding="utf-8")
+    (base / "gitconfig").write_text(f"[core]\n\texcludesFile = {excludes.as_posix()}\n", encoding="utf-8")
 
 
 def test_a_globally_ignored_file_the_new_version_starts_tracking_is_set_aside(repo, children, env, capsys):

@@ -386,7 +386,9 @@ test('P3: the installed runtime runs `gateway ensure` as <launcher> --run-module
 test('P3: an upstream `hermes` in ~/.local/bin is never adopted as the backend', async t => {
   if (process.platform === 'win32') return t.skip('POSIX launcher script')
 
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'janitor-userbin-'))
+  // realpath: on macOS os.tmpdir() is /var/..., a link to /private/var/..., and the
+  // resolver reports the real path of the install it adopts.
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'janitor-userbin-')))
   const savedHome = process.env.HOME
 
   try {

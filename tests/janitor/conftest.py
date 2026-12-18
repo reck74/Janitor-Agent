@@ -1,4 +1,5 @@
-"""Fixtures shared by the ``janitor update`` tests (harness: ``update_harness.py``).
+"""Fixtures shared by the ``janitor update`` tests (harness: ``update_harness.py``), and the
+project's package metadata every Janitor test needs (``project_metadata.py``).
 
 ``env`` isolates git and the home, ``repo`` points the core at a temporary checkout and
 ``children`` replaces the core's child processes. A test file that defines a fixture of
@@ -10,7 +11,12 @@ from __future__ import annotations
 import pytest
 
 import janitor.update_core as juc
+from tests.janitor.project_metadata import ensure_project_metadata
 from tests.janitor.update_harness import FakeChildren, Repo
+
+# What an install's environment has and the test environment does not: the project's entry
+# points (the Janitor plugin, the `janitor` script). See tests/janitor/project_metadata.py.
+ensure_project_metadata()
 
 
 @pytest.fixture

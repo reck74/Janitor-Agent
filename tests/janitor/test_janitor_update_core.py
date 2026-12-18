@@ -122,7 +122,7 @@ def test_syntax_error_in_a_critical_file_rolls_back_before_any_dependency_step(r
     assert not (repo.root / "janitor" / "cli.py").exists()
     moved_steps = [step for step, head, _ in children.calls if head != pre]
     assert moved_steps == []
-    assert "janitor/cli.py" in capsys.readouterr().out
+    assert str(Path("janitor", "cli.py")) in capsys.readouterr().out  # the native path
 
 
 def test_failure_after_the_commit_point_keeps_the_new_version_and_retry_finishes(repo, children, capsys):

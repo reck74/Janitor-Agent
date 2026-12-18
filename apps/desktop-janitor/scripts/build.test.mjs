@@ -383,7 +383,7 @@ test('--typecheck refuses clearly without upstream\'s typecheck script or withou
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'janitor-typecheck-'))
 
   try {
-    assert.throws(() => runTypecheck({ appDir: dir }), /scripts\/typecheck\.mjs not found/)
+    assert.throws(() => runTypecheck({ appDir: dir }), /scripts[\\/]typecheck\.mjs not found/)
     fs.mkdirSync(path.join(dir, 'scripts'))
     fs.writeFileSync(path.join(dir, 'scripts', 'typecheck.mjs'), '')
     assert.throws(() => runTypecheck({ appDir: dir }), /pnpm install --frozen-lockfile/)

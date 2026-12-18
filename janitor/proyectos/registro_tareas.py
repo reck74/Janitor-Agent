@@ -43,6 +43,15 @@ TOPE_JSON = 1024 * 1024  # un json del registro (trabajo, estado, resultado, eje
 _ID_SESION = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
 
 
+class _Reemplazado(OSError):
+    """Entre mirarlo y abrirlo, otro archivo normal ocupó la ruta: lo que hace ``escribir_json``."""
+
+
+# Un escritor del registro reemplaza el archivo entero (``os.replace``); un lector que cae justo en
+# medio lo vuelve a mirar en vez de fallar. Lo que no es un archivo normal falla a la primera.
+_VUELTAS_SI_REEMPLAZADO = 3
+
+
 def abrir(ruta: Path):
     """Abre para leer un archivo del registro: solo un archivo normal, sin seguir enlaces y sin
     quedarse esperando.
@@ -68,9 +77,12 @@ def _abrir_una_vez(ruta: Path):
     abierto = os.fstat(fd)
     # El tipo se mira también en lo abierto: una FIFO creada tras borrar el archivo puede heredar
     # su número de inodo, y entonces dispositivo e inodo coinciden.
-    if not stat.S_ISREG(abierto.st_mode) or (abierto.st_dev, abierto.st_ino) != (visto.st_dev, visto.st_ino):
+    if not stat.S_ISREG(abierto.st_mode):
         os.close(fd)
         raise OSError(errno.EINVAL, "cambió entre mirarlo y abrirlo", str(ruta))
+    if (abierto.st_dev, abierto.st_ino) != (visto.st_dev, visto.st_ino):
+        os.close(fd)
+        raise _Reemplazado(errno.EINVAL, "cambió entre mirarlo y abrirlo", str(ruta))
     return os.fdopen(fd, "rb")
 
 
@@ -78,9 +90,16 @@ def leer_json_estricto(ruta: Path) -> dict | None:
     """El objeto JSON de un archivo del registro; None si no es JSON de un objeto.
 
     ``FileNotFoundError`` si falta y ``OSError`` si no es un archivo normal, no se puede leer o
-    pasa de ``TOPE_JSON`` (ver :func:`abrir`)."""
-    with abrir(ruta) as archivo:
-        crudo = archivo.read(TOPE_JSON + 1)
+    pasa de ``TOPE_JSON`` (ver :func:`abrir`). Si un escritor lo reemplaza justo mientras se
+    abre, se vuelve a mirar (unas pocas veces): se lee el estado anterior o el nuevo, entero."""
+    for vuelta in range(_VUELTAS_SI_REEMPLAZADO):
+        try:
+            with abrir(ruta) as archivo:
+                crudo = archivo.read(TOPE_JSON + 1)
+            break
+        except _Reemplazado:
+            if vuelta == _VUELTAS_SI_REEMPLAZADO - 1:
+                raise
     if len(crudo) > TOPE_JSON:
         raise OSError(errno.EFBIG, "pasa del tope de lectura", str(ruta))
     try:

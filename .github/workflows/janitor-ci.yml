@@ -832,12 +832,21 @@ jobs:
           out="$("$launcher" --version 2>&1)" || err "janitor --version exited $?"
           printf '%s\n' "$out" | tee "$logs/janitor-version.txt"
           grep -qE '^THE JANITOR v' <<<"$out" || err "janitor --version does not print THE JANITOR v"
+          # The Janitor plugin loads (upstream discovers it through the project's entry
+          # point, which only the install's environment has): its own command answers.
+          "$launcher" plantillas list > "$logs/janitor-plantillas.txt" 2>&1 \
+            || { cat "$logs/janitor-plantillas.txt"; err "janitor plantillas list failed: the Janitor plugin did not load"; }
 
           # The seeded home (directive #8).
           [ -f "$JH/config.yaml" ] || err "no $JH/config.yaml"
           [ -f "$JH/.no-bundled-skills" ] || err "no $JH/.no-bundled-skills"
           [ -f "$JH/.layout_version" ] || err "no $JH/.layout_version"
-          [ ! -e "$JH/.env" ] || err "the install wrote $JH/.env"
+          # .env is upstream's secrets template (stage_config copies .env.example):
+          # the Janitor seed never writes it, but the installer does, private.
+          if [ -e "$JH/.env" ]; then
+            mode="$(stat -c %a "$JH/.env" 2>/dev/null || stat -f %Lp "$JH/.env")"
+            [ "$mode" = 600 ] || err "$JH/.env is mode $mode, not 600"
+          fi
           if [ ! -f "$JH/SOUL.md" ]; then
             err "no $JH/SOUL.md"
           elif ! cmp -s "$JH/SOUL.md" "$GITHUB_WORKSPACE/assets/janitor/SOUL.md"; then
@@ -966,12 +975,15 @@ jobs:
           [System.IO.File]::WriteAllText((Join-Path $logs 'janitor-version.txt'), $text)
           if ($code -ne 0) { Fail "janitor --version exited $code" }
           if ($text -notmatch '(?m)^THE JANITOR v') { Fail 'janitor --version does not print THE JANITOR v' }
+          # The Janitor plugin loads: its own command answers.
+          $out = @(& $launcher plantillas list 2>&1 | ForEach-Object { "$_" })
+          [System.IO.File]::WriteAllLines((Join-Path $logs 'janitor-plantillas.txt'), [string[]]$out)
+          if ($LASTEXITCODE -ne 0) { $out | ForEach-Object { Write-Host $_ }; Fail 'janitor plantillas list failed: the Janitor plugin did not load' }
 
           # The seeded home (directive #8).
           foreach ($f in @('config.yaml', '.no-bundled-skills', '.layout_version')) {
             if (-not (Test-Path -LiteralPath (Join-Path $jh $f))) { Fail "no $jh\$f" }
           }
-          if (Test-Path -LiteralPath (Join-Path $jh '.env')) { Fail "the install wrote $jh\.env" }
           $soul = Join-Path $jh 'SOUL.md'
           if (-not (Test-Path -LiteralPath $soul)) {
             Fail "no $soul"

@@ -240,7 +240,7 @@ def test_retired_catalog_skills_are_replaced_and_the_catalog_reapplied(home):
     assert janitor_cfg["skills"].count("microsoft-office") == 1
     dirs = _config(path)["skills"]["external_dirs"]
     assert dirs[0] == "/opt/mis-skills"  # an entry the catalog does not own stays
-    assert any(d.endswith("/microsoft-office") for d in dirs)
+    assert any(Path(d).name == "microsoft-office" for d in dirs)  # a native path on each system
     assert "docx → microsoft-office" in report.replace(", xlsx", "")
     assert "notion" in report
     # The catalog would write nothing more: what the launcher runs next is a no-op.

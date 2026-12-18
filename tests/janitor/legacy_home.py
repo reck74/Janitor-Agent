@@ -23,7 +23,9 @@ def launcher_env(root: Path) -> dict[str, str]:
             "HOME": str(root),
             "USERPROFILE": str(root),
             "HERMES_QUIET": "1",
-            "PYTHONPATH": str(REPO_ROOT),
+            # After the checkout, whatever the suite already put there: the project's
+            # metadata in a test environment that lacks it (project_metadata.py).
+            "PYTHONPATH": os.pathsep.join(filter(None, [str(REPO_ROOT), os.environ.get("PYTHONPATH")])),
         }
     )
     return env
