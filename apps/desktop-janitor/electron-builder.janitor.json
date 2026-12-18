@@ -6,6 +6,7 @@
   "icon": "assets/janitor-icon.png",
   "protocols": [{ "name": "Protocolo de Janitor", "schemes": ["janitor"] }],
   "publish": null,
+  "toolsets": { "nsis": "0.0.0" },
   "extraMetadata": {
     "name": "Janitor",
     "productName": "Janitor",

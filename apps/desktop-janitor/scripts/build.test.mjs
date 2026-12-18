@@ -398,10 +398,19 @@ test('--typecheck refuses clearly without upstream\'s typecheck script or withou
   }
 })
 
-// On Windows electron-builder hands these values to makensis on its command line (-D defines and
-// -XVIAddVersionKey "…") through the NSIS bundle's makensis.cmd, i.e. through cmd.exe: a «©» there
-// broke the first NSIS build («unterminated string parsing line at <command line>:43», the
-// LegalCopyright key). Printable ASCII only, no double quote, no trailing backslash.
+// Windows NSIS (D4b). electron-builder 27's default NSIS toolset (bundle 1.2.1, NSIS 3.12) runs
+// makensis through the bundle's makensis.cmd. cross-spawn (7.1.x) quotes a batch file's arguments
+// with doubled double quotes (`""`), and makensis.exe splits `-XVIAddVersionKey … "a value with
+// spaces"` at the first space after a `""`: the 5th -X, LegalCopyright, arrived as
+// `…LegalCopyright "Copyright` («unterminated string parsing line at <command line>:43»), with or
+// without «©». The legacy toolset ("0.0.0", what electron-builder ≤ 26 and Janitor 0.21.5 used)
+// calls makensis.exe itself, which node quotes the C-runtime way.
+test('Windows builds with the NSIS toolset that runs makensis.exe directly, not through makensis.cmd', () => {
+  assert.deepEqual(janitorBuilderConfig().toolsets, { nsis: '0.0.0' })
+})
+
+// The same values cross a command line in any case: printable ASCII, nothing cmd.exe reads as an
+// operator, no double quote, no trailing backslash.
 test('every value makensis gets on its command line survives cmd.exe', () => {
   const config = janitorBuilderConfig()
   const meta = config.extraMetadata ?? {}
@@ -420,7 +429,7 @@ test('every value makensis gets on its command line survives cmd.exe', () => {
   for (const [name, value] of Object.entries(values)) {
     if (value == null) continue
     assert.match(String(value), /^[\x20-\x7e]*$/, `${name} is not printable ASCII: ${JSON.stringify(value)}`)
-    assert.doesNotMatch(String(value), /"|\\$/, `${name} has a double quote or ends in a backslash: ${JSON.stringify(value)}`)
+    assert.doesNotMatch(String(value), /["&|<>^%!]|\\$/, `${name} has a double quote, a cmd.exe operator or a trailing backslash: ${JSON.stringify(value)}`)
   }
 
   assert.ok(config.copyright, 'the build sets its own copyright (electron-builder\'s default carries a «©»)')

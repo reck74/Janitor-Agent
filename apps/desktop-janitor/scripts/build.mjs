@@ -154,10 +154,10 @@ export function packageAuthor(appDir = APP_DIR) {
 }
 
 /**
- * electron-builder's default copyright is `Copyright © <year> <author>`. On Windows it reaches
- * makensis on the command line (VIAddVersionKey LegalCopyright) through the NSIS bundle's
- * makensis.cmd, and the «©» does not survive cmd.exe: makensis reads `unterminated string` and
- * the installer is never built. The same text in ASCII, same holder (the package author).
+ * electron-builder's default copyright is `Copyright © <year> <author>`; on Windows it reaches
+ * makensis on its command line (VIAddVersionKey LegalCopyright). Kept to printable ASCII, same
+ * holder (the package author). The NSIS build failure first blamed on the «©» was the toolset's
+ * makensis.cmd (electron-builder.janitor.json `toolsets.nsis`, see build.test.mjs).
  */
 export function asciiCopyright(author, year = new Date().getFullYear()) {
   return `Copyright (C) ${year} ${author}`.trim()

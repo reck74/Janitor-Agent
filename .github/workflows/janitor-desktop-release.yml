@@ -216,6 +216,11 @@ jobs:
       - name: Brand patches resolve against apps/desktop
         run: node apps/desktop-janitor/scripts/build.mjs --check
       - name: Build
+        env:
+          # Windows: electron-builder prints the exact makensis command line and
+          # the toolset it runs (the NSIS failures of the first runs were in
+          # that command line, see build.test.mjs).
+          DEBUG: ${{ runner.os == 'Windows' && 'electron-builder' || '' }}
         run: |
           # On a tag STAMP_BRANCH is the release channel (see `prepare`).
           export GITHUB_REF_NAME="$STAMP_BRANCH"
