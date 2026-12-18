@@ -641,6 +641,18 @@ const node = (script, args, options) => runAsync(process.execPath, [script, ...a
  * stages the native modules the way run-electron-builder.mjs does and calls
  * electron-builder itself, which fetches its Electron and NSIS toolsets.
  */
+// afterSign of the Windows NSIS build: Janitor.exe's CompanyName after electron-builder's own
+// resource edit (see win-exe-company.mjs). Windows-only: upstream's afterSign is macOS notarization.
+export const WIN_AFTER_SIGN = path.join(OVERLAY_DIR, 'scripts', 'win-exe-company.mjs')
+
+/** electron-builder's arguments for the NSIS route: `--publish never` once, Janitor's afterSign. */
+export function nsisBuilderArgs(builderArgs) {
+  // `--publish never` once: electron-builder reads a repeated flag as a list.
+  const args = builderArgs.filter((arg, i) => !['--publish', '-p'].includes(arg) && !['--publish', '-p'].includes(builderArgs[i - 1]))
+
+  return [...args, '--config', BUILDER_CONFIG, `-c.afterSign=${WIN_AFTER_SIGN}`, '--publish', 'never']
+}
+
 async function packageNsis(builderArgs, env) {
   const desktop = path.join(APP_DIR, 'scripts')
   const { builderNodeOptions } = await import(pathToFileURL(path.join(desktop, 'run-electron-builder.mjs')).href)
@@ -650,13 +662,10 @@ async function packageNsis(builderArgs, env) {
   const builderRoot = pinnedPackageRoot(REPO_ROOT, 'electron-builder')
   const cli = path.join(builderRoot, readJson(path.join(builderRoot, 'package.json')).bin['electron-builder'])
 
-  // `--publish never` once: electron-builder reads a repeated flag as a list.
-  const args = builderArgs.filter((arg, i) => !['--publish', '-p'].includes(arg) && !['--publish', '-p'].includes(builderArgs[i - 1]))
-
   await node(path.join(desktop, 'stage-native-deps.mjs'), ['--source', REPO_ROOT, '--out', native, '--platform', 'win32', '--arch', 'x64'], { env })
   await runAsync(
     process.execPath,
-    ['--import', pathToFileURL(path.join(desktop, 'patch-electron-builder-copy.mjs')).href, cli, ...args, '--config', BUILDER_CONFIG, '--publish', 'never'],
+    ['--import', pathToFileURL(path.join(desktop, 'patch-electron-builder-copy.mjs')).href, cli, ...nsisBuilderArgs(builderArgs)],
     { env: { ...env, NODE_OPTIONS: builderNodeOptions(env.NODE_OPTIONS ?? ''), HERMES_PREPARED_NATIVE_DEPS: native } }
   )
 }

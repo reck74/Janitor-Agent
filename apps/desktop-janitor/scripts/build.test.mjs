@@ -24,12 +24,16 @@ import {
   janitorBuilderConfig,
   janitorBuilderOverrides,
   mergeBuilderConfig,
+  nsisBuilderArgs,
   packageAuthor,
   packagingPlan,
   printableConfig,
   readJson,
-  upstreamBuilderConfig
+  upstreamBuilderConfig,
+  WIN_AFTER_SIGN
 } from './build.mjs'
+import { loadResedit, setCompanyName } from './win-exe-company.mjs'
+import { EXE_IDENTITY } from '../brand/platforms.mjs'
 
 // The desktop-overlay CI job runs only this file; the brand layer suites
 // register their tests on import. A suite that cannot even load (e.g. a
@@ -438,4 +442,48 @@ test('every value makensis gets on its command line survives cmd.exe', () => {
 test('the ASCII copyright keeps the package author as holder', () => {
   assert.equal(asciiCopyright('Nous Research', 2026), 'Copyright (C) 2026 Nous Research')
   assert.ok(janitorBuilderConfig().copyright.endsWith(packageAuthor()))
+})
+
+// The NSIS route calls electron-builder itself; its resource edit writes CompanyName from the
+// package author over the Janitor identity afterExtract stamped (the first NSIS build shipped a
+// Janitor.exe from «Nous Research»): Janitor's afterSign puts EXE_IDENTITY.CompanyName back.
+test('the NSIS route runs Janitor\'s afterSign, publishes nothing and signs nothing', () => {
+  const args = nsisBuilderArgs(['--win', 'nsis', '--x64', '--publish', 'always'])
+
+  assert.deepEqual(args.slice(0, 3), ['--win', 'nsis', '--x64'])
+  assert.equal(args.filter(arg => arg === '--publish').length, 1)
+  assert.deepEqual(args.slice(-2), ['--publish', 'never'])
+  assert.ok(args.includes(`-c.afterSign=${WIN_AFTER_SIGN}`))
+  assert.ok(fs.existsSync(WIN_AFTER_SIGN))
+  // The hook edits after electron-builder's signing step: only valid while Windows is unsigned.
+  assert.equal(janitorBuilderConfig().win.sign, false)
+})
+
+test('the afterSign hook changes only CompanyName, to Janitor\'s', async t => {
+  let resedit
+
+  try {
+    resedit = await loadResedit()
+  } catch (error) {
+    return t.skip(`resedit (electron-builder 27) is not installed here: ${error.message}`)
+  }
+
+  const { NtExecutable, NtExecutableResource, Resource } = resedit
+  const executable = NtExecutable.createEmpty()
+  const res = NtExecutableResource.from(executable)
+  const info = Resource.VersionInfo.createEmpty()
+  const lang = { lang: 3082, codepage: 1200 }
+  info.setStringValues(lang, { ProductName: 'Janitor', FileDescription: 'Janitor', LegalTrademarks: 'Janitor', CompanyName: 'Nous Research' })
+  info.outputToResourceEntries(res.entries)
+  res.outputResource(executable)
+
+  const edited = setCompanyName(Buffer.from(executable.generate()), EXE_IDENTITY.CompanyName, resedit)
+  const [after] = Resource.VersionInfo.fromEntries(NtExecutableResource.from(NtExecutable.from(edited)).entries)
+
+  assert.deepEqual(after.getStringValues(lang), {
+    ProductName: 'Janitor',
+    FileDescription: 'Janitor',
+    LegalTrademarks: 'Janitor',
+    CompanyName: 'Janitor Agent'
+  })
 })
