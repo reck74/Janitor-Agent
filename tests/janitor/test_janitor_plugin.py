@@ -86,6 +86,7 @@ def test_enabled_plugin_registers_its_hooks(discover):
     assert plugins.has_hook("pre_gateway_dispatch")
     assert "services" in manager._cli_commands
     assert "plantillas" in manager._cli_commands
+    assert "limpiar-skills" in manager._cli_commands
     # A Janitor agent is a Hermes profile (directive 19): no parallel agent command.
     assert "agents" not in manager._cli_commands
 

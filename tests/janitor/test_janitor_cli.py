@@ -5,6 +5,7 @@ the JANITOR FORK DIRECTIVES requirements.
 """
 
 import os
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -658,4 +659,100 @@ class TestUnfinishedUpdateNotice:
         janitor_cli._warn_unfinished_update(["janitor"], root)
 
         assert (git_dir / "janitor-update-transaction.json").is_file()
+        assert "quedó a medias" in capsys.readouterr().err
+
+
+class TestStartDuringAnUpdate:
+    """Owner decision 2026-12-17: a start while a live ``janitor update`` has the new code on
+    disk and is still installing its dependencies waits for it (with a limit), never loading
+    one with the other. A real update lock held by another process."""
+
+    @staticmethod
+    def _checkout(tmp_path, phase: str) -> Path:
+        root = tmp_path / "hermes-agent"
+        root.mkdir()
+        subprocess.run(["git", "init", "-q", str(root)], check=True)
+        (root / ".git" / "janitor-update-transaction.json").write_text(
+            json.dumps({"schema": 1, "phase": phase, "pre": "a"}), encoding="utf-8")
+        return root
+
+    @staticmethod
+    def _holder(root: Path) -> subprocess.Popen:
+        import sys
+        import textwrap
+
+        holder = subprocess.Popen(
+            [sys.executable, "-c", textwrap.dedent(f"""
+                import sys
+                from pathlib import Path
+                from hermes_cli.update_lock import UpdateLock
+                lock = UpdateLock(install_root=Path({str(root)!r}))
+                print("held" if lock.acquire() else "free", flush=True)
+                sys.stdin.readline()
+                lock.release()
+                print("released", flush=True)
+                sys.stdin.read()
+            """)],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, cwd=str(Path(__file__).resolve().parents[2]),
+        )
+        assert holder.stdout.readline().strip() == "held"
+        return holder
+
+    def test_a_start_waits_then_exits_75_while_the_update_goes_on(self, tmp_path, capsys):
+        from janitor import cli as janitor_cli
+
+        root = self._checkout(tmp_path, "syncing")
+        holder = self._holder(root)
+        try:
+            with pytest.raises(SystemExit) as exc:
+                janitor_cli._warn_unfinished_update(["janitor", "serve"], root, limit=1.0)
+        finally:
+            holder.communicate("\n\n", timeout=30)
+
+        assert exc.value.code == 75
+        err = capsys.readouterr().err
+        assert "instalando la versión nueva" in err and "sigue en marcha" in err and "Hermes" not in err
+
+    def test_a_start_goes_on_once_the_update_lets_go(self, tmp_path, capsys):
+        import threading
+
+        from janitor import cli as janitor_cli
+
+        root = self._checkout(tmp_path, "moving")
+        holder = self._holder(root)
+        release = threading.Timer(1.0, lambda: (holder.stdin.write("\n"), holder.stdin.flush()))
+        release.start()
+        try:
+            janitor_cli._warn_unfinished_update(["janitor"], root, limit=30.0)
+        finally:
+            release.cancel()
+            holder.communicate("", timeout=30)
+
+        assert "instalando la versión nueva" in capsys.readouterr().err
+
+    def test_janitor_update_and_settled_phases_never_wait(self, tmp_path, capsys):
+        from janitor import cli as janitor_cli
+
+        root = self._checkout(tmp_path, "committed")
+        holder = self._holder(root)
+        try:
+            janitor_cli._warn_unfinished_update(["janitor"], root, limit=0.1)  # committed: code and deps agree
+            (root / ".git" / "janitor-update-transaction.json").write_text(
+                '{"schema": 1, "phase": "syncing", "pre": "a"}', encoding="utf-8")
+            janitor_cli._warn_unfinished_update(["janitor", "update"], root, limit=0.1)
+        finally:
+            holder.communicate("\n\n", timeout=30)
+
+        assert "instalando" not in capsys.readouterr().err
+
+    def test_an_unimportable_lock_module_never_blocks_a_start(self, tmp_path, monkeypatch, capsys):
+        import sys
+
+        from janitor import cli as janitor_cli
+
+        root = self._checkout(tmp_path, "syncing")
+        monkeypatch.setitem(sys.modules, "hermes_cli.update_lock", None)
+
+        janitor_cli._warn_unfinished_update(["janitor"], root, limit=0.1)
+
         assert "quedó a medias" in capsys.readouterr().err

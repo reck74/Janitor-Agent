@@ -49,6 +49,9 @@
 # asks for it through polkit (pkexec) and the package's own root helper verifies
 # everything again on its own copy (plan section 8, finding 1).
 
+# janitor/release_channel.py RELEASE_BRANCH: the one branch `janitor update` accepts.
+JANITOR_RELEASE_BRANCH=stable
+
 JANITOR_TARGET_COMMIT="" JANITOR_APP_KIND="" JANITOR_APP_VERSION=""
 JANITOR_APP_INSTALLER="" JANITOR_APP_SHA256="" JANITOR_APP_SIZE=""
 JANITOR_APP_MANIFEST="" JANITOR_APP_MANIFEST_SIG=""
@@ -236,7 +239,14 @@ janitor_select_invoke() {
   fi
   JANITOR_ENGINE=1
   TARGET_ARGS=()
-  [ "$BRANCH_EXPLICIT" -eq 0 ] || TARGET_ARGS=(--branch "$BRANCH")
+  # The engine updates only from its channel (directive 13, owner 2026-12-17): the branch the
+  # app read from the checkout is forwarded only when it is that channel. An install left on
+  # another branch (an old 0.21.5 on main, a hand repair) is put back on it by the engine.
+  if [ "$BRANCH_EXPLICIT" -eq 1 ] && [ "$BRANCH" = "$JANITOR_RELEASE_BRANCH" ]; then
+    TARGET_ARGS=(--branch "$BRANCH")
+  elif [ "$BRANCH_EXPLICIT" -eq 1 ]; then
+    log "JANITOR: the app asked for branch $BRANCH; the engine follows $JANITOR_RELEASE_BRANCH"
+  fi
   [ -z "$JANITOR_TARGET_COMMIT" ] || TARGET_ARGS+=(--commit "$JANITOR_TARGET_COMMIT")
   [ "$NO_GATEWAY" -eq 0 ] || TARGET_ARGS+=(--no-gateway-restart)
   JANITOR_RUN_STAMP="$HERMES_HOME/desktop-update/.motor-desde"

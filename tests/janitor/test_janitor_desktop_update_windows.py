@@ -189,6 +189,15 @@ def test_lock_refusal_reads_as_another_update_in_progress(tmp_path):
 
 
 @pytest.mark.platforms("windows")
+def test_a_branch_other_than_the_channel_is_never_forwarded(tmp_path):
+    """Owner decision 2026-12-17 (twin of the POSIX test): -Branch main is not passed on."""
+    seen = run_windows_handoff(tmp_path, branch="main")
+    assert seen["code"] == 0, seen["output"]
+    (update,) = update_calls(seen)
+    assert "--branch" not in update, update
+
+
+@pytest.mark.platforms("windows")
 def test_without_branch_the_engine_follows_its_channel(tmp_path):
     """The parameter's "main" default is upstream's: without -Branch no --branch is passed."""
     seen = run_windows_handoff(tmp_path, branch=None)

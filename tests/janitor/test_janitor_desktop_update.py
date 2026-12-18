@@ -18,6 +18,7 @@ from pathlib import Path
 import pytest
 
 import janitor.update_core as juc
+from janitor.release_channel import RELEASE_BRANCH
 from tests.janitor.desktop_update_harness import run_posix_handoff
 
 
@@ -27,16 +28,26 @@ from tests.janitor.desktop_update_harness import run_posix_handoff
 
 
 @pytest.mark.platforms("linux")
-def test_handoff_forwards_branch_and_gateway_choice_to_janitor_update(tmp_path):
-    seen = run_posix_handoff(tmp_path, "--branch", "next", "--no-gateway")
+def test_handoff_forwards_the_channel_branch_and_gateway_choice_to_janitor_update(tmp_path):
+    seen = run_posix_handoff(tmp_path, "--branch", "stable", "--no-gateway")
 
     assert seen["hermes"] == []
     assert len(seen["core"]) == 1
     args = seen["core"][0]
-    assert args["branch"] == "next"
+    assert args["branch"] == "stable"
     assert args["gateway"] is False
     assert args["keep_stash"] is True
     assert seen["result"]["ok"] is True
+
+
+@pytest.mark.platforms("linux")
+def test_a_branch_other_than_the_channel_is_never_forwarded(tmp_path):
+    """Owner decision 2026-12-17: the app reads the branch from the checkout (an old install
+    on main); the engine follows its channel and puts the checkout back on it."""
+    seen = run_posix_handoff(tmp_path, "--branch", "main")
+
+    (args,) = seen["core"]
+    assert args["branch"] is None and seen["result"]["ok"] is True
 
 
 @pytest.mark.platforms("linux")
@@ -248,9 +259,9 @@ def test_an_appimage_that_dies_at_once_downgrades_to_reopen_by_hand(tmp_path, ap
 
 
 def test_parser_accepts_every_flag_the_desktop_handoff_passes():
-    args = juc.parse_update_args(["--yes", "--gateway", "--keep-stash", "--branch", "main"])
+    args = juc.parse_update_args(["--yes", "--gateway", "--keep-stash", "--branch", RELEASE_BRANCH])
 
-    assert (args.yes, args.gateway, args.keep_stash, args.branch) == (True, True, True, "main")
+    assert (args.yes, args.gateway, args.keep_stash, args.branch) == (True, True, True, RELEASE_BRANCH)
     assert juc.parse_update_args([]).keep_stash is False
 
 
@@ -282,12 +293,12 @@ def checkout(tmp_path, monkeypatch):
 
     origin = tmp_path / "origin.git"
     seed = tmp_path / "seed"
-    _git(tmp_path, "init", "--bare", "-b", "main", str(origin))
-    _git(tmp_path, "init", "-b", "main", str(seed))
+    _git(tmp_path, "init", "--bare", "-b", RELEASE_BRANCH, str(origin))
+    _git(tmp_path, "init", "-b", RELEASE_BRANCH, str(seed))
     (seed / "tracked.txt").write_text("v1\n", encoding="utf-8")
     _git(seed, "add", ".")
     _git(seed, "commit", "-m", "one")
-    _git(seed, "push", str(origin), "main")
+    _git(seed, "push", str(origin), RELEASE_BRANCH)
 
     clone = tmp_path / "hermes-agent"
     _git(tmp_path, "clone", str(origin), str(clone))
@@ -295,7 +306,7 @@ def checkout(tmp_path, monkeypatch):
     (seed / "new.txt").write_text("upstream\n", encoding="utf-8")
     _git(seed, "add", ".")
     _git(seed, "commit", "-m", "two")
-    _git(seed, "push", str(origin), "main")
+    _git(seed, "push", str(origin), RELEASE_BRANCH)
 
     (clone / "tracked.txt").write_text("local edit\n", encoding="utf-8")
     return clone
@@ -325,10 +336,10 @@ def test_keep_stash_updates_and_leaves_local_edits_parked(checkout, tmp_path, mo
     parked: list = []
     _stub_everything_but_git(monkeypatch, checkout, tmp_path / "home", parked)
 
-    rc = juc.run_janitor_update(juc.parse_update_args(["--yes", "--keep-stash", "--branch", "main"]))
+    rc = juc.run_janitor_update(juc.parse_update_args(["--yes", "--keep-stash", "--branch", RELEASE_BRANCH]))
 
     assert rc == 0
-    assert _git(checkout, "rev-parse", "HEAD") == _git(checkout, "rev-parse", "origin/main")
+    assert _git(checkout, "rev-parse", "HEAD") == _git(checkout, "rev-parse", f"origin/{RELEASE_BRANCH}")
     assert (checkout / "tracked.txt").read_text(encoding="utf-8") == "v1\n"
     stashes = _git(checkout, "stash", "list", "--format=%H").splitlines()
     assert parked == stashes and len(stashes) == 1
@@ -338,10 +349,10 @@ def test_without_keep_stash_local_edits_are_restored(checkout, tmp_path, monkeyp
     parked: list = []
     _stub_everything_but_git(monkeypatch, checkout, tmp_path / "home", parked)
 
-    rc = juc.run_janitor_update(juc.parse_update_args(["--branch", "main"]))
+    rc = juc.run_janitor_update(juc.parse_update_args(["--branch", RELEASE_BRANCH]))
 
     assert rc == 0
-    assert _git(checkout, "rev-parse", "HEAD") == _git(checkout, "rev-parse", "origin/main")
+    assert _git(checkout, "rev-parse", "HEAD") == _git(checkout, "rev-parse", f"origin/{RELEASE_BRANCH}")
     assert (checkout / "tracked.txt").read_text(encoding="utf-8") == "local edit\n"
     assert parked == []
     assert _git(checkout, "stash", "list") == ""

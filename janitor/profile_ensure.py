@@ -24,8 +24,16 @@ value, and is reported; nothing is ever removed):
   never its ``model`` block, and Janitor's ``SOUL.md`` when the profile still has
   upstream's default one (one the user wrote is kept and reported).
 
-What it cannot undo, and only reports (the owner decides): upstream's skill pack or
-default catalog plugins a fresh create installed before this pass reached the profile.
+In a profile Janitor never set up, a default catalog plugin the engine turned on when it
+created the profile moves from ``plugins.enabled`` to ``plugins.disabled`` (still installed;
+owner, 2026-12-17). Upstream's skill pack, if a create copied it before Janitor reached the
+profile, is only reported: ``janitor limpiar-skills`` (:mod:`janitor.limpiar_skills`) sends
+it to the trash when the user confirms.
+
+Two entry points: :func:`on_profile_created`, which upstream's ``provision_profile`` calls on
+every profile it creates before seeding anything (touchpoint ``profile-create-hooks``,
+registered by the Janitor plugin), and :func:`ensure_profiles`, the start-up pass that stays
+as a safety net for a profile made where the hook was not registered.
 
 ``<profile>/.janitor-agente`` records that the pass is done for that profile, so a
 later start costs one ``stat`` per profile and something the user changes afterwards
@@ -136,6 +144,7 @@ def _seed_planner(home: Path) -> Callable:
             else:
                 shown = "(sección de Janitor)" if isinstance(value, dict) else v3._show(value)
                 steps.append((SetKey(path, value), [f"{dotted}: {shown}"]))
+        _plan_engine_defaults_off(config, plan_home, steps, home)
         wanted = yaml_edit.apply_plain(config, [action for action, _ in steps])
         reconciled, _ = cat.reconcile_config(wanted, home)
         before = v3._get(wanted, ("skills", "external_dirs"))
@@ -148,6 +157,77 @@ def _seed_planner(home: Path) -> Callable:
     return plan
 
 
+def _engine_defaults(config: dict) -> list[str]:
+    """The plugins upstream installs and turns on by itself in a new profile: the default ones of
+    the catalog (the four Janitor already refuses, those this profile's record says the engine
+    installed, ``_default_plugins_installed``, and any the on-disk catalog cache marks default,
+    read without network)."""
+    from hermes_cli.plugin_catalog import load_catalog_cached
+
+    from janitor.migrations import v3
+
+    recorded = config.get("_default_plugins_installed")
+    names = [*v3.REFUSED_PLUGINS, *(str(n) for n in (recorded if isinstance(recorded, list) else ()))]
+    names += [entry.name for entry in load_catalog_cached() or () if getattr(entry, "default", False)]
+    return [n for i, n in enumerate(names) if n != "janitor" and n not in names[:i]]
+
+
+def _plan_engine_defaults_off(config: dict, plan_home, steps: list, home: Path) -> None:
+    """In a profile Janitor never set up, a default plugin in ``plugins.enabled`` was turned on by the
+    engine when it created the profile, not by the user: it moves to ``plugins.disabled`` (owner,
+    2026-12-17). Nothing is uninstalled."""
+    from janitor.migrations import v3
+    from janitor.migrations import yaml_edit
+    from janitor.migrations.yaml_edit import ExtendList, ReplaceList
+
+    planned = yaml_edit.apply_plain(config, [action for action, _ in steps])
+    plugins = planned.get("plugins")
+    enabled = plugins.get("enabled") if isinstance(plugins, dict) else None
+    disabled = plugins.get("disabled") if isinstance(plugins, dict) else None
+    if not isinstance(enabled, list) or not isinstance(disabled, (list, type(None))):
+        return
+    defaults = _engine_defaults(config)
+    moving = [n for n in enabled if n in defaults]
+    if not moving:
+        return
+    labels = [v3.PLUGIN_LABELS.get(n, n) for n in moving]
+    plan_home.kept[:] = [k for k in plan_home.kept if not any(k.startswith(f"{label} {v3.KEPT_PLUGIN}")
+                                                               for label in labels)]
+    message = (f"plugins: {', '.join(moving)} pasan a plugins.disabled. Los encendió el motor al crear el "
+               "agente, no tú; siguen instalados. Para reactivar uno: "
+               f"janitor -p {home.name} plugins enable <nombre>")
+    steps.append((ReplaceList(("plugins", "enabled"), tuple(n for n in enabled if n not in moving)), [message]))
+    add = tuple(n for n in moving if n not in (disabled or []))
+    if add:
+        steps.append((ExtendList(("plugins", "disabled"), add), []))
+
+
+def on_profile_created(path: Path, request: object = None) -> None:
+    """``hermes_cli.profile_provision`` create hook (touchpoint ``profile-create-hooks``): the profile
+    just created is a Janitor agent before upstream seeds its skill pack or default plugins.
+
+    Registered by the Janitor plugin in every process that loads it (the app's gateway). Under the
+    home's migration lock; if another process holds it past the wait, only the opt-out marker is
+    written and the start-up pass finishes the rest (the step is reported as a warning)."""
+    import logging
+
+    from janitor.migrations import WAIT_SECONDS, MigrationLock
+    from janitor.seed import NO_BUNDLED_SKILLS_MARKER
+
+    profile = Path(path)
+    root = profile.parent.parent
+    log = logging.getLogger(__name__)
+    with MigrationLock(root, wait=WAIT_SECONDS) as lock:
+        if not lock.acquired:
+            marker = profile / NO_BUNDLED_SKILLS_MARKER
+            if not marker.exists():
+                marker.write_text(_NO_BUNDLED_TEXT, encoding="utf-8")
+            raise RuntimeError(f"otro proceso usaba {root}: el agente '{profile.name}' se termina de preparar "
+                               "en el próximo arranque")
+        for line in ensure_profile(root, profile):
+            log.info("agente %s: %s", profile.name, line)
+
+
 def _atomic_write(path: Path, data: bytes, mode: int = 0o600) -> None:
     fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".janitor", dir=str(path.parent))
     try:
@@ -158,28 +238,6 @@ def _atomic_write(path: Path, data: bytes, mode: int = 0o600) -> None:
     except BaseException:
         Path(tmp).unlink(missing_ok=True)
         raise
-
-
-def _bundled_skills(profile: Path) -> list[str]:
-    """Upstream skills a sync copied into ``profile`` (its ``skills/.bundled_manifest``), essentials aside."""
-    manifest = profile / "skills" / ".bundled_manifest"
-    if not manifest.is_file():
-        return []
-    from agent.skill_utils import ESSENTIAL_SKILLS
-
-    names = []
-    for line in manifest.read_text(encoding="utf-8-sig", errors="replace").splitlines():
-        name = line.partition(":")[0].strip()
-        if name and name not in ESSENTIAL_SKILLS and name not in names:
-            names.append(name)
-    return names
-
-
-def _default_plugins(profile: Path) -> list[str]:
-    """The default catalog plugins Janitor refuses that sit installed in ``profile/plugins/``."""
-    from janitor.migrations import v3
-
-    return [v3.PLUGIN_LABELS[name] for name in v3.REFUSED_PLUGINS if (profile / "plugins" / name).is_dir()]
 
 
 def _short(names: list[str], limit: int = 6) -> str:
@@ -229,13 +287,12 @@ def ensure_profile(root: Path, profile: Path) -> list[str]:
         marker.write_text(_NO_BUNDLED_TEXT, encoding="utf-8")
         lines.append(f"+ {NO_BUNDLED_SKILLS_MARKER}: no recibe más skills del paquete de upstream")
 
-    bundled = _bundled_skills(profile)
+    from janitor import limpiar_skills
+
+    bundled = limpiar_skills.skills_de_upstream(profile).nombres
     if bundled:
-        lines.append(f"! ya tenía {len(bundled)} skills del paquete de upstream ({_short(bundled)}): "
-                     "no borro ninguna")
-    installed = _default_plugins(profile) if fresh else []
-    if installed:
-        lines.append(f"! el motor le instaló al crearlo {', '.join(installed)}: no los desinstalo")
+        lines.append(f"! ya tenía {len(bundled)} skills del paquete de upstream ({_short(bundled)}): no borro "
+                     f"ninguna. Para mandar a la papelera las que no editaste: {limpiar_skills.ORDEN} {profile.name}")
     mark_done(profile)
     return lines
 

@@ -401,7 +401,8 @@ def parse_update_args(argv: list[str]):
     parser.add_argument("--no-backup", action="store_true",
                         help="No hace ninguna copia de seguridad antes de actualizar")
     parser.add_argument("--branch", default=None, metavar="NAME",
-                        help="Actualiza contra esta rama en vez del canal publicado")
+                        help=f"Solo se admite '{RELEASE_BRANCH}', el canal publicado (la app la pasa); "
+                             "cualquier otra rama se rechaza")
     # The desktop updater always passes these two; the core never prompts.
     parser.add_argument("--yes", "-y", action="store_true",
                         help="Lo pasa el actualizador de la app; janitor update nunca pregunta")
@@ -1060,7 +1061,7 @@ class _Updater:
     def __init__(self, root: Path, args) -> None:
         self.root = root
         self.args = args
-        self.branch = getattr(args, "branch", None) or RELEASE_BRANCH
+        self.branch = RELEASE_BRANCH  # the only channel: run_janitor_update refused any other
         self.gateway_mode = bool(getattr(args, "gateway", False))
         self.keep_stash = bool(getattr(args, "keep_stash", False))
         self.no_restart = bool(getattr(args, "no_gateway_restart", False))
@@ -1475,7 +1476,7 @@ class _Updater:
         """Save ``sha`` under ``refs/janitor/rescue/`` when moving the branch to ``keep`` would
         leave it without a ref (not on ``origin/<branch>`` and not behind ``keep``)."""
         assert self.tx is not None
-        branch = self.tx.get("branch") or self.branch
+        branch = self.branch  # a record from before 2026-12-17 may name another branch: back to the channel
         if not sha or sha == keep:
             return
         if _git_ok(self.root, "merge-base", "--is-ancestor", sha, f"refs/remotes/origin/{branch}"):
@@ -1492,7 +1493,7 @@ class _Updater:
         branch, the new commit). The tree is already saved (``_guard_tree``)."""
         assert self.tx is not None
         root = self.root
-        branch = self.tx.get("branch") or self.branch
+        branch = self.branch  # a record from before 2026-12-17 may name another branch: back to the channel
         head = _head(root)
         self._rescue("rollback-head", head, pre)
         self._rescue("rollback-tip", _git_out(root, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}"), pre)
@@ -1512,7 +1513,7 @@ class _Updater:
         problems and whether the selection it ran on is the one recorded before the update."""
         assert self.tx is not None
         tx = self.tx
-        moved_or_synced = tx.get("phase") in ("moving", "syncing", "rollback_pending")
+        moved_or_synced = tx.get("phase") in ("moving", "syncing", "restored", "rollback_pending")
         step = "sync" if moved_or_synced else "state"
         restored = self._child(step, {}, dependencies=False, timeout=_CLEANUP_TIMEOUTS[step])
         if not restored.get("ok"):
@@ -1558,6 +1559,10 @@ class _Updater:
                 self._save(stashes=[])
             else:
                 problems.append("tus cambios locales no se pudieron reaplicar (siguen guardados, ver arriba)")
+            if tx.get("phase") in ("moving", "syncing"):
+                # The previous code is back: a start no longer has to wait for this update
+                # (janitor/cli.py), so a gateway resumed next does not wait for its own resume.
+                self._save(phase="restored")
         self._resume_paused()
         if git_ok and not problems:
             return self._rolled_back(code, known_selection)
@@ -1567,7 +1572,7 @@ class _Updater:
         if git_ok:
             assert pre is not None  # git_ok implies a recorded previous commit
             _say(f"✗ No se instaló la versión nueva. El código volvió a la versión anterior "
-                  f"({pre[:10]}, rama '{tx.get('branch') or self.branch}'), pero {'; '.join(problems)}.")
+                  f"({pre[:10]}, rama '{self.branch}'), pero {'; '.join(problems)}.")
             _say("  El próximo `janitor update` lo vuelve a comprobar y sigue con la actualización.")
         else:
             _say("✗ No se pudo volver a la versión anterior.")
@@ -1735,15 +1740,21 @@ def run_janitor_update(args) -> int:
               "Para ver si hay una versión nueva: `janitor update --check`.")
         _record_result(exit=2, reason="unsupported")
         return 2
+    asked = getattr(args, "branch", None)
+    if asked not in (None, "", RELEASE_BRANCH):
+        # Owner decision 2026-12-17: Janitor installs only what its channel published.
+        _say(f"✗ ¿`--branch {asked}`? No instalo código sin publicar: Janitor se actualiza solo "
+             f"desde su canal, '{RELEASE_BRANCH}'. Quita `--branch` y vuelve a probar.")
+        _record_result(exit=2, reason="unsupported")
+        return 2
     commit = getattr(args, "commit", None) or None
     if commit is not None and not _COMMIT_RE.fullmatch(str(commit)):
         _say("✗ `--commit` debe ser un commit completo: 40 hexadecimales en minúscula.")
         _record_result(exit=2, reason="unsupported")
         return 2
     root = Path(PROJECT_ROOT)
-    branch = getattr(args, "branch", None) or RELEASE_BRANCH
     if getattr(args, "check", False):
-        return _check_only(root, branch)
+        return _check_only(root, RELEASE_BRANCH)
     gateway_mode = bool(getattr(args, "gateway", False))
     if not (root / ".git").exists():
         _say(_BROKEN_INSTALL_MESSAGE)

@@ -386,7 +386,44 @@ def check_default_plugins_off(tmp_path):
             os.environ["HERMES_DISABLE_LAZY_INSTALLS"] = saved
 
 
+def check_profile_create_hooks(tmp_path, monkeypatch):
+    """A registered hook runs once on each profile ``provision_profile`` creates, before upstream seeds
+    its skill pack: a hook that opts the profile out leaves only the essential skill. A hook that raises
+    is a warning and the profile exists. With no hook, a fresh profile gets the pack as before."""
+    from pathlib import Path
+
+    from hermes_cli import profile_provision as pp
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(pp, "_CREATE_HOOKS", [])
+    seen: list[tuple[str, bool]] = []
+
+    def opt_out(path, request):
+        seen.append((request.name, (path / "skills" / ".bundled_manifest").exists()))
+        (path / ".no-bundled-skills").write_text("", encoding="utf-8")
+
+    def broken(_path, _request):
+        raise RuntimeError("hook roto")
+
+    def seeded(path) -> list[str]:
+        text = (path / "skills" / ".bundled_manifest").read_text(encoding="utf-8")
+        return [line.split(":")[0] for line in text.splitlines() if line.strip()]
+
+    plain = pp.provision_profile(pp.ProfileCreateRequest(name="plain", alias=False, quiet=True)).path
+    assert len(seeded(plain)) > 1
+    pp.register_create_hook(opt_out)
+    pp.register_create_hook(opt_out)  # idempotent
+    pp.register_create_hook(broken)
+    made = pp.provision_profile(pp.ProfileCreateRequest(name="hooked", alias=False, quiet=True))
+    assert seen == [("hooked", False)]
+    assert seeded(made.path) == ["hermes-agent"]
+    assert made.path.is_dir() and any("hook roto" in w for w in made.warnings)
+
+
 CHECKS = {
+    "profile-create-hooks": check_profile_create_hooks,
     "default-plugins-off": check_default_plugins_off,
     "plugin-skill-offer-gate": check_plugin_skill_offer_gate,
     "agents-md-fork-block": check_agents_md_fork_block,
@@ -435,6 +472,8 @@ def test_touchpoint_contract(check_id, capsys, tmp_path, monkeypatch):
                    check_runtime_copy, check_install_ps1,
                    check_desktop_update_windows, check_plugin_skill_offer_gate, check_default_plugins_off):
         check(tmp_path)
+    elif check is check_profile_create_hooks:
+        check(tmp_path, monkeypatch)
     else:
         check()
 

@@ -28,6 +28,7 @@
 # F10-42 report for the NSIS installer task).
 
 $script:JanitorCommand = $null     # the `janitor` command for this checkout, or $null (not a Janitor tree)
+$script:JanitorReleaseBranch = 'stable'  # janitor/release_channel.py RELEASE_BRANCH: the one branch janitor update accepts
 $script:JanitorRunStartedUtc = $null
 
 # -TargetCommit (windows.ps1) is the signed release's engine commit: a full lowercase sha or nothing.
@@ -90,7 +91,11 @@ function Get-JanitorUpdateArgs([bool]$Gateway, [bool]$BranchGiven, [string]$Bran
     $janitorArgs = @('update', '--yes')
     if ($Gateway) { $janitorArgs += '--gateway' }
     $janitorArgs += '--keep-stash'
-    if ($BranchGiven) { $janitorArgs += @('--branch', $BranchName) }
+    # The engine updates only from its channel (directive 13, owner 2026-12-17): the branch the
+    # app read from the checkout is forwarded only when it is that channel; the engine puts an
+    # install left on another branch back on it.
+    if ($BranchGiven -and $BranchName -ceq $script:JanitorReleaseBranch) { $janitorArgs += @('--branch', $BranchName) }
+    elseif ($BranchGiven) { Write-HandoffLog "JANITOR: the app asked for branch $BranchName; the engine follows $($script:JanitorReleaseBranch)" }
     if ($Commit) { $janitorArgs += @('--commit', $Commit) }
     if ($RemoteServed) { $janitorArgs += '--no-gateway-restart' }
     $script:JanitorRunStartedUtc = [DateTime]::UtcNow

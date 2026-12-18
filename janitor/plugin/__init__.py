@@ -52,10 +52,26 @@ def _route_gateway_update() -> None:
         logger.warning("Janitor could not route /update through `janitor update`: %s", exc)
 
 
+def _finish_new_profiles() -> None:
+    """Every profile this process creates is a Janitor agent before anything is seeded into it
+    (task F10-52): upstream's ``provision_profile`` runs the hook right after the core create,
+    before its skill pack and default plugins. The app creates agents in the machine's single
+    gateway, which never runs the launcher, so the hook goes in from here."""
+    try:
+        from hermes_cli.profile_provision import register_create_hook
+
+        from janitor.profile_ensure import on_profile_created
+
+        register_create_hook(on_profile_created)
+    except Exception as exc:  # health: allow BLE001 -- the gateway must still start; the start-up pass covers it
+        logger.warning("Janitor could not hook profile creation: %s", exc)
+
+
 def register(ctx: Any) -> None:
     _export_message_catalogs()
     _use_janitor_tips()
     _route_gateway_update()
+    _finish_new_profiles()
 
     from janitor import profile_templates, services
     from janitor.language import language_prompt_section
@@ -105,6 +121,16 @@ def register(ctx: Any) -> None:
         handler_fn=proyectos_orden.handle,
         description="Elige la carpeta de proyectos, lista sus proyectos, revisa uno y "
         "adóptalo o retíralo. Retirar no borra nada del disco.",
+    )
+    from janitor import limpiar_skills
+
+    ctx.register_cli_command(
+        "limpiar-skills",
+        "Manda a la papelera las skills de upstream que un agente recibió sin pedirlas",
+        limpiar_skills.setup_parser,
+        handler_fn=limpiar_skills.handle,
+        description="Enseña las skills del paquete de upstream que tiene un agente y manda a la "
+        "papelera las que no editaste, solo si lo confirmas. No borra nada.",
     )
     from janitor.plugin import obreros as obreros_plugin
 

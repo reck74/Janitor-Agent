@@ -100,23 +100,71 @@ def _launch_word(argv: list[str]) -> str | None:
     return None
 
 
-def _warn_unfinished_update(argv: list[str], root: Path | None = None) -> None:
-    """Tell the user, on stderr, that the last ``janitor update`` was cut before it ended:
-    its transaction record is still on disk (``janitor.update_core.pending_transaction``,
-    one file read, no git). ``janitor update`` itself resolves it instead. Never blocks."""
+#: Phases of a ``janitor update`` transaction in which the checkout holds the new code and
+#: its dependencies may not be installed yet: a start then would load one with the other.
+_UPDATE_MOVING_PHASES = frozenset({"moving", "syncing"})
+#: How long a start waits for such an update to finish (seconds), then exits with 75.
+_UPDATE_WAIT_SECONDS = 120.0
+_UPDATE_RUNNING_NOTICE = (
+    "⏳ Hay una actualización de Janitor instalando la versión nueva ahora mismo. "
+    "Espero a que termine para no arrancar a medias (hasta 2 minutos)..."
+)
+_UPDATE_STILL_RUNNING = (
+    "✗ La actualización de Janitor sigue en marcha. No arranco con el código a medio cambiar: "
+    "vuelve a abrir Janitor cuando termine."
+)
+
+
+def _update_running(root: Path | None) -> bool:
+    """A live ``janitor update`` holds the update lock of this checkout. A lock module that
+    cannot be imported (a partly broken tree) never blocks a start."""
+    try:
+        from hermes_cli.update_lock import read_live_update
+    except Exception:  # health: allow BLE001 -- an unimportable lock module must not keep Janitor from starting
+        return False
+    return read_live_update(install_root=root or REPO_ROOT) is not None
+
+
+def _warn_unfinished_update(argv: list[str], root: Path | None = None,
+                            limit: float = _UPDATE_WAIT_SECONDS) -> None:
+    """Before ``hermes_bootstrap``: while a live ``janitor update`` has the new code on disk
+    and is still installing its dependencies, wait (up to ``limit``) for it to finish, and
+    exit with 75 if it does not; a record left by an update that is no longer running is
+    announced on stderr and the start goes on. ``janitor update`` itself is never held.
+
+    Without a transaction record the cost is one file read: no git, no process."""
     if _launch_word(argv) == "update":
         return
     try:
         from janitor.update_core import pending_transaction
 
-        if pending_transaction(root) is None:
-            return
+        tx = pending_transaction(root)
     except Exception:  # health: allow BLE001 -- a notice must never keep Janitor from starting
+        return
+    if tx is None:
         return
     # Before hermes_bootstrap repairs the console: a cp1252 stderr cannot encode «⚠».
     from janitor.stdio import utf8_stream
 
     stream = utf8_stream(sys.stderr)
+    if tx.get("phase") in _UPDATE_MOVING_PHASES and _update_running(root):
+        import time
+
+        if stream is not None:
+            print(_UPDATE_RUNNING_NOTICE, file=stream, flush=True)
+        deadline = time.monotonic() + limit
+        while _update_running(root):
+            if time.monotonic() >= deadline:
+                if stream is not None:
+                    print(_UPDATE_STILL_RUNNING, file=stream, flush=True)
+                sys.exit(75)
+            time.sleep(0.5)
+        try:
+            tx = pending_transaction(root)
+        except Exception:  # health: allow BLE001 -- a notice must never keep Janitor from starting
+            return
+        if tx is None:
+            return
     if stream is not None:  # pythonw: no console, and stdout must stay clean
         print(_UNFINISHED_UPDATE_NOTICE, file=stream)
 
@@ -573,6 +621,14 @@ def main():
     from janitor.tips_es import apply_to_engine as _use_janitor_tips
 
     _use_janitor_tips()
+
+    # A profile created from this process (``janitor profile create``) is prepared as a
+    # Janitor agent before upstream seeds skills or default plugins; the gateway gets the
+    # same hook from the plugin's ``register()`` (overlay touchpoint profile-create-hooks).
+    from hermes_cli.profile_provision import register_create_hook
+    from janitor.profile_ensure import on_profile_created
+
+    register_create_hook(on_profile_created)
 
     # Monkey-patch ``hermes update`` so it pulls from the Janitor fork only.
     import hermes_cli.main as _hermes_main_mod

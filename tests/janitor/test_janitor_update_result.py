@@ -99,3 +99,66 @@ def test_without_the_variable_no_result_file_is_written(repo, children, tmp_path
     assert update() == 0
 
     assert not list(tmp_path.glob("*.json"))
+
+
+# -- owner decision 2026-12-17: only the channel ------------------------------------------
+
+
+def test_another_branch_is_refused_before_anything_happens(repo, children, tmp_path, monkeypatch, capsys):
+    result = tmp_path / "result.json"
+    monkeypatch.setenv(juc.RESULT_FILE_ENV, str(result))
+    before = repo.head()
+    repo.publish("main-only.txt", "x\n", "main only", branch="main")
+
+    assert update("--branch", "main") == 2
+
+    assert json.loads(result.read_text(encoding="utf-8")) == {"schema": 1, "exit": 2, "reason": "unsupported"}
+    assert children.calls == [] and repo.head() == before and repo.transaction() is None
+    assert not git_ref_exists(repo, "refs/remotes/origin/main")  # not even fetched
+    out = capsys.readouterr().out
+    assert "No instalo código sin publicar" in out and "stable" in out
+
+
+def test_a_commit_is_checked_against_the_channel_even_with_branch_main(repo, children):
+    main_only = repo.publish("main-only.txt", "x\n", "main only", branch="main")
+
+    assert update("--branch", "main", "--commit", main_only) == 2
+    assert update("--commit", main_only) == 1  # published only on main: not installed
+
+    assert children.calls == []
+
+
+def test_branch_stable_is_accepted_as_the_app_passes_it(repo, children):
+    from janitor.release_channel import RELEASE_BRANCH
+
+    new = repo.publish("new.txt", "nuevo\n", "two")
+
+    assert update("--branch", RELEASE_BRANCH) == 0
+
+    assert repo.head() == new and repo.branch() == f"refs/heads/{RELEASE_BRANCH}"
+
+
+def git_ref_exists(repo, ref: str) -> bool:
+    from tests.janitor.update_harness import git
+
+    return bool(git(repo.root, "rev-parse", "--verify", "--quiet", ref, check=False))
+
+
+def test_gateways_resumed_by_a_rollback_do_not_have_to_wait_for_it(repo, children, monkeypatch):
+    """The launcher waits while a live update is in the moving/syncing phases; a rollback
+    leaves them before it resumes the gateways, or each would wait for its own resume."""
+    new = repo.publish("new.txt", "nuevo\n", "two")
+    children.fail["sync"] = lambda head: head == new
+    seen: list = []
+    real = children.__call__
+
+    def child(step, root, payload, **kw):
+        if step == "resume":
+            seen.append(repo.transaction()["phase"])
+        return real(step, root, payload, **kw)
+
+    monkeypatch.setattr(juc, "_run_child", child)
+
+    assert update() == 1
+
+    assert seen and seen[0] not in ("moving", "syncing")

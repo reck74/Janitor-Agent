@@ -27,15 +27,24 @@ from janitor.seed import ensure_home
 from tests.janitor.skill_index import skill_index
 
 DONE = ".janitor-agente"
+_REGISTRAR_DE_VERDAD = getattr(__import__("hermes_cli.profile_provision", fromlist=["_"]),
+                               "register_create_hook", None)
 REFUSED = ["hermes-mobile-app-connector", "google", "qqbot", "weixin"]
 
 
 @pytest.fixture
 def root(tmp_path, monkeypatch) -> Path:
+    """A seeded Janitor root. No create hook registered: what a process that never loaded the
+    Janitor plugin creates, the case the start-up pass is the safety net for."""
+    from hermes_cli import profile_provision
+
     home = tmp_path / ".janitor"
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setattr(profile_provision, "_CREATE_HOOKS", [], raising=False)
+    # A plugin discovery later in the test (a clone reads the memory providers) must not register it.
+    monkeypatch.setattr(profile_provision, "register_create_hook", lambda _hook: None, raising=False)
     ensure_home(home)
     return home
 
@@ -95,26 +104,101 @@ def test_un_agente_creado_sin_clonar_desde_la_pagina_agentes_queda_como_janitor(
     indice = skill_index(perfil, monkeypatch)
     assert set(cat.skills_for_template("main")) <= indice
     assert "skills del paquete de upstream" in err and "no borro ninguna" in err
+    assert "janitor limpiar-skills raso" in err  # remite a la orden que las manda a la papelera
     assert (perfil / "skills" / ".bundled_manifest").is_file()
 
 
 def test_lo_que_el_usuario_puso_se_respeta_y_se_informa(root):
     perfil = _crear("mio", soul="Soy el agente de Ana.\n")
     config = _config(perfil)
-    config.update({"nous": {"guest": True}, "plugins": {"enabled": ["google"]}, "display": {"language": "en"}})
+    config.update({"nous": {"guest": True}, "plugins": {"enabled": ["spotify"]}, "display": {"language": "en"}})
     _escribir(perfil, config)
 
     _notes, err = _pasada(root)
 
     config = _config(perfil)
     assert config["nous"]["guest"] is True
-    assert config["plugins"]["enabled"] == ["google", "janitor"]
-    assert "google" not in config["plugins"]["disabled"]
+    assert config["plugins"]["enabled"] == ["spotify", "janitor"]
+    assert "spotify" not in config["plugins"]["disabled"]
     assert config["display"]["language"] == "en" and config["display"]["skin"] == "sentry-janitor"
     assert (perfil / "SOUL.md").read_text(encoding="utf-8") == "Soy el agente de Ana.\n"
-    for aviso in ("nous.guest ya vale true", "google está en plugins.enabled", "display.language ya vale en",
-                  "SOUL.md es tuyo"):
+    for aviso in ("nous.guest ya vale true", "display.language ya vale en", "SOUL.md es tuyo"):
         assert aviso in err
+
+
+def test_los_plugins_por_defecto_que_encendio_el_motor_se_apagan_sin_desinstalar(root):
+    """Decisión del dueño (2026-12-17): en un agente que Janitor nunca preparó, un plugin por defecto
+    encendido lo encendió el motor al crearlo; pasa a ``plugins.disabled`` y sigue en el disco."""
+    perfil = _crear("raso")
+    config = _config(perfil)
+    config["plugins"] = {"enabled": ["google", "spotify", "un-default-nuevo"]}
+    config["_default_plugins_installed"] = ["google", "un-default-nuevo"]  # el registro del instalador de upstream
+    _escribir(perfil, config)
+    for nombre in ("google", "un-default-nuevo"):
+        (perfil / "plugins" / nombre).mkdir(parents=True)
+
+    _notes, err = _pasada(root)
+
+    config = _config(perfil)
+    assert config["plugins"]["enabled"] == ["spotify", "janitor"]
+    assert {"google", "un-default-nuevo"} <= set(config["plugins"]["disabled"])
+    assert (perfil / "plugins" / "google").is_dir() and (perfil / "plugins" / "un-default-nuevo").is_dir()
+    assert "Los encendió el motor al crear el agente" in err
+    assert "janitor -p raso plugins enable" in err
+    assert "encendiste tú" not in err
+
+
+def test_en_un_agente_preparado_por_janitor_un_plugin_encendido_se_respeta_sin_atribuirlo(root):
+    perfil = _crear("gemelo", clone_from="default", clone_config=True)
+    config = _config(perfil)
+    config["plugins"]["enabled"].append("google")
+    config["plugins"]["disabled"].remove("google")
+    _escribir(perfil, config)
+
+    _notes, err = _pasada(root)
+
+    assert "google" in _config(perfil)["plugins"]["enabled"]
+    assert "google está en plugins.enabled y sigue encendido" in err
+    assert "janitor -p gemelo plugins disable google" in err
+    assert "encendiste" not in err
+
+
+def test_un_agente_creado_por_la_app_nace_janitor_antes_de_sembrar_skills_y_plugins(root, monkeypatch):
+    """Touchpoint ``profile-create-hooks``: el plugin Janitor, cargado como lo carga el gateway de la
+    app, prepara el perfil dentro de ``provision_profile``, antes del paquete de skills de upstream y
+    del pase de plugins por defecto. No hace falta ningún arranque después."""
+    from hermes_cli import default_plugins, plugins
+    from tests.janitor.test_janitor_plugin import install_checkout_metadata
+
+    from hermes_cli import profile_provision
+
+    # The real thing: the plugin's own registration, as the gateway runs it.
+    monkeypatch.setattr(profile_provision, "register_create_hook", _REGISTRAR_DE_VERDAD, raising=False)
+    install_checkout_metadata(root.parent / "site", monkeypatch)
+    plugins._reset_plugin_managers_for_tests()
+    plugins.discover_plugins(force=True)  # lo que hace el gateway al cargar su config
+    politica: list[str] = []
+
+    def ensure_espia(*, homes, **_kwargs):
+        politica.extend(default_plugins.fetch_policy(h) for h in homes)
+        return 4, {}
+
+    monkeypatch.delenv("HERMES_DISABLE_LAZY_INSTALLS", raising=False)
+    monkeypatch.setattr(default_plugins, "ensure_defaults", ensure_espia)
+    try:
+        perfil = _crear("raso")
+        clon = _crear("gemelo", clone_from="default", clone_config=True)
+    finally:
+        plugins._reset_plugin_managers_for_tests()
+
+    assert politica == ["denied"]  # el pase de plugins por defecto no instala nada
+    manifiesto = (perfil / "skills" / ".bundled_manifest").read_text(encoding="utf-8")
+    assert [line.split(":")[0] for line in manifiesto.splitlines() if line.strip()] == ["hermes-agent"]
+    config = _config(perfil)
+    assert "janitor" in config["plugins"]["enabled"] and config["janitor"][cat.TEMPLATE_KEY] == "main"
+    assert (perfil / "SOUL.md").read_bytes() == (ASSETS_ROOT / "SOUL.md").read_bytes()
+    assert (perfil / DONE).is_file() and (clon / DONE).is_file()
+    assert (clon / ".no-bundled-skills").is_file()
 
 
 def test_la_pasada_es_idempotente_y_no_repone_lo_que_el_usuario_quita_despues(root):

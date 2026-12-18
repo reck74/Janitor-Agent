@@ -174,13 +174,24 @@ def _plan_own_plugin(config: dict, home: HomePlan, actions: list[Step]) -> None:
                     [f"plugins.enabled: + {OWN_PLUGIN} (sin él las pantallas de Janitor de la app fallan)"]))
 
 
+#: Said of a refused default plugin found in ``plugins.enabled``: who turned it on is not known.
+KEPT_PLUGIN = "está en plugins.enabled y sigue encendido"
+
+
+def _command(home: HomePlan) -> str:
+    """``janitor`` or ``janitor -p <name>``: the command that reaches the agent of ``home``."""
+    folder = home.path.parent
+    return f"janitor -p {folder.name}" if folder.parent.name == "profiles" else "janitor"
+
+
 def _plan_plugins(config: dict, home: HomePlan, actions: list[Step]) -> None:
     enabled = _name_list(_get(config, ("plugins", "enabled"))) or []
     disabled = _name_list(_get(config, ("plugins", "disabled")))
     wanted = [p for p in REFUSED_PLUGINS if p not in enabled and (disabled is None or p not in disabled)]
     for name in REFUSED_PLUGINS:
         if name in enabled:
-            home.kept.append(f"{PLUGIN_LABELS[name]} está en plugins.enabled: lo encendiste tú, sigue encendido")
+            home.kept.append(f"{PLUGIN_LABELS[name]} {KEPT_PLUGIN}; para apagarlo: "
+                             f"{_command(home)} plugins disable {name}")
     if not wanted:
         return
     labels = ", ".join(PLUGIN_LABELS[p] for p in wanted)

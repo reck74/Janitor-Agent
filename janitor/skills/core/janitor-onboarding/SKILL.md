@@ -60,6 +60,7 @@ with its own skills, keys and empty memory — nothing is shared with the main a
 | Create a specialist | `janitor plantillas crear investigador`, `janitor plantillas crear creador-proyectos [--nombre NOMBRE]` or `janitor plantillas crear constructor [--nombre NOMBRE]` (works inside existing projects; the app also creates it from a project, see Proyectos) |
 | Create a plain agent | `janitor profile create <nombre>`: born as a Janitor agent (persona, language, skin, the skills of the catalog's `main` template, no upstream skill pack); its `model` block is copied from the active agent, but no keys are copied: the user adds the provider's key to that agent |
 | Talk to a specialist | `janitor -p <perfil>` |
+| An agent got upstream's skill pack it never asked for (created before Janitor could stop it) | `janitor limpiar-skills <perfil> --dry-run` shows which ones are upstream's and which the user edited; the user runs it without `--dry-run` and confirms (or adds `--yes`): only the untouched ones go to `<perfil>/.papelera/`, nothing is deleted. Never run it with `--yes` on the user's behalf |
 | Install an optional app | `janitor services deploy <name>` |
 | App state / stop / start | `janitor services status [name]`, `janitor services stop <name>`, `janitor services start <name>` |
 | Remove an app (keeps data volumes) | `janitor services uninstall <name>` |

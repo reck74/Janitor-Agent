@@ -127,6 +127,24 @@ touchpoints:
     merge: reapply
     upstream_candidate: true
 
+  - id: profile-create-hooks
+    files: [hermes_cli/profile_provision.py]
+    why: >-
+      Every Janitor agent is born without upstream's skill pack, without default catalog
+      plugins and with Janitor's settings, whoever creates it (directive #19, task F10-52):
+      the app's «Agentes» page and bots page (`profiles.create`, `POST /api/profiles`), the
+      gateway and the terminal all end in `provision_profile`. A generic seam:
+      `register_create_hook(hook)` adds a `hook(path, request)` that `provision_profile` runs
+      right after the core create and before any post-create step (bundled skills, default
+      plugins, logins, model); a hook that raises is one more warning, never undoes the create.
+      The Janitor plugin registers `janitor.profile_ensure.on_profile_created` from
+      `register()`, which runs in the app's single gateway (it never goes through the
+      launcher). Without a registered hook upstream behaves as before. Every changed line
+      carries `# Janitor:`.
+    verify: test:profile-create-hooks
+    merge: reapply
+    upstream_candidate: true
+
   - id: runtime-copy
     files:
       - agent/i18n.py

@@ -222,6 +222,18 @@ def refusal_from(data: dict) -> Optional[Exception]:
         return None
     return kind(message_from(data) or "the gateway refused the create; nothing was created")
 
+#: Janitor: touchpoint profile-create-hooks. ``hook(path, request)`` callables that finish every profile
+#: this process creates, right after the core create and before any post-create step (bundled skills,
+#: default plugins, logins, model). A plugin registers one from ``register()``; one that raises is a warning.
+_CREATE_HOOKS: list[Callable[[Path, ProfileCreateRequest], None]] = []  # Janitor: profile-create-hooks
+
+
+def register_create_hook(hook: Callable[[Path, ProfileCreateRequest], None]) -> None:  # Janitor: profile-create-hooks
+    """Run ``hook(path, request)`` on each profile :func:`provision_profile` creates; idempotent."""  # Janitor: profile-create-hooks
+    if hook not in _CREATE_HOOKS:  # Janitor: profile-create-hooks
+        _CREATE_HOOKS.append(hook)  # Janitor: profile-create-hooks
+
+
 def provision_profile(request: ProfileCreateRequest) -> ProvisionResult:
     """Create the profile, then apply every requested step in order.
 
@@ -247,6 +259,8 @@ def provision_profile(request: ProfileCreateRequest) -> ProvisionResult:
             result.warnings.append(f"{label}: {exc}")
             return default
 
+    for hook in _CREATE_HOOKS:  # Janitor: profile-create-hooks
+        step(f"create hook {getattr(hook, '__qualname__', hook)}", lambda hook=hook: hook(path, request))  # Janitor: profile-create-hooks
     if request.fresh:
         problems: list[str] = []
         result.skills_seeded = step("bundled skills", lambda: profiles.seed_profile_skills(
