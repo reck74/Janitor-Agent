@@ -68,8 +68,49 @@ export function buildSmokeEnv(parentEnv, sandbox, platform = process.platform) {
   return env
 }
 
-export function launchArgs(platform = process.platform) {
-  return platform === 'linux' ? ['--ozone-platform=headless', '--no-sandbox', '--disable-gpu'] : []
+/**
+ * Extra switches for the app. Linux runs headless. With `logFile`, Chromium also writes its own
+ * log there (`--enable-logging=file`): it is written from the first instant, so it survives a
+ * launch Playwright gives up on, when the app's stdout/stderr are not attached yet.
+ */
+export function launchArgs(platform = process.platform, logFile = null) {
+  const args = platform === 'linux' ? ['--ozone-platform=headless', '--no-sandbox', '--disable-gpu'] : []
+
+  return logFile ? [...args, '--enable-logging=file', `--log-file=${logFile}`] : args
+}
+
+const KEPT_LOG_BYTES = 2 * 1024 * 1024
+
+/**
+ * The logs the app wrote in the sandbox (its userData `logs`, the engine home's `logs`, any
+ * `*.log`), copied to `<outDir>/sandbox-logs/` keeping their relative paths, each cut to its last
+ * 2 MB. The sandbox is deleted afterwards: without this, a failed launch leaves nothing to read.
+ */
+export function keepSandboxLogs(sandbox, outDir) {
+  const kept = []
+  const walk = dir => {
+    let entries = []
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true })
+    } catch {
+      return
+    }
+    for (const entry of entries) {
+      const full = path.join(dir, entry.name)
+      if (entry.isDirectory()) walk(full)
+      else if (entry.isFile() && (/\.log$/i.test(entry.name) || path.basename(dir).toLowerCase() === 'logs')) {
+        const rel = path.relative(sandbox, full)
+        const target = path.join(outDir, 'sandbox-logs', rel)
+        const data = fs.readFileSync(full)
+        fs.mkdirSync(path.dirname(target), { recursive: true })
+        fs.writeFileSync(target, data.length > KEPT_LOG_BYTES ? data.subarray(data.length - KEPT_LOG_BYTES) : data)
+        kept.push(rel)
+      }
+    }
+  }
+  walk(sandbox)
+
+  return kept
 }
 
 /** Branding and language checks on the first screen. Returns a list of failures. */
@@ -130,7 +171,7 @@ async function main(executable, outDir) {
     log(`launching ${executable} (sandbox ${sandbox})`)
     app = await _electron.launch({
       executablePath: executable,
-      args: launchArgs(),
+      args: launchArgs(process.platform, path.join(outDir, 'electron.log')),
       env: buildSmokeEnv(process.env, sandbox),
       timeout: 120_000
     })
@@ -172,6 +213,10 @@ async function main(executable, outDir) {
     try {
       app?.process()?.kill('SIGKILL')
     } catch {}
+    if (failures.length) {
+      const kept = keepSandboxLogs(sandbox, outDir)
+      log(kept.length ? `sandbox logs kept: ${kept.join(', ')}` : 'the app left no log in the sandbox')
+    }
     fs.rmSync(sandbox, { recursive: true, force: true, maxRetries: 3 })
     clearTimeout(watchdog)
   }

@@ -414,7 +414,57 @@ jobs:
           '
       - name: Launch smoke test
         timeout-minutes: 8
+        env:
+          # Windows (first launches): Playwright prints the app's stdout/stderr
+          # while it waits for the debugger handshake (pw:browser), and the app
+          # logs to them (ELECTRON_ENABLE_LOGGING). smoke-packaged.mjs also
+          # keeps Chromium's own log (electron.log) and the sandbox's logs.
+          DEBUG: ${{ runner.os == 'Windows' && 'pw:browser*' || '' }}
+          ELECTRON_ENABLE_LOGGING: ${{ runner.os == 'Windows' && '1' || '' }}
         run: node apps/desktop-janitor/scripts/smoke-packaged.mjs "$APP_EXE" "$RUNNER_TEMP/smoke"
+      - name: Launch diagnosis without Playwright (Windows, after a failed smoke test)
+        # Starts the installed Janitor.exe on its own for 30 s, in a throwaway
+        # profile like the smoke test's: does it stay up, die (exit code), show
+        # a window; what it printed; Chromium's log; the app's processes; and
+        # Windows' Application log errors about it. Everything lands in the
+        # smoke artifact (smoke/diagnostico).
+        if: failure() && runner.os == 'Windows'
+        timeout-minutes: 5
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $diag = Join-Path $env:RUNNER_TEMP 'smoke\diagnostico'
+          New-Item -ItemType Directory -Force -Path $diag | Out-Null
+          $sandbox = Join-Path $env:RUNNER_TEMP 'janitor-diag'
+          $home2 = Join-Path $sandbox 'home'
+          New-Item -ItemType Directory -Force -Path $home2, (Join-Path $sandbox 'user-data'), (Join-Path $sandbox 'tmp') | Out-Null
+          foreach ($name in @(Get-ChildItem Env: | Where-Object { $_.Name -match '^(HERMES|JANITOR)_' } | ForEach-Object Name)) { Remove-Item "Env:$name" }
+          $env:USERPROFILE = $home2; $env:HOME = $home2
+          $env:APPDATA = Join-Path $home2 'AppData\Roaming'; $env:LOCALAPPDATA = Join-Path $home2 'AppData\Local'
+          $env:TEMP = Join-Path $sandbox 'tmp'; $env:TMP = $env:TEMP
+          $env:HERMES_HOME = Join-Path $home2 '.janitor'
+          $env:HERMES_DESKTOP_USER_DATA_DIR = Join-Path $sandbox 'user-data'
+          $env:ELECTRON_ENABLE_LOGGING = '1'; $env:ELECTRON_ENABLE_STACK_DUMPING = '1'
+          $started = Get-Date
+          $p = Start-Process -FilePath $env:APP_EXE -ArgumentList '--enable-logging=file', "--log-file=$diag\electron-directo.log" `
+            -RedirectStandardOutput "$diag\stdout.txt" -RedirectStandardError "$diag\stderr.txt" -PassThru
+          Start-Sleep -Seconds 30
+          $report = @("pid: $($p.Id)", "exited after 30 s: $($p.HasExited)")
+          if ($p.HasExited) { $report += "exit code: $($p.ExitCode) (0x{0:X8})" -f $p.ExitCode }
+          $report += "--- Janitor processes"
+          $report += (Get-Process -Name Janitor -ErrorAction SilentlyContinue | Select-Object Id, MainWindowTitle, Responding, StartTime | Format-Table -AutoSize | Out-String)
+          $report | Set-Content -Path "$diag\estado.txt" -Encoding utf8
+          Get-Content "$diag\estado.txt"
+          Get-Process -Name Janitor -ErrorAction SilentlyContinue | Stop-Process -Force
+          Get-WinEvent -FilterHashtable @{ LogName = 'Application'; Level = 1, 2; StartTime = $started.AddMinutes(-15) } -ErrorAction SilentlyContinue |
+            Where-Object { $_.Message -match 'Janitor|electron' } |
+            Select-Object TimeCreated, ProviderName, Id, Message | Format-List | Out-String -Width 400 |
+            Set-Content -Path "$diag\eventos-aplicacion.txt" -Encoding utf8
+          Get-ChildItem -Path $sandbox -Recurse -File -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -like '*.log' -or $_.Directory.Name -eq 'logs' } |
+            ForEach-Object { Copy-Item $_.FullName -Destination (Join-Path $diag ($_.FullName.Substring($sandbox.Length + 1) -replace '[\\/]', '__')) }
+          Get-ChildItem $diag | Format-Table Name, Length -AutoSize
+          exit 0
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         if: always()
         with:

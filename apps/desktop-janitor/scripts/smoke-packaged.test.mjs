@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
 
-import { buildSmokeEnv, checkFirstScreen, launchArgs } from './smoke-packaged.mjs'
+import { buildSmokeEnv, checkFirstScreen, keepSandboxLogs, launchArgs } from './smoke-packaged.mjs'
 
 const INSTALL_SCREEN = 'Configurar Janitor\nInstalar Janitor localmente\nSe instalará en /tmp/x/home/.janitor/hermes-agent'
 
@@ -31,6 +33,36 @@ test('only Linux gets the headless flags', () => {
   assert.ok(launchArgs('linux').includes('--ozone-platform=headless'))
   assert.deepEqual(launchArgs('win32'), [])
   assert.deepEqual(launchArgs('darwin'), [])
+})
+
+test('with a log file, Chromium writes its own log from the first instant on every system', () => {
+  for (const platform of ['linux', 'win32', 'darwin']) {
+    const args = launchArgs(platform, '/out/electron.log')
+    assert.deepEqual(args.slice(-2), ['--enable-logging=file', '--log-file=/out/electron.log'], platform)
+  }
+})
+
+test('a failed launch keeps the logs the app wrote in the sandbox, and only those', () => {
+  const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'janitor-smoke-test-'))
+  const out = fs.mkdtempSync(path.join(os.tmpdir(), 'janitor-smoke-out-'))
+
+  try {
+    fs.mkdirSync(path.join(sandbox, 'user-data', 'logs'), { recursive: true })
+    fs.writeFileSync(path.join(sandbox, 'user-data', 'logs', 'main'), 'arranque\n')
+    fs.mkdirSync(path.join(sandbox, 'home', '.janitor', 'logs'), { recursive: true })
+    fs.writeFileSync(path.join(sandbox, 'home', '.janitor', 'logs', 'gateway.log'), 'x'.repeat(3 * 1024 * 1024))
+    fs.writeFileSync(path.join(sandbox, 'home', '.janitor', 'config.yaml'), 'secreto: no\n')
+
+    const kept = keepSandboxLogs(sandbox, out).map(rel => rel.split(path.sep).join('/')).sort()
+
+    assert.deepEqual(kept, ['home/.janitor/logs/gateway.log', 'user-data/logs/main'])
+    assert.equal(fs.readFileSync(path.join(out, 'sandbox-logs', 'user-data', 'logs', 'main'), 'utf8'), 'arranque\n')
+    assert.equal(fs.statSync(path.join(out, 'sandbox-logs', 'home', '.janitor', 'logs', 'gateway.log')).size, 2 * 1024 * 1024)
+    assert.equal(fs.existsSync(path.join(out, 'sandbox-logs', 'home', '.janitor', 'config.yaml')), false)
+  } finally {
+    fs.rmSync(sandbox, { recursive: true, force: true })
+    fs.rmSync(out, { recursive: true, force: true })
+  }
 })
 
 test('first screen: branded Spanish install screen passes; paths with hermes are accepted', () => {

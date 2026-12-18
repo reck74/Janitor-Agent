@@ -420,16 +420,52 @@ jobs:
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      actions: read
     steps:
       - name: Result
+        # Stays red whenever a lane did not pass: a lane GitHub never gave a
+        # machine is missing coverage, not a pass. It says which case it is:
+        # tests that failed, or a lane cancelled before running any step
+        # (hosted macOS arm64 runners are often short: "The job was not
+        # acquired by Runner of type hosted"), which a re-run of the failed
+        # jobs settles.
         env:
           DECIDE: ${{ needs.os-compat-changes.result }}
           RUN: ${{ needs.os-compat-changes.outputs.run }}
           LANES: ${{ needs.os-compat.result }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          ATTEMPT: ${{ github.run_attempt }}
         run: |
           echo "decision: $DECIDE (run=$RUN), os-compat: $LANES"
           [ "$DECIDE" = success ] || exit 1
-          if [ "$RUN" = true ]; then [ "$LANES" = success ]; else [ "$LANES" = skipped ]; fi
+          if [ "$RUN" != true ]; then [ "$LANES" = skipped ]; exit; fi
+          [ "$LANES" != success ] || exit 0
+          lanes="$(gh api "repos/$REPO/actions/runs/$RUN_ID/attempts/$ATTEMPT/jobs" --paginate \
+            --jq '.jobs[] | select(.name | startswith("Janitor tests on ")) | select(.name != "Janitor tests on macOS and Windows")
+                  | "\(.name)|\(.conclusion)|\(.steps | length)|\(.runner_name // "")"')" || lanes=""
+          printf '%s\n' "$lanes"
+          unacquired="" failed=""
+          while IFS='|' read -r name conclusion steps runner; do
+            [ -n "$name" ] || continue
+            case "$conclusion" in
+              success) ;;
+              cancelled) if [ "$steps" = 0 ] && [ -z "$runner" ]; then unacquired+="$name, "; else failed+="$name ($conclusion), "; fi ;;
+              *) failed+="$name ($conclusion), " ;;
+            esac
+          done <<<"$lanes"
+          if [ -n "$failed" ]; then
+            echo "::error::Janitor tests did not pass: ${failed%, }"
+          fi
+          if [ -n "$unacquired" ]; then
+            echo "::error::No GitHub machine ran ${unacquired%, } (cancelled before any step: no hosted runner was acquired). The tests did not fail; re-run the failed jobs of this run."
+          fi
+          if [ -z "$failed$unacquired" ]; then
+            echo "::error::os-compat ended as $LANES"
+          fi
+          exit 1
 
   # F6-10 (docs/janitor/plans/janitor-desktop-app.md, Fase 6): whether
   # install-e2e has to run, and which branch + commit it installs. The
