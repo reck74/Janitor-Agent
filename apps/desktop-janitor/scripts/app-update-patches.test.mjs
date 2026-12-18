@@ -137,6 +137,8 @@ test('«Actualizar siempre sin preguntar» is off by default, lives in Ajustes a
   // F10-35: a target the engine refused for a reinstall is neither announced nor started alone.
   assert.ok(store.indexOf('if (status.janitorReinstall) {\n    return\n  }') < store.indexOf('janitorAutoUpdateStarted = true'))
   assert.match(text('src/global.d.ts'), /janitorReinstall\?: boolean/)
+  // A cached status is served with the refusal read again (review F10-35, BAJA 3).
+  assert.match(text('electron/main.ts'), /return janitorUpdater\.withReinstallMark\(\{ \.\.\.cached\.status,/)
   assert.ok(settings.includes(`title=${JSON.stringify(NOTICE.autoTitle)}`))
   assert.match(settings, /onCheckedChange=\{value => void setJanitorAutoUpdate\(value\)\}/)
 })

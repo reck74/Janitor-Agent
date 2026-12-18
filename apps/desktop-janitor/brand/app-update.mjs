@@ -668,6 +668,15 @@ export function createDesktopUpdater(deps) {
   // Releases, and so manifests, exist only for the release channel.
   const offChannel = status => Boolean(deps.releaseBranch && status?.branch && status.branch !== deps.releaseBranch)
 
+  // F10-35: the engine already refused this very target (it needs a reinstall). The
+  // renderer then neither announces it nor starts it unattended; the button still works
+  // and shows the refusal again. A newer target is offered as usual. Read on every
+  // status served, cached or fresh.
+  const withReinstallMark = status => ({
+    ...status,
+    janitorReinstall: typeof status?.targetSha === 'string' && status.targetSha === readReinstallTarget(stateDir)
+  })
+
   return {
     install,
 
@@ -687,12 +696,7 @@ export function createDesktopUpdater(deps) {
 
         if (info.error) deps.log(`[janitor-update] app check: ${info.error}`)
 
-        // F10-35: the engine already refused this very target (it needs a reinstall). The
-        // renderer then neither announces it nor starts it unattended; the button still
-        // works and shows the refusal again. A newer target is offered as usual.
-        const janitorReinstall = typeof status?.targetSha === 'string' && status.targetSha === readReinstallTarget(stateDir)
-
-        return { ...status, janitorApp: info, janitorReinstall, updateAvailable: Boolean(status?.updateAvailable || info.needsApp) }
+        return withReinstallMark({ ...status, janitorApp: info, updateAvailable: Boolean(status?.updateAvailable || info.needsApp) })
       } catch (error) {
         deps.log(`[janitor-update] app check failed: ${error?.message ?? error}`)
 
@@ -704,6 +708,9 @@ export function createDesktopUpdater(deps) {
     cacheMatchesApp(cached) {
       return cached?.status?.janitorApp?.appVersion === deps.appVersion
     },
+
+    /** A cached status is served with the refusal mark read now, never the one it was cached with. */
+    withReinstallMark,
 
     /**
      * Before the app closes: verify the release and download the installer.

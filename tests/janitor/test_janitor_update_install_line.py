@@ -420,3 +420,71 @@ def test_an_engine_only_update_goes_on_when_the_check_fails(tmp_path):
     seen = run_posix_handoff(tmp_path, env={"JANITOR_TEST_CHECK_EXIT": "1"})
 
     assert len(seen["core"]) == 1
+
+
+# ---------------------------------------------------------------------------
+# Second review pass (F10-35)
+# ---------------------------------------------------------------------------
+
+
+def test_a_pin_of_this_line_without_a_local_branch_never_lands_on_the_later_tip(client, tmp_path):
+    """MEDIA 1: no local branch, detached HEAD. `git checkout <branch>` alone would create
+    the branch from origin/<branch> (the later line) and the merge of the pin would be a no-op."""
+    root = client["root"]
+    pinned = _publish(tmp_path, SAME_LINE)
+    _publish(tmp_path, LATER_LINE_STRUCTURAL)
+    _git(root, "checkout", "--detach", _git(root, "rev-parse", "HEAD"))
+    _git(root, "branch", "-D", "main")
+
+    assert _update("--commit", pinned) == 0
+
+    assert _git(root, "rev-parse", "HEAD") == pinned
+    assert _git(root, "rev-parse", "main") == pinned
+    assert not (root / "pm").exists()
+
+
+def test_the_safety_net_puts_the_checkout_back_if_a_later_tree_got_in(client, tmp_path, monkeypatch, capsys):
+    """Whatever path moved HEAD to a later line, nothing is installed and HEAD goes back."""
+    root = client["root"]
+    later = _publish(tmp_path, LATER_LINE_STRUCTURAL)
+    _git(root, "fetch", "origin")
+    # The channel goes back to a commit of this line: only the rogue pull below reaches `later`.
+    seed = tmp_path / "seed"
+    _git(seed, "reset", "--hard", "HEAD~1")
+    (seed / "janitor").mkdir(exist_ok=True)
+    (seed / "janitor" / "desktop-compat.json").write_text(SAME_LINE["janitor/desktop-compat.json"], encoding="utf-8")
+    _git(seed, "add", ".")
+    _git(seed, "commit", "-m", "same line")
+    _git(seed, "push", "-f", str(tmp_path / "origin.git"), "main")
+    start = _git(root, "rev-parse", "HEAD")
+    installed: list = []
+    monkeypatch.setattr(juc, "_install_python_dependencies", lambda r: installed.append(r))
+
+    def rogue_pull(git_cmd, cwd, branch, *, commit=None):
+        _git(cwd, "reset", "--hard", later)
+        return True
+
+    monkeypatch.setattr(juc, "_pull_with_fallback", rogue_pull)
+
+    assert _update() == 1
+
+    assert _git(root, "rev-parse", "HEAD") == start
+    assert not (root / "pm").exists()
+    assert installed == []
+    assert "exige reinstalar" in capsys.readouterr().out
+
+
+def test_on_a_mac_intel_the_refusal_promises_no_new_app(client, tmp_path, monkeypatch, capsys):
+    """BAJA 6: v1 publishes no app for Mac Intel (owner decision): no download, no promise."""
+    monkeypatch.setattr(juc, "_is_mac_intel", lambda: True)
+    _publish(tmp_path, LATER_LINE_EXPLICIT)
+
+    assert _update() == 2
+
+    out = capsys.readouterr().out
+    refusal = out[out.index("✗"):]
+    assert refusal == juc._REINSTALL_MAC_INTEL_MESSAGE + "\n"
+    assert "no existe para Mac Intel" in refusal and "Te quedas en esta versión" in refusal
+    assert "releases" not in refusal and "Descarga" not in refusal
+    # The desktop hand-off keeps the engine's text from the line that says "exige reinstalar".
+    assert "exige reinstalar" in refusal.splitlines()[0]

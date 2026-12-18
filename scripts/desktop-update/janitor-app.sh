@@ -73,7 +73,7 @@ janitor_reinstall_verdict() { # → 0 iff the last run recorded a reinstall verd
 janitor_reinstall_message() { # output
   local msg
   msg="$(printf '%s\n' "$1" | sed -n '/exige reinstalar/,$p')"
-  [ -n "$msg" ] || msg="La versión publicada de Janitor exige reinstalar: no se instala encima de esta y no se cambió nada. Instala la app nueva desde $JANITOR_RELEASES_URL."
+  [ -n "$msg" ] || msg="La versión publicada de Janitor exige reinstalar: no se instala encima de esta y no se cambió nada. Ejecuta janitor update en un terminal para ver qué hacer en este equipo."
   printf '%s' "$msg"
 }
 

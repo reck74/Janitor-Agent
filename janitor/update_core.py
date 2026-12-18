@@ -739,6 +739,14 @@ _REINSTALL_TERMINAL_MESSAGE = (
     "  Tus sesiones antiguas NO pasan a la nueva: se quedan en {home}.antiguo.\n"
     "  Claves, SOUL.md y memoria se copian a mano. Guía: {guide}"
 )
+# Mac Intel (darwin x86_64): the next line publishes no app for it (owner decision:
+# macOS x64 is retired), so there is nothing to install and nothing is promised.
+_REINSTALL_MAC_INTEL_MESSAGE = (
+    "✗ Alto ahí: la versión publicada de Janitor exige reinstalar, y no existe para Mac Intel.\n"
+    "  No hay app nueva para este equipo. No he tocado nada.\n"
+    "  Te quedas en esta versión, que ya no recibe actualizaciones.\n"
+    "  Y no insistas con `janitor update`: va a decir lo mismo cada vez."
+)
 _TERMINAL_UNINSTALL_GUIDE = (
     "https://github.com/reck74/Janitor-Agent/blob/main/docs/janitor/desinstalar-instalacion-antigua.md"
 )
@@ -813,15 +821,40 @@ def _refuse_new_install_line(
         return 1
     if line <= INSTALL_LINE:
         return None
-    home = Path(cwd).resolve().parent
-    if Path(cwd).name == _LEGACY_TERMINAL_DIR or (home / _LEGACY_TERMINAL_DIR).is_dir():
-        text = _REINSTALL_TERMINAL_MESSAGE.format(url=url, home=_home_display(home), guide=_TERMINAL_UNINSTALL_GUIDE)
-    else:
-        text = _REINSTALL_MESSAGE.format(url=url, home=_home_display(home))
-    print(text)
+    print(_reinstall_text(cwd, url))
     if verdict_file:
         _write_verdict(Path(verdict_file), ref)
     return _UPDATE_EXIT_REFUSED
+
+
+def _is_mac_intel() -> bool:
+    import platform
+
+    return sys.platform == "darwin" and platform.machine() == "x86_64"
+
+
+def _reinstall_text(cwd: Path, url: str) -> str:
+    """The one place the reinstall refusal is worded: Mac Intel (no new app exists),
+    the pre-app terminal install (its home is set aside), or an app install."""
+    home = Path(cwd).resolve().parent
+    if _is_mac_intel():
+        return _REINSTALL_MAC_INTEL_MESSAGE
+    if Path(cwd).name == _LEGACY_TERMINAL_DIR or (home / _LEGACY_TERMINAL_DIR).is_dir():
+        return _REINSTALL_TERMINAL_MESSAGE.format(url=url, home=_home_display(home), guide=_TERMINAL_UNINSTALL_GUIDE)
+    return _REINSTALL_MESSAGE.format(url=url, home=_home_display(home))
+
+
+def _head_is_this_line(git_cmd: list[str], cwd: Path) -> bool:
+    line, _url = _published_install_line(git_cmd, cwd, "HEAD")
+    return line is not None and line <= INSTALL_LINE
+
+
+def _return_to(git_cmd: list[str], cwd: Path, sha: Optional[str], branch: str) -> None:
+    """Put the checkout back on ``sha`` (on ``branch`` unless it was detached)."""
+    if not sha:
+        return
+    where = ["checkout", "-q", "-f", "--detach", sha] if branch == "HEAD" else ["checkout", "-q", "-f", "-B", branch, sha]
+    subprocess.run(git_cmd + where, cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace")
 
 
 def _home_display(home: Path) -> str:
@@ -2169,6 +2202,8 @@ def run_janitor_update(args) -> int:
         _call("_normalize_managed_eol", git_cmd, project_root, fallback=lambda *a: None)
 
         current_branch = _current_branch(git_cmd, project_root)
+        # Where the safety net below returns to (read apart from the pre-pull sha).
+        start_sha = (_git_text(git_cmd, project_root, "rev-parse", "--verify", "HEAD") or "").strip() or None
 
         if persisted_stash_ref:
             worktree_status = subprocess.run(
@@ -2206,8 +2241,12 @@ def run_janitor_update(args) -> int:
                 project_root,
                 fallback=lambda *a, **kw: _local_stash(git_cmd, a[1]),
             )
+            # Without a local branch, a plain `checkout <branch>` would make git create
+            # it from origin/<branch>: the channel's CURRENT tip, maybe of a later line
+            # (F10-35). It is created on the checked commit instead.
+            has_local_branch = _git_ok(git_cmd, project_root, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}")
             subprocess.run(
-                git_cmd + ["checkout", branch],
+                git_cmd + (["checkout", branch] if has_local_branch else ["checkout", "-b", branch, target]),
                 cwd=project_root,
                 capture_output=True,
                 text=True, encoding="utf-8", errors="replace",
@@ -2262,6 +2301,18 @@ def run_janitor_update(args) -> int:
                     f"  ✓ Borrada la caché de Python antigua "
                     f"({removed} carpeta{'' if removed == 1 else 's'})"
                 )
+
+        # Safety net (F10-35): whatever path got here, the tree about to be
+        # installed must be of this line. Never seen with the checks above; if it
+        # ever happens, the checkout goes back to where this run found it.
+        if not _head_is_this_line(git_cmd, project_root):
+            _return_to(git_cmd, project_root, start_sha, current_branch)
+            if not already_current and start_sha and _head_sha(git_cmd, project_root) == start_sha:
+                _set_deps_pending(project_root, False, git_cmd)
+            print(_reinstall_text(project_root, _FORK_RELEASES_URL))
+            if auto_stash_ref:
+                print(f"  ℹ Tus cambios locales siguen apartados: git stash apply {auto_stash_ref}")
+            return 1
 
         # Post-pull / already-current reload seam: invalidate importlib
         # caches, clear the helper cache and the three fresh-wrapper

@@ -126,10 +126,14 @@ export function appUpdatePatches(publicKeyPem = readUpdatePublicKey()) {
     },
     {
       id: 'P22-check-cache',
-      purpose: 'A cached update status only answers for the app version that produced it',
+      purpose: 'A cached update status only answers for the app version that produced it, and a refused target (F10-35) is read again',
       file: 'electron/main.ts',
-      find: '  if (!force && cacheIsFresh(cached, { branch, currentSha, now })) {\n',
-      replace: '  if (!force && janitorUpdater.cacheMatchesApp(cached) && cacheIsFresh(cached, { branch, currentSha, now })) {\n',
+      find:
+        '  if (!force && cacheIsFresh(cached, { branch, currentSha, now })) {\n' +
+        '    return { ...cached.status, dirty: dirtyStr.length > 0, currentBranch }\n',
+      replace:
+        '  if (!force && janitorUpdater.cacheMatchesApp(cached) && cacheIsFresh(cached, { branch, currentSha, now })) {\n' +
+        '    return janitorUpdater.withReinstallMark({ ...cached.status, dirty: dirtyStr.length > 0, currentBranch })\n',
       count: 1
     },
     {

@@ -684,3 +684,18 @@ test('an unreadable or foreign refusal file marks nothing', () => {
     assert.equal(readReinstallTarget(dir), null, content)
   }
 })
+
+test('a cached status is served with the refusal read now, not the one it was cached with', { skip: NEEDS_POSIX }, () => {
+  const { instance } = updater('cache-reinstalar', { env: appImageEnv('cache-reinstalar') })
+  const stateDir = path.join(tmp, 'home', 'cache-reinstalar', 'desktop-update')
+  const cached = { ...ENGINE_CURRENT, updateAvailable: true, behind: 7, janitorReinstall: false }
+
+  fs.mkdirSync(stateDir, { recursive: true })
+  fs.writeFileSync(path.join(stateDir, REINSTALL_NAME), JSON.stringify({ reinstall_required: true, commit: COMMIT }))
+  // Cached before the refusal: served marked, so the unattended start does not run a second time.
+  assert.equal(instance.withReinstallMark(cached).janitorReinstall, true)
+
+  fs.rmSync(path.join(stateDir, REINSTALL_NAME))
+  // Cached marked, refusal gone (the update went through on a later try): served unmarked.
+  assert.equal(instance.withReinstallMark({ ...cached, janitorReinstall: true }).janitorReinstall, false)
+})

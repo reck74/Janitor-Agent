@@ -217,7 +217,9 @@ touchpoints:
       else the -Commit the app pinned), with `merge --ff-only`/`reset --hard`
       to that sha instead of a second pull; a -Commit or a fresh clone of a
       later line (top-level `pm/`, or `install_line` above 1) is refused with
-      the reinstall message.
+      the reinstall message (an unreadable compat file with its own); a
+      missing local branch is created on that commit; HEAD's line is checked
+      once more before "Repository ready".
     verify: test:install-ps1
     merge: reapply
 
@@ -249,8 +251,12 @@ touchpoints:
       with `merge --ff-only`/`reset --hard` to that sha instead of a second
       pull; a pinned commit or a fresh clone of a later line (top-level `pm/`,
       or `install_line` above 1) is refused (exit 42, the reinstall message as
-      the stage's reason) and a fresh clone is removed. Every changed hunk
-      carries a `# JANITOR:` comment.
+      the stage's reason; 43 and its own message when the compat file cannot
+      be read, as strictly as the engine) and a fresh clone is removed. A
+      missing local branch is created on that commit, never derived from
+      origin/<branch>; the upstream second fetch is gone; `--commit` is
+      validated before git sees it; a last check of HEAD's line runs before
+      "Repository ready". Every changed hunk carries a `# JANITOR:` comment.
     verify: test:install-sh
     merge: reapply
 
