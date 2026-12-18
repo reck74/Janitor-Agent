@@ -1,7 +1,7 @@
 ---
 name: janitor-honcho
 description: "Instalación guiada de la memoria Honcho, nube o local."
-version: 3.0.0
+version: 3.1.0
 author: Janitor Agent
 license: MIT
 platforms: [linux, macos]
@@ -65,6 +65,7 @@ S=${HERMES_SKILL_DIR}/scripts/honcho_setup.py
 python3 $S preflight [--port N]                   # read-only
 python3 $S install-plugin                         # download the plugin (pinned, disabled)
 python3 $S deploy [--port N] [--llm auto|openai|minimax]
+python3 $S rebuild [--port N] [--confirm <from_commit>]  # old server -> pinned one; plan only without --confirm
 python3 $S verify --mode local|cloud [--port N]   # prove it, write nothing
 python3 $S activate --mode local|cloud [--port N] [--peer-name NAME]
 python3 $S verify                                 # check what is active on disk
@@ -87,13 +88,15 @@ python3 $S cloud-login                            # device-code sign-in (see Pit
 | `install-plugin` | `plugins/honcho` in the profile (engine's install record) | pinned commit, checked after the download (`plugin_not_at_pin` otherwise); disabled; no Python packages yet; a plugin already there is left as it is |
 | `deploy` | `<root>/docker/{honcho-compose.yml,honcho-llm.env,honcho-db.env}`, `<root>/src/honcho` | builds only code at the pinned commit (or the one the user accepted); idempotent; loopback port; `up -d` only; keeps user-edited files; failure names the container + last log lines |
 | `activate` | `honcho.json` (backup first; written by the plugin's own writer), `.env` `HONCHO_BASE_URL` (local), the plugin's Python packages, `config.yaml` `memory.provider` | needs the plugin at the pinned commit (or the one the user accepted) and, local, the server code too; runs only after a successful round trip; refuses if the `janitor` launcher would refuse to start; a failed package install undoes `honcho.json` and `.env` |
+| `rebuild` | without `--confirm`: nothing. With it: `<root>/.backup/honcho-<ts>/honcho-db.dump`, `<root>/src/honcho` (old clone moved to `honcho.anterior-<ts>`), image tag `janitor-honcho:anterior` | only the server an earlier skill release cloned; API and deriver stopped before a `pg_dump` that must read back; volumes kept; on failure the old server is put back (the dump restored into a new `honcho` database, the migrated one renamed, never dropped) |
 | `rollback` | `config.yaml`, `.env` | restores the previous provider; volumes, `honcho.json`, the plugin and backups stay |
 
 Preflight keys you act on: `recommendation` (`local`, `cloud`, `already-active`),
 `modes.local.blockers[]`, `modes.cloud.credential` (`api_key`/`oauth`/`none`),
 `docker.install_hint.command`, `docker.fix_hint`, `port`, `deriver`, `service.state`,
 `service.db_credentials` (`legacy-shared` → see Pitfalls: re-run `deploy`),
-`service.source_at_pin` / `service.source_outdated` (see Pitfalls), `plugin.installed`, `plugin.at_pin`.
+`service.source_at_pin` / `service.source_outdated` / `service.rebuild_available` (see Pitfalls),
+`plugin.installed`, `plugin.at_pin`.
 
 Blocker → what to tell the user (they run any command themselves):
 
@@ -145,6 +148,8 @@ Reply in Spanish. Show what you will change before changing it.
    `plugin.revision` against `plugin.pin`: nothing was activated, the plugin stays as it is.
 5. Mode B (local):
    1. Resolve every `modes.local.blockers` entry with the table above; re-run `preflight`.
+      If `service.rebuild_available` is `true`, an earlier Janitor installed an older server:
+      follow `rebuild` in Pitfalls (plan, explicit yes, then `--confirm`) instead of `deploy`.
    2. State the plan and get a yes: clone Honcho (pinned commit) into `<root>/src/honcho`,
       build one image (~2-3 GB), start four containers on `127.0.0.1:<port>`, then switch
       memory to Honcho for this profile.
@@ -220,16 +225,45 @@ Reply in Spanish. Show what you will change before changing it.
   the server code in `<root>/src/honcho` (`path`) is not at the pinned commit (`pin`):
   `source_commit` (`null` if unreadable), `earlier_skill_clone: true` when an earlier
   version of this skill cloned it. Nothing is built or activated and the folder is never
-  replaced. Tell the user both commits and the choice: build that code anyway (re-run
-  `deploy` and `activate` with `--accept-source <source_commit>`; `deploy` then reports
-  `source: present-accepted`), or move the folder to the trash themselves and re-run
-  `deploy` to clone the pinned commit (the image is rebuilt; the data volumes stay).
+  replaced by `deploy`.
+  - `earlier_skill_clone: true` (preflight `service.rebuild_available: true`): the server an
+    earlier Janitor installed. The current plugin opens every session through Honcho's
+    `scopes` endpoint, which that server does not have. Offer `rebuild` (next item).
+  - Any other commit is the user's code: tell them both commits and the choice: build that
+    code anyway (re-run `deploy` and `activate` with `--accept-source <source_commit>`;
+    `deploy` then reports `source: present-accepted`), or move the folder to the trash
+    themselves and re-run `deploy` to clone the pinned commit (the data volumes stay).
+- `rebuild` (only `earlier_skill_clone`). Run it first WITHOUT `--confirm`: it changes
+  nothing and prints `plan`. Tell the user, from `plan`: the server goes from `from_commit`
+  to `to_commit`; `estimate` (a few minutes; Honcho memory does not answer meanwhile);
+  the volumes in `volumes_kept` stay; the database is copied first to `backup`; and that it
+  is ONE WAY (`one_way_note`): at its first start the new server migrates the database and
+  the old server no longer starts on it; going back means restoring that copy, losing what
+  was written after it. Get an explicit yes, then run it with `--confirm <from_commit>` in
+  the background (like `deploy`). Results:
+  - `ok: true`: `before` / `after` give the row counts (workspaces, peers, sessions,
+    messages) and schema revision; `kept[]` lists the old image (`janitor-honcho:anterior`,
+    ~2.4 GB), the old code folder and the backup: they stay until the user removes them
+    (`docker image rm janitor-honcho:anterior`, trash the folder). Then continue with
+    `activate --mode local` if Honcho is not active yet.
+  - `backup_failed`: nothing was rebuilt and the old server was started again; report `log`.
+  - `rebuild_failed`: report `step` (`build`, `start`, `health`, `data_check`) and its log.
+    `restarted_previous: true` means the old server is back as it was (with
+    `restored_database: true` the backup was restored and the migrated database kept as
+    `failed_database`). With `restarted_previous: false`, give the user `restore_commands`
+    and the `backup` path; never run them for them.
+  - Refusals that change nothing: `already_at_pin`, `source_not_ours`, `compose_not_ours`
+    (the user's own compose), `llm_env_missing` (run `deploy` first), `port_busy`,
+    `disk_low`, `image_tag_failed`, and the Docker blockers of `deploy`.
+  Not covered by this test of the migration: what Honcho derives with a model
+  (representations, summaries, embeddings) is kept in the same tables, but its reprocessing
+  by the new deriver was not tested.
 - One local Honcho serves every profile on the machine; `activate` / `rollback` act on
   the active profile only.
 - Deleting Honcho data is a separate, explicit request. Give the commands, do not run
   them: `janitor services uninstall honcho` (containers), then
   `docker volume rm janitor-honcho-pgdata janitor-honcho-redis-data janitor-honcho-api-data`
-  (irreversible).
+  (irreversible). Backups of `rebuild` live in `<root>/.backup/honcho-*`.
 
 ## Verification
 

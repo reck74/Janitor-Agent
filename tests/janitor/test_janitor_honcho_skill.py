@@ -59,10 +59,30 @@ if cmd == "compose":
         print("docker: 'compose' is not a docker command.", file=sys.stderr); sys.exit(1)
     if argv[1:2] == ["version"]:
         print(state["compose"]); sys.exit(0)
+    if "stop" in argv:
+        for service in argv[argv.index("stop") + 1:]:
+            name = "janitor-" + service
+            if name in state.get("containers", {}):
+                state["containers"][name]["status"] = "exited"
+        save(); sys.exit(0)
+    if "build" in argv:
+        sys.exit(state.get("build_rc", 0))
+    if "up" in argv and argv[-1] != "-d":
+        # `up -d <service>`: only that service (the database before the backup).
+        for service in argv[argv.index("-d") + 1:]:
+            state.setdefault("containers", {})["janitor-" + service] = {"status": "running", "health": "healthy"}
+        save(); sys.exit(0)
     if "up" in argv:
         if not os.path.isfile(argv[argv.index("-f") + 1]):
             sys.exit(14)
         state["up_env_port"] = os.environ.get("JANITOR_HONCHO_PORT")
+        if state.get("up_sequence"):
+            # One entry per full `up -d`: the containers it leaves, whether /health answers, and the
+            # schema revision the API leaves in the database (the new server migrates at start).
+            step = state["up_sequence"].pop(0)
+            state["containers"] = step["containers"]
+            state["serve_health"] = step.get("serve", False)
+            state["db_revision"] = step.get("db_revision", state.get("db_revision"))
         if state.get("after_up"):
             state["containers"] = state["after_up"]
         if state.get("serve_health") and not state.get("server_pid"):
@@ -84,9 +104,33 @@ if cmd == "compose":
         state["networks"] = ["janitor-honcho-network"]
         save(); sys.exit(state.get("up_rc", 0))
     sys.exit(0)
+if cmd == "image" and argv[1:2] == ["tag"]:
+    state.setdefault("tags", []).append(argv[2:4])
+    save(); sys.exit(state.get("tag_rc", 0))
+joined = " ".join(argv)
+if cmd == "exec" and "pg_dump" in joined:
+    sys.stdout.write(state.get("dump", "PGDMP fake dump of honcho")); sys.exit(state.get("dump_rc", 0))
+if cmd == "exec" and "pg_restore" in argv and "--list" in argv:
+    sys.stdin.buffer.read()
+    print(state.get("restore_list", "123; 0 16400 TABLE DATA public messages honcho")); sys.exit(0)
+if cmd == "exec" and "pg_restore" in joined:
+    state["restored_bytes"] = len(sys.stdin.buffer.read())
+    state["db_revision"] = state.get("dump_revision", "e4eba9cfaa6f")
+    save(); sys.exit(state.get("restore_rc", 0))
+if cmd == "exec" and "psql" in joined and "-d honcho" in joined:
+    sys.stdin.read()
+    if state.get("db_down"):
+        sys.exit(2)
+    print("|".join([state.get("db_revision", "e4eba9cfaa6f"), *map(str, state.get("db_counts", [1, 2, 2, 7]))]))
+    sys.exit(0)
 if cmd == "exec":
     state.setdefault("exec_stdin", []).append(sys.stdin.read())
     save(); sys.exit(state.get("exec_rc", 0))
+if cmd == "inspect" and "{{.Config.Image}}" in argv:
+    c = state.get("containers", {}).get(argv[-1])
+    if not c or c["status"] == "absent":
+        sys.exit(1)
+    print(c.get("image", "janitor-honcho:local")); sys.exit(0)
 if cmd == "inspect":
     c = state.get("containers", {}).get(argv[-1])
     if not c or c["status"] == "absent":
@@ -675,6 +719,146 @@ def test_deploy_refuses_without_docker_and_never_escalates(env):
     doc, _ = env.run("deploy", docker=False, expect=1)
     assert doc["reason"] == "docker_missing"
     assert not (env.home / "docker").exists()
+
+
+# ── rebuild (the server an earlier release built -> the pinned one, data kept) ─
+
+
+DB_PASSWORD = "c0ffee" * 8
+
+
+def _old_install(env: Env, *, head: str | None = None, **docker) -> str:
+    """What an earlier release of the skill left: its server clone, its deployed files and four
+    running containers on the data volumes. Returns the old commit."""
+    script = _load_script()
+    head = head or next(iter(script.LEGACY_SOURCE_SHAS))
+    _source_at(env, head)
+    deploy_dir = env.home / "docker"
+    deploy_dir.mkdir()
+    (deploy_dir / "honcho-compose.yml").write_bytes(COMPOSE.read_bytes())
+    (deploy_dir / "honcho-llm.env").write_text(f"{script.LLM_ENV_MARKER}\nAUTH_USE_AUTH=false\n", encoding="utf-8")
+    (deploy_dir / "honcho-db.env").write_text(
+        f"{script.DB_ENV_MARKER}\nPOSTGRES_USER=janitor_0a1b2c3d\nPOSTGRES_PASSWORD={DB_PASSWORD}\n"
+        f"DB_CONNECTION_URI=postgresql+psycopg://janitor_0a1b2c3d:{DB_PASSWORD}@honcho-database:5432/honcho\n",
+        encoding="utf-8")
+    env.set_docker(**{"daemon": True, "compose": "2.29.1", "root_dir": str(env.tmp), "containers": _running(),
+                      "volumes": ["janitor-honcho-pgdata", "janitor-honcho-redis-data", "janitor-honcho-api-data"],
+                      "networks": ["janitor-honcho-network"], "db_revision": "e4eba9cfaa6f", **docker})
+    return head
+
+
+def _rebuild(env: Env, *args: str, expect: int | None = 0):
+    return env.run("rebuild", "--port", str(_free_port()), "--timeout", "4", "--interval", "0.2", *args,
+                   expect=expect)
+
+
+def _changes(env: Env) -> list[list[str]]:
+    """Docker calls that change something (everything but the read-only probes)."""
+    return [c for c in env.calls("docker") if c[:1] not in (["info"], ["inspect"], ["logs"])
+            and c[:2] not in (["volume", "inspect"], ["network", "inspect"], ["compose", "version"])]
+
+
+def test_rebuild_without_the_users_confirmation_only_shows_the_plan(env):
+    """Owner decision (2026-12-14): the old server is rebuilt only after the user saw the plan:
+    what is rebuilt, the volumes kept, where the backup goes, how long, and that it is one way."""
+    old = _old_install(env)
+    pre, proc = env.run("preflight")
+    assert pre["service"]["rebuild_available"] is True and "rebuild" in proc.stderr
+    for confirm in ((), ("--confirm", _load_script().HONCHO_GIT_SHA), ("--confirm", "a" * 40)):
+        doc, _ = _rebuild(env, *confirm)
+        assert doc["ok"] and doc["confirmed"] is False
+        plan = doc["plan"]
+        assert plan["from_commit"] == old and plan["to_commit"] == _load_script().HONCHO_GIT_SHA
+        assert plan["one_way"] is True and plan["volumes_removed"] is False
+        assert set(plan["volumes_kept"]) == {"janitor-honcho-pgdata", "janitor-honcho-redis-data", "janitor-honcho-api-data"}
+        assert plan["backup"].startswith(str(env.home / ".backup" / "honcho-")) and plan["estimate"]
+    assert _changes(env) == [] and env.calls("git") == []
+    assert (env.home / "src" / "honcho" / ".git" / "HEAD").read_text(encoding="utf-8").strip() == old
+
+
+def test_rebuild_backs_up_the_database_first_and_builds_the_pin_keeping_the_volumes(env):
+    old = _old_install(env, up_sequence=[{"containers": _running(), "serve": True, "db_revision": "b8c2e4f1a9d3"}])
+    doc, _ = _rebuild(env, "--confirm", old.upper())
+    pin = _load_script().HONCHO_GIT_SHA
+    assert doc["ok"] and doc["confirmed"] and doc["volumes_removed"] is False
+    assert doc["before"] == doc["after"] | {"revision": "e4eba9cfaa6f"} and doc["after"]["revision"] == "b8c2e4f1a9d3"
+    dump = Path(doc["backup"])
+    assert dump.parent.parent == env.home / ".backup" and dump.read_text(encoding="utf-8").startswith("PGDMP")
+    assert oct(dump.stat().st_mode & 0o777) == "0o600"
+    # The old code and image are kept aside, never deleted; the new clone is at the pin.
+    src = env.home / "src"
+    previous = [p for p in src.iterdir() if p.name.startswith("honcho.anterior-")]
+    assert len(previous) == 1 and (previous[0] / ".git" / "HEAD").read_text(encoding="utf-8").strip() == old
+    assert (src / "honcho" / ".git" / "HEAD").read_text(encoding="utf-8").strip() == pin
+    assert env.docker()["tags"] == [["janitor-honcho:local", "janitor-honcho:anterior"]]
+    assert {str(previous[0]), str(dump)} <= set(doc["kept"])
+    # Order: old image kept, API and deriver stopped, backup, build, start. Nothing removed.
+    calls = _changes(env)
+
+    def step(pred) -> int:
+        return next(i for i, c in enumerate(calls) if pred(c))
+
+    tag = step(lambda c: c[:2] == ["image", "tag"])
+    stop = step(lambda c: "stop" in c)
+    dump_at = step(lambda c: "pg_dump" in " ".join(c))
+    build = step(lambda c: "build" in c)
+    up = step(lambda c: c[-2:] == ["up", "-d"])
+    assert tag < stop < dump_at < build < up
+    assert calls[stop][-2:] == ["honcho-api", "honcho-deriver"]
+    assert not [c for c in env.calls("docker") if _forbidden(c)]
+    assert set(env.docker()["volumes"]) >= {"janitor-honcho-pgdata", "janitor-honcho-redis-data", "janitor-honcho-api-data"}
+    assert not [c for c in env.calls("docker") if DB_PASSWORD in " ".join(c)], "never in a process argv"
+
+
+def test_a_rebuild_that_fails_after_migrating_puts_back_the_backup_and_the_old_server(env):
+    """The migration is one way (the old server refuses the migrated schema): a failed rebuild
+    restores the dump into a new ``honcho`` database, keeps the migrated one renamed, and starts
+    the old image from the old code. An early compose had no ``image:``: its API image is
+    ``docker-honcho-api``, and that is the one kept and put back."""
+    early_api = {"status": "running", "health": "healthy", "image": "docker-honcho-api"}
+    old = _old_install(env, containers={**_running(), "janitor-honcho-api": early_api}, up_sequence=[
+        {"containers": {**_running(), "janitor-honcho-api": {"status": "exited", "health": None}},
+         "db_revision": "b8c2e4f1a9d3"},
+        {"containers": _running(), "serve": True}])
+    doc, _ = _rebuild(env, "--confirm", old, expect=1)
+    assert doc["reason"] == "rebuild_failed" and doc["step"] == "health"
+    assert doc["restored_database"] is True and doc["restarted_previous"] is True
+    assert doc["previous_probe"]["revision"] == "e4eba9cfaa6f" and doc["volumes_removed"] is False
+    state = env.docker()
+    assert state["restored_bytes"] == len("PGDMP fake dump of honcho")
+    sql = "".join(state.get("exec_stdin", []))
+    assert f"ALTER DATABASE honcho RENAME TO {doc['failed_database']};" in sql and "CREATE DATABASE honcho;" in sql
+    assert "DROP" not in sql.upper(), "the database the new server touched is kept, renamed"
+    src = env.home / "src"
+    assert (src / "honcho" / ".git" / "HEAD").read_text(encoding="utf-8").strip() == old
+    assert [p.name.split("-")[0] for p in src.iterdir() if p.name != "honcho"] == ["honcho.fallida"]
+    assert state["tags"] == [["docker-honcho-api", "janitor-honcho:anterior"],
+                             ["janitor-honcho:anterior", "janitor-honcho:local"]]
+    assert not [c for c in env.calls("docker") if _forbidden(c)]
+
+
+def test_a_rebuild_whose_backup_fails_changes_nothing_and_restarts_the_old_server(env):
+    old = _old_install(env, dump_rc=1)
+    doc, _ = _rebuild(env, "--confirm", old, expect=1)
+    assert doc["reason"] == "backup_failed" and doc["restarted_previous"] is True
+    assert (env.home / "src" / "honcho" / ".git" / "HEAD").read_text(encoding="utf-8").strip() == old
+    assert [p.name for p in (env.home / "src").iterdir()] == ["honcho"] and env.calls("git") == []
+    calls = _changes(env)
+    assert not [c for c in calls if "build" in c] and calls[-1][-2:] == ["up", "-d"]
+
+
+@pytest.mark.parametrize("case,reason", [("pin", "already_at_pin"), ("other", "source_not_ours"),
+                                         ("user_compose", "compose_not_ours")])
+def test_rebuild_is_only_for_the_server_an_earlier_release_of_the_skill_built(env, case, reason):
+    head = {"pin": _load_script().HONCHO_GIT_SHA, "other": "f" * 40}.get(case)
+    old = _old_install(env, head=head)
+    if case == "user_compose":
+        with (env.home / "docker" / "honcho-compose.yml").open("a", encoding="utf-8") as fh:
+            fh.write("# mío\n")
+    doc, _ = _rebuild(env, "--confirm", old, expect=1)
+    assert doc["reason"] == reason and _changes(env) == []
+    pre, _ = env.run("preflight")
+    assert pre["service"]["rebuild_available"] is (case == "user_compose")
 
 
 # ── plugin (catalog entry, pinned commit) ────────────────────────────────

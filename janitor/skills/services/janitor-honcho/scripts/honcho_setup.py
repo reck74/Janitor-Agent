@@ -66,6 +66,7 @@ DB_VOLUME = "janitor-honcho-pgdata"
 # Role every install shared until the compose stopped shipping credentials. Its password is
 # public (git history); a volume initialised with it keeps the role and gets a new password.
 LEGACY_DB_USER = "janitor_bea9db7d"
+API_CONTAINER = "janitor-honcho-api"
 CONTAINERS = ("janitor-honcho-api", "janitor-honcho-deriver", "janitor-honcho-database", "janitor-honcho-redis")
 VOLUMES = ("janitor-honcho-pgdata", "janitor-honcho-redis-data", "janitor-honcho-api-data")
 NETWORK = "janitor-honcho-network"
@@ -338,6 +339,9 @@ def probe_docker() -> dict:
 
 def port_free(port: int) -> bool:
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    # Connections the stopped API closed sit in TIME_WAIT on this port for a minute; only a
+    # listener makes the port busy.
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     try:
         sock.bind(("127.0.0.1", port))
         return True
@@ -581,9 +585,9 @@ def cmd_preflight(args, homes: Homes) -> int:
     volumes, network = docker_objects(docker_ok)
     service_state = summarize(states)
     url = f"http://127.0.0.1:{port}"
-    api_healthy = http_ok(f"{url}/health") if states["janitor-honcho-api"]["status"] == "running" else False
+    api_healthy = http_ok(f"{url}/health") if states[API_CONTAINER]["status"] == "running" else False
     free = port_free(port)
-    owner = None if free else ("janitor-honcho-api" if states["janitor-honcho-api"]["status"] == "running" else "other")
+    owner = None if free else (API_CONTAINER if states[API_CONTAINER]["status"] == "running" else "other")
     env_owner = llm_env_status(homes)
     deriver = deriver_plan(creds, env_owner)
     provider, provider_present = memory_provider(cfg)
@@ -641,6 +645,7 @@ def cmd_preflight(args, homes: Homes) -> int:
             "source_commit": current_source,
             "source_at_pin": current_source == HONCHO_GIT_SHA if source_present else None,
             "source_outdated": current_source in LEGACY_SOURCE_SHAS,
+            "rebuild_available": current_source in LEGACY_SOURCE_SHAS,
             "db_credentials": db_env_status(homes, volumes.get(DB_VOLUME)),
         },
         "plugin": plugin,
@@ -668,6 +673,9 @@ def cmd_preflight(args, homes: Homes) -> int:
     if source_present and current_source != HONCHO_GIT_SHA:
         hint(f"El código del servidor en {homes.source_dir} no está en el commit fijado "
              f"({(current_source or 'desconocido')[:12]}): no se construye ni se activa sin tu decisión.")
+    if current_source in LEGACY_SOURCE_SHAS:
+        hint("Es el servidor que instalaba una versión anterior de Janitor: `rebuild` lo reconstruye con el commit "
+             "fijado conservando los datos (enseña el plan y pide confirmación).")
     return finish(doc)
 
 
@@ -845,7 +853,7 @@ def cmd_deploy(args, homes: Homes) -> int:
     if not docker["compose_v2"]:
         return refuse("deploy", "compose_v2_missing", docker=docker)
     states = container_states(True)
-    api_running = states["janitor-honcho-api"]["status"] == "running"
+    api_running = states[API_CONTAINER]["status"] == "running"
     if not port_free(port) and not api_running:
         return refuse("deploy", "port_busy", port=port)
     env_owner = llm_env_status(homes)
@@ -873,21 +881,14 @@ def cmd_deploy(args, homes: Homes) -> int:
     llm_env = ensure_llm_env(homes, plan["profile"]) if plan["profile"] != "user-managed" else "kept-user-file"
     db_env = ensure_db_env(homes)
 
-    env = dict(os.environ)
-    env["JANITOR_HONCHO_PORT"] = str(port)
-    compose_file = str(homes.deploy_dir / COMPOSE_NAME)
     hint("docker compose up -d (la primera vez construye la imagen: varios minutos) ...")
-    up = run(["docker", "compose", "-f", compose_file, "up", "-d"], timeout=args.build_timeout,
-             env=env, cwd=str(homes.deploy_dir))
-    if up.returncode != 0:
-        return refuse("deploy", "compose_up_failed", log=tail(up.stderr or up.stdout, 40),
-                      compose=compose, llm_env=llm_env, source=source)
-    if db_env in ("generated", "rotated", "unchanged"):
-        synced, sync_log = sync_db_password(homes, args.timeout, args.interval)
-        if not synced:
+    failure = start_stack(homes, port, db_env, args)
+    if failure:
+        if failure["reason"] == "db_credential_sync_failed":
             hint("No se pudo fijar la contraseña de Postgres. Los datos se conservan; re-ejecutar deploy lo reintenta.")
-            return refuse("deploy", "db_credential_sync_failed", log=sync_log, db_credentials=db_env,
-                          compose=compose, llm_env=llm_env, source=source, volumes_removed=False)
+            return refuse("deploy", failure.pop("reason"), **failure, db_credentials=db_env, compose=compose,
+                          llm_env=llm_env, source=source, volumes_removed=False)
+        return refuse("deploy", failure.pop("reason"), **failure, compose=compose, llm_env=llm_env, source=source)
 
     url = f"http://127.0.0.1:{port}"
     hint(f"Esperando a que {url}/health responda (máx. {args.timeout}s) ...")
@@ -896,14 +897,278 @@ def cmd_deploy(args, homes: Homes) -> int:
            "db_credentials": db_env, "llm_profile": plan["profile"], "source": source, "containers": states,
            "volumes_removed": False}
     if not healthy:
-        failing = [n for n, s in states.items() if s["status"] != "running" or s["health"] not in (None, "healthy")]
-        failing = failing or ["janitor-honcho-api"]
         doc["reason"] = "health_timeout"
-        doc["failing"] = [{"container": n, **states[n],
-                           "log_tail": tail((lambda p: (p.stdout or "") + (p.stderr or ""))(  # noqa: PLC3002 -- binds one `docker logs` result to read stdout and stderr
-                               run(["docker", "logs", "--tail", "30", n])), 30)} for n in failing]
+        doc["failing"] = failing_containers(states)
         hint("Honcho no respondió. Los volúmenes se conservan; re-ejecutar deploy reutiliza los datos.")
     return finish(doc)
+
+
+def compose_run(homes: Homes, port: int, *compose_args: str, timeout: float = 120):
+    """``docker compose -f <deployed compose> ...`` with the API port the compose file reads."""
+    env = dict(os.environ)
+    env["JANITOR_HONCHO_PORT"] = str(port)
+    return run(["docker", "compose", "-f", str(homes.deploy_dir / COMPOSE_NAME), *compose_args],
+               timeout=timeout, env=env, cwd=str(homes.deploy_dir))
+
+
+def start_stack(homes: Homes, port: int, db_env: str, args) -> dict | None:
+    """``up -d`` and the per-install Postgres password. The refusal (``reason`` + extras) or None."""
+    up = compose_run(homes, port, "up", "-d", timeout=args.build_timeout)
+    if up.returncode != 0:
+        return {"reason": "compose_up_failed", "log": tail(up.stderr or up.stdout, 40)}
+    if db_env in ("generated", "rotated", "unchanged"):
+        synced, sync_log = sync_db_password(homes, args.timeout, args.interval)
+        if not synced:
+            return {"reason": "db_credential_sync_failed", "log": sync_log}
+    return None
+
+
+def failing_containers(states: dict[str, dict]) -> list[dict]:
+    failing = [n for n, s in states.items() if s["status"] != "running" or s["health"] not in (None, "healthy")]
+    return [{"container": n, **states[n],
+             "log_tail": tail((lambda p: (p.stdout or "") + (p.stderr or ""))(  # noqa: PLC3002 -- binds one `docker logs` result to read stdout and stderr
+                 run(["docker", "logs", "--tail", "30", n])), 30)} for n in failing or [API_CONTAINER]]
+
+
+# ── rebuild (old server -> pinned server, data kept) ────────────────────
+#
+# Tested with Docker (F10-23): the server at 4f9a4136 rebuilt at the pin on the same pgdata
+# volume runs its Alembic migrations by itself at start (docker/entrypoint.sh), and workspaces,
+# peers, sessions, messages, peer cards and derived documents read back the same. The migration is
+# one way: the old server refuses to start on the migrated database ("Can't locate revision"), so
+# the way back is the pg_dump taken before, restored into a new ``honcho`` database.
+
+IMAGE = "janitor-honcho:local"
+PREVIOUS_IMAGE = "janitor-honcho:anterior"
+STACK_SERVICES = ("honcho-api", "honcho-deriver")
+DB_PROBE_SQL = ("SELECT (SELECT version_num FROM alembic_version), (SELECT count(*) FROM workspaces), "
+                "(SELECT count(*) FROM peers), (SELECT count(*) FROM sessions), (SELECT count(*) FROM messages);\n")
+PROBE_KEYS = ("revision", "workspaces", "peers", "sessions", "messages")
+
+
+def db_shell(command: str, *, stdin: str | None = None, timeout: float = 60):
+    """A command inside the database container with its own role (``$POSTGRES_USER``, local socket):
+    no password is needed or passed. SQL travels on stdin."""
+    return run(["docker", "exec", "-i", DB_CONTAINER, "sh", "-c", command], timeout=timeout, stdin=stdin)
+
+
+def db_probe() -> dict | None:
+    """Schema revision and row counts of the user data, or None when the database cannot be read."""
+    proc = db_shell('psql -X -A -t -q -U "$POSTGRES_USER" -d honcho', stdin=DB_PROBE_SQL)
+    fields = (proc.stdout or "").strip().split("|") if proc.returncode == 0 else []
+    if len(fields) != len(PROBE_KEYS) or not all(f.isdigit() for f in fields[1:]):
+        return None
+    return {"revision": fields[0], **{k: int(v) for k, v in zip(PROBE_KEYS[1:], fields[1:])}}
+
+
+def wait_db_probe(timeout: float, interval: float) -> dict | None:
+    deadline = time.monotonic() + timeout
+    while (probe := db_probe()) is None and time.monotonic() < deadline:
+        time.sleep(interval)
+    return probe
+
+
+def dump_database(target: Path) -> tuple[bool, list[str]]:
+    """``pg_dump -Fc`` of the ``honcho`` database into ``target`` (0600), then proved readable by
+    ``pg_restore --list`` and holding the messages table. (ok, log)."""
+    try:
+        target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with os.fdopen(os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as fh:
+            proc = subprocess.run(["docker", "exec", DB_CONTAINER, "sh", "-c",
+                                   'pg_dump -U "$POSTGRES_USER" -d honcho -Fc'],
+                                  stdout=fh, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL, timeout=1800,
+                                  check=False)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return False, [f"pg_dump: {exc.__class__.__name__}: {exc}"]
+    if proc.returncode != 0:
+        return False, tail(proc.stderr.decode("utf-8", "replace"), 10)
+    if target.stat().st_size == 0:
+        return False, ["pg_dump: copia vacía"]
+    with target.open("rb") as fh:
+        listing = subprocess.run(["docker", "exec", "-i", DB_CONTAINER, "pg_restore", "--list"], stdin=fh,
+                                 capture_output=True, timeout=300, check=False)
+    text = listing.stdout.decode("utf-8", "replace")
+    if listing.returncode != 0 or "TABLE DATA public messages" not in text:
+        return False, ["pg_restore --list no reconoce la copia", *tail(listing.stderr.decode("utf-8", "replace"), 5)]
+    return True, []
+
+
+def restore_commands(dump: Path, failed_db: str) -> list[str]:
+    """The manual way back, for the user to run (never run unasked): the dump into a new database."""
+    return [
+        "janitor services stop honcho",
+        f"docker start {DB_CONTAINER}",
+        f"docker exec -i {DB_CONTAINER} sh -c 'psql -U \"$POSTGRES_USER\" -d postgres' "
+        f"<<< 'ALTER DATABASE honcho RENAME TO {failed_db}; CREATE DATABASE honcho;'",
+        f"docker exec -i {DB_CONTAINER} sh -c 'pg_restore -U \"$POSTGRES_USER\" -d honcho --no-owner' < {dump}",
+        "# y vuelve a poner el código y la imagen anteriores (ver previous_source / previous_image)",
+    ]
+
+
+def restore_database(dump: Path, failed_db: str) -> tuple[bool, list[str]]:
+    """Put the pre-rebuild dump back. The database the new server touched is renamed, not dropped."""
+    renamed = db_shell('psql -X -q --set=ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d postgres',
+                       stdin=f"ALTER DATABASE honcho RENAME TO {failed_db};\nCREATE DATABASE honcho;\n")
+    if renamed.returncode != 0:
+        return False, tail(renamed.stderr or renamed.stdout, 10)
+    with dump.open("rb") as fh:
+        proc = subprocess.run(["docker", "exec", "-i", DB_CONTAINER, "sh", "-c",
+                               'pg_restore -U "$POSTGRES_USER" -d honcho --no-owner --exit-on-error'],
+                              stdin=fh, capture_output=True, timeout=1800, check=False)
+    return proc.returncode == 0, tail(proc.stderr.decode("utf-8", "replace"), 10)
+
+
+def rebuild_blockers(homes: Homes, docker: dict, port: int) -> dict | None:
+    """Why the rebuild cannot start (nothing changed yet), or None."""
+    if docker["error"] or not docker["compose_v2"]:
+        return {"reason": docker["error"] or "compose_v2_missing", "docker": docker}
+    commit = source_commit(homes)
+    if commit == HONCHO_GIT_SHA:
+        return {"reason": "already_at_pin", "source_commit": commit}
+    if commit not in LEGACY_SOURCE_SHAS:
+        # Only the server an earlier release of this skill cloned: other code is the user's.
+        return {"reason": "source_not_ours", "source_commit": commit, "path": str(homes.source_dir)}
+    if compose_status(homes) != {"deployed": True, "owner": "janitor"}:
+        return {"reason": "compose_not_ours", "compose": compose_status(homes)}
+    if llm_env_status(homes) == "absent":
+        return {"reason": "llm_env_missing", "path": str(homes.deploy_dir / LLM_ENV_NAME)}
+    if not port_free(port) and container_states(True)[API_CONTAINER]["status"] != "running":
+        return {"reason": "port_busy", "port": port}
+    disk = disk_free(([Path(docker["root_dir"])] if docker["root_dir"] else []) + [homes.root])
+    if disk["enough"] is False:
+        return {"reason": "disk_low", "disk": disk}
+    return None
+
+
+def current_api_image() -> str:
+    """Image the API container runs: ``janitor-honcho:local``, or the compose-derived name an
+    early compose without ``image:`` produced (``docker-honcho-api``)."""
+    proc = run(["docker", "inspect", "-f", "{{.Config.Image}}", API_CONTAINER])
+    image = (proc.stdout or "").strip() if proc.returncode == 0 else ""
+    return image if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/:@-]*", image) else IMAGE
+
+
+def rebuild_plan(homes: Homes, stamp: str) -> dict:
+    has_data = run(["docker", "volume", "inspect", DB_VOLUME]).returncode == 0
+    return {
+        "from_commit": source_commit(homes), "to_commit": HONCHO_GIT_SHA,
+        "image": IMAGE, "current_image": current_api_image(), "previous_image": PREVIOUS_IMAGE,
+        "source": str(homes.source_dir), "previous_source": str(homes.source_dir.with_name(f"honcho.anterior-{stamp}")),
+        "volumes_kept": list(VOLUMES), "volumes_removed": False,
+        "backup": str(homes.root / ".backup" / f"honcho-{stamp}" / "honcho-db.dump") if has_data else None,
+        "stops": list(STACK_SERVICES),
+        "estimate": "unos minutos: descarga y construye la imagen nueva (~0,6 GB); la memoria Honcho no responde mientras tanto",
+        "one_way": True,
+        "one_way_note": ("al arrancar, el servidor nuevo migra la base de datos; el antiguo ya no arranca con ella. "
+                         "Volver atrás es restaurar la copia previa: se pierde lo escrito después."),
+    }
+
+
+def cmd_rebuild(args, homes: Homes) -> int:
+    """Replace the server an earlier skill release built (``LEGACY_SOURCE_SHAS``) with the pinned
+    one, keeping the data volumes. Without ``--confirm`` it only prints the plan; with
+    ``--confirm <the commit shown as from_commit>`` it stops the API and deriver, dumps the
+    database into ``<root>/.backup/``, keeps the old image and source aside, builds the pin, starts
+    it (its migrations run at start) and checks health and row counts. On failure it puts the old
+    server back (restoring the dump when the database was already migrated) and says how."""
+    cfg, _ = read_user_config(homes)
+    port = args.port or configured_port(cfg)
+    credentials(homes)
+    docker = probe_docker()
+    if blocker := rebuild_blockers(homes, docker, port):
+        return refuse("rebuild", blocker.pop("reason"), **blocker)
+    stamp = timestamp()
+    plan = rebuild_plan(homes, stamp)
+    if (args.confirm or "").strip().lower() != plan["from_commit"]:
+        hint("Plan de reconstrucción (no se ha cambiado nada). Para ejecutarlo hace falta tu confirmación: "
+             f"--confirm {plan['from_commit']}")
+        return finish({"command": "rebuild", "ok": True, "confirmed": False, "plan": plan})
+    return execute_rebuild(args, homes, port, plan, stamp)
+
+
+def execute_rebuild(args, homes: Homes, port: int, plan: dict, stamp: str) -> int:
+    doc: dict = {"confirmed": True, "plan": plan, "volumes_removed": False}
+    tagged = run(["docker", "image", "tag", plan["current_image"], PREVIOUS_IMAGE])
+    if tagged.returncode != 0:
+        return refuse("rebuild", "image_tag_failed", log=tail(tagged.stderr, 10), **doc)
+    hint("Parando la API y el deriver de Honcho ...")
+    compose_run(homes, port, "stop", *STACK_SERVICES)
+    dump = Path(plan["backup"]) if plan["backup"] else None
+    before = None
+    if dump is not None:
+        compose_run(homes, port, "up", "-d", "honcho-database")
+        before = wait_db_probe(args.timeout, args.interval)
+        ok, log = dump_database(dump) if before else (False, ["la base de datos no responde"])
+        if not ok:
+            compose_run(homes, port, "up", "-d")
+            hint("No se pudo hacer la copia de seguridad: no se ha reconstruido nada y Honcho vuelve a arrancar.")
+            return refuse("rebuild", "backup_failed", log=log, restarted_previous=True, **doc)
+        hint(f"Copia de seguridad de la base de datos: {dump}")
+    doc.update(backup=str(dump) if dump else None, before=before)
+    previous = Path(plan["previous_source"])
+    homes.source_dir.rename(previous)
+    source, source_error = ensure_source(homes)
+    if source_error:
+        if homes.source_dir.exists():
+            homes.source_dir.rename(homes.source_dir.with_name(f"honcho.fallida-{stamp}"))
+        previous.rename(homes.source_dir)
+        compose_run(homes, port, "up", "-d")
+        return refuse("rebuild", source_error.pop("reason"), **source_error, restarted_previous=True, **doc)
+    doc.update(source=source, compose=ensure_compose(homes))
+    db_env = ensure_db_env(homes)
+    failure, states = build_and_start(homes, port, db_env, args, before)
+    if failure is None:
+        doc.update(ok=True, url=f"http://127.0.0.1:{port}", containers=states, after=db_probe(),
+                   kept=[f"{PREVIOUS_IMAGE} (imagen anterior)", str(previous)] + ([str(dump)] if dump else []))
+        return finish({"command": "rebuild", **doc})
+    doc.update(failure)
+    doc.update(recover_previous(homes, port, db_env, args, dump, before, previous, stamp))
+    return finish({"command": "rebuild", **doc, "ok": False, "reason": "rebuild_failed"})
+
+
+def build_and_start(homes: Homes, port: int, db_env: str, args, before: dict | None) -> tuple[dict | None, dict]:
+    hint("Construyendo la imagen del servidor nuevo (varios minutos) ...")
+    build = compose_run(homes, port, "build", "honcho-api", timeout=args.build_timeout)
+    if build.returncode != 0:
+        return {"step": "build", "log": tail(build.stderr or build.stdout, 40)}, {}
+    if failure := start_stack(homes, port, db_env, args):
+        return {"step": "start", **failure}, {}
+    healthy, states = wait_healthy(f"http://127.0.0.1:{port}", args.timeout, args.interval)
+    if not healthy:
+        return {"step": "health", "failing": failing_containers(states)}, states
+    after = db_probe()
+    lost = [k for k in PROBE_KEYS[1:] if before and (after is None or after[k] < before[k])]
+    if lost:
+        return {"step": "data_check", "before": before, "after": after, "missing": lost}, states
+    return None, states
+
+
+def recover_previous(homes: Homes, port: int, db_env: str, args, dump: Path | None, before: dict | None,
+                     previous: Path, stamp: str) -> dict:
+    """Put the old server back as it was. The migrated database is renamed, never dropped."""
+    hint("La reconstrucción falló: se vuelve a poner el servidor anterior.")
+    compose_run(homes, port, "stop", *STACK_SERVICES)
+    failed_db = f"honcho_fallida_{stamp.replace('-', '_')}"
+    out: dict = {"restored_database": False, "failed_database": None}
+    now = db_probe()
+    if dump is not None and (now is None or now["revision"] != (before or {}).get("revision")):
+        out["failed_database"] = failed_db
+        restored, log = restore_database(dump, failed_db)
+        out["restored_database"] = restored
+        if not restored:
+            out.update(restore_log=log, restore_commands=restore_commands(dump, failed_db), restarted_previous=False)
+            hint(f"No se pudo restaurar la copia automáticamente. La copia está en {dump}.")
+            return out
+    if homes.source_dir.exists():
+        homes.source_dir.rename(homes.source_dir.with_name(f"honcho.fallida-{stamp}"))
+    previous.rename(homes.source_dir)
+    run(["docker", "image", "tag", PREVIOUS_IMAGE, IMAGE])
+    failure = start_stack(homes, port, db_env, args)
+    healthy = failure is None and wait_healthy(f"http://127.0.0.1:{port}", args.timeout, args.interval)[0]
+    out.update(restarted_previous=healthy, previous_probe=db_probe())
+    if not healthy and dump is not None:
+        out["restore_commands"] = restore_commands(dump, failed_db)
+    return out
 
 
 # ── engine runtime ──────────────────────────────────────────────────────
@@ -1513,6 +1778,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--interval", type=float, default=3, help=argparse.SUPPRESS)
     p.add_argument("--accept-source", metavar="COMMIT",
                    help="build the server code already in <root>/src/honcho at this commit (user's decision)")
+    p = sub.add_parser("rebuild", help="Local mode: replace the old server with the pinned one, keeping the data")
+    p.add_argument("--port", type=int)
+    p.add_argument("--confirm", metavar="COMMIT",
+                   help="run the plan shown for this from_commit (user's decision); without it, print the plan only")
+    p.add_argument("--timeout", type=float, default=300, help="seconds to wait for the database and for /health")
+    p.add_argument("--build-timeout", type=float, default=1800, help="seconds for docker compose build / up")
+    p.add_argument("--interval", type=float, default=3, help=argparse.SUPPRESS)
     p = sub.add_parser("install-plugin", help="Download the Honcho plugin at the pinned commit (disabled)")
     p.add_argument("--timeout", type=float, default=900, help="seconds for `janitor plugins install`")
     sub.add_parser("cloud-login", help="Cloud mode: device-code sign-in (no secret in chat)")
@@ -1531,7 +1803,7 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-COMMANDS = {"preflight": cmd_preflight, "deploy": cmd_deploy, "install-plugin": cmd_install_plugin,
+COMMANDS = {"preflight": cmd_preflight, "deploy": cmd_deploy, "rebuild": cmd_rebuild, "install-plugin": cmd_install_plugin,
             "cloud-login": cmd_cloud_login, "verify": cmd_verify, "activate": cmd_activate,
             "rollback": cmd_rollback}
 
