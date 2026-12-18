@@ -423,46 +423,124 @@ jobs:
           ELECTRON_ENABLE_LOGGING: ${{ runner.os == 'Windows' && '1' || '' }}
         run: node apps/desktop-janitor/scripts/smoke-packaged.mjs "$APP_EXE" "$RUNNER_TEMP/smoke"
       - name: Launch diagnosis without Playwright (Windows, after a failed smoke test)
-        # Starts the installed Janitor.exe on its own for 30 s, in a throwaway
-        # profile like the smoke test's: does it stay up, die (exit code), show
-        # a window; what it printed; Chromium's log; the app's processes; and
-        # Windows' Application log errors about it. Everything lands in the
-        # smoke artifact (smoke/diagnostico).
+        # Starts the installed Janitor.exe on its own, twice, in a throwaway
+        # profile like the smoke test's. The first smoke failures showed the
+        # process alive with a window titled «Error» and empty output: Electron's
+        # «A JavaScript error occurred in the main process» box. This reads that
+        # box's text (UI Automation and the Win32 child windows), takes a
+        # screenshot, and records state, exit code, processes, stdout/stderr,
+        # Chromium's log and Windows' Application log errors. The second launch
+        # adds NODE_OPTIONS=--trace-uncaught (the build keeps Electron's default
+        # fuses: EnableNodeOptionsEnvironmentVariable is on, as read from the
+        # fuse wire of Janitor.exe) and ELECTRON_ENABLE_STACK_DUMPING.
+        # Everything lands in the smoke artifact (smoke/diagnostico). Windows
+        # PowerShell 5.1 (UIAutomationClient and System.Drawing are part of the
+        # .NET Framework there); a failing probe never hides the others, and
+        # this step never fails the job: the smoke test already did.
         if: failure() && runner.os == 'Windows'
-        timeout-minutes: 5
-        shell: pwsh
+        continue-on-error: true
+        timeout-minutes: 6
+        shell: powershell
         run: |
           $ErrorActionPreference = 'Continue'
           $diag = Join-Path $env:RUNNER_TEMP 'smoke\diagnostico'
           New-Item -ItemType Directory -Force -Path $diag | Out-Null
-          $sandbox = Join-Path $env:RUNNER_TEMP 'janitor-diag'
-          $home2 = Join-Path $sandbox 'home'
-          New-Item -ItemType Directory -Force -Path $home2, (Join-Path $sandbox 'user-data'), (Join-Path $sandbox 'tmp') | Out-Null
-          foreach ($name in @(Get-ChildItem Env: | Where-Object { $_.Name -match '^(HERMES|JANITOR)_' } | ForEach-Object Name)) { Remove-Item "Env:$name" }
-          $env:USERPROFILE = $home2; $env:HOME = $home2
-          $env:APPDATA = Join-Path $home2 'AppData\Roaming'; $env:LOCALAPPDATA = Join-Path $home2 'AppData\Local'
-          $env:TEMP = Join-Path $sandbox 'tmp'; $env:TMP = $env:TEMP
-          $env:HERMES_HOME = Join-Path $home2 '.janitor'
-          $env:HERMES_DESKTOP_USER_DATA_DIR = Join-Path $sandbox 'user-data'
-          $env:ELECTRON_ENABLE_LOGGING = '1'; $env:ELECTRON_ENABLE_STACK_DUMPING = '1'
-          $started = Get-Date
-          $p = Start-Process -FilePath $env:APP_EXE -ArgumentList '--enable-logging=file', "--log-file=$diag\electron-directo.log" `
-            -RedirectStandardOutput "$diag\stdout.txt" -RedirectStandardError "$diag\stderr.txt" -PassThru
-          Start-Sleep -Seconds 30
-          $report = @("pid: $($p.Id)", "exited after 30 s: $($p.HasExited)")
-          if ($p.HasExited) { $report += "exit code: $($p.ExitCode) (0x{0:X8})" -f $p.ExitCode }
-          $report += "--- Janitor processes"
-          $report += (Get-Process -Name Janitor -ErrorAction SilentlyContinue | Select-Object Id, MainWindowTitle, Responding, StartTime | Format-Table -AutoSize | Out-String)
-          $report | Set-Content -Path "$diag\estado.txt" -Encoding utf8
-          Get-Content "$diag\estado.txt"
-          Get-Process -Name Janitor -ErrorAction SilentlyContinue | Stop-Process -Force
-          Get-WinEvent -FilterHashtable @{ LogName = 'Application'; Level = 1, 2; StartTime = $started.AddMinutes(-15) } -ErrorAction SilentlyContinue |
-            Where-Object { $_.Message -match 'Janitor|electron' } |
-            Select-Object TimeCreated, ProviderName, Id, Message | Format-List | Out-String -Width 400 |
-            Set-Content -Path "$diag\eventos-aplicacion.txt" -Encoding utf8
-          Get-ChildItem -Path $sandbox -Recurse -File -ErrorAction SilentlyContinue |
-            Where-Object { $_.Name -like '*.log' -or $_.Directory.Name -eq 'logs' } |
-            ForEach-Object { Copy-Item $_.FullName -Destination (Join-Path $diag ($_.FullName.Substring($sandbox.Length + 1) -replace '[\\/]', '__')) }
+          function Note([string]$file, [string]$text) { Add-Content -Path (Join-Path $diag $file) -Value $text -Encoding UTF8; Write-Host $text }
+          try { Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Drawing, System.Windows.Forms } catch { Note 'estado.txt' "Add-Type assemblies: $_" }
+          try {
+            Add-Type -TypeDefinition @'
+          using System; using System.Collections.Generic; using System.Runtime.InteropServices; using System.Text;
+          public static class JanitorWin {
+            delegate bool EnumProc(IntPtr h, IntPtr l);
+            [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc f, IntPtr l);
+            [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr p, EnumProc f, IntPtr l);
+            [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+            [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
+            [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr h, StringBuilder s, int n);
+            [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+            static string Text(IntPtr h) { var s = new StringBuilder(8192); GetWindowText(h, s, s.Capacity); return s.ToString(); }
+            static string Class(IntPtr h) { var s = new StringBuilder(256); GetClassName(h, s, s.Capacity); return s.ToString(); }
+            public static List<IntPtr> TopWindows(uint pid) {
+              var found = new List<IntPtr>();
+              EnumWindows((h, l) => { uint p; GetWindowThreadProcessId(h, out p); if (p == pid && IsWindowVisible(h)) found.Add(h); return true; }, IntPtr.Zero);
+              return found;
+            }
+            public static string Describe(IntPtr top) {
+              var lines = new List<string> { "[" + Class(top) + "] " + Text(top) };
+              EnumChildWindows(top, (h, l) => { lines.Add("  [" + Class(h) + "] " + Text(h)); return true; }, IntPtr.Zero);
+              return string.Join("\n", lines);
+            }
+          }
+          '@
+          } catch { Note 'estado.txt' "Add-Type JanitorWin: $_" }
+
+          function Read-Windows([int]$procId, [string]$tag) {
+            try {
+              foreach ($h in [JanitorWin]::TopWindows([uint32]$procId)) {
+                Note "dialogo-$tag.txt" "--- Win32 window $h"
+                Note "dialogo-$tag.txt" ([JanitorWin]::Describe($h))
+                try {
+                  $root = [System.Windows.Automation.AutomationElement]::FromHandle($h)
+                  Note "dialogo-$tag.txt" "--- UI Automation"
+                  foreach ($e in $root.FindAll([System.Windows.Automation.TreeScope]::Subtree, [System.Windows.Automation.Condition]::TrueCondition)) {
+                    $name = $e.Current.Name
+                    if ($name) { Note "dialogo-$tag.txt" ("  {0}: {1}" -f $e.Current.ControlType.ProgrammaticName, $name) }
+                  }
+                } catch { Note "dialogo-$tag.txt" "UI Automation: $_" }
+              }
+            } catch { Note "dialogo-$tag.txt" "window enumeration: $_" }
+            try {
+              $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+              $bmp = New-Object System.Drawing.Bitmap $bounds.Width, $bounds.Height
+              $g = [System.Drawing.Graphics]::FromImage($bmp)
+              $g.CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
+              $bmp.Save((Join-Path $diag "pantalla-$tag.png"), [System.Drawing.Imaging.ImageFormat]::Png)
+              $g.Dispose(); $bmp.Dispose()
+            } catch { Note 'estado.txt' "screenshot ${tag}: $_" }
+          }
+
+          function Start-Janitor([string]$tag, [hashtable]$extraEnv) {
+            $sandbox = Join-Path $env:RUNNER_TEMP "janitor-diag-$tag"
+            $home2 = Join-Path $sandbox 'home'
+            New-Item -ItemType Directory -Force -Path $home2, (Join-Path $sandbox 'user-data'), (Join-Path $sandbox 'tmp') | Out-Null
+            foreach ($name in @(Get-ChildItem Env: | Where-Object { $_.Name -match '^(HERMES|JANITOR)_' } | ForEach-Object Name)) { Remove-Item "Env:$name" }
+            $env:USERPROFILE = $home2; $env:HOME = $home2
+            $env:APPDATA = Join-Path $home2 'AppData\Roaming'; $env:LOCALAPPDATA = Join-Path $home2 'AppData\Local'
+            $env:TEMP = Join-Path $sandbox 'tmp'; $env:TMP = $env:TEMP
+            $env:HERMES_HOME = Join-Path $home2 '.janitor'
+            $env:HERMES_DESKTOP_USER_DATA_DIR = Join-Path $sandbox 'user-data'
+            $env:ELECTRON_ENABLE_LOGGING = '1'
+            foreach ($k in $extraEnv.Keys) { Set-Item "Env:$k" $extraEnv[$k] }
+            $started = Get-Date
+            try {
+              $p = Start-Process -FilePath $env:APP_EXE -ArgumentList '--enable-logging=file', "--log-file=$diag\electron-$tag.log" `
+                -RedirectStandardOutput "$diag\stdout-$tag.txt" -RedirectStandardError "$diag\stderr-$tag.txt" -PassThru
+            } catch { Note 'estado.txt' "Start-Process ${tag}: $_"; return }
+            Start-Sleep -Seconds 20
+            Note 'estado.txt' "=== $tag: pid $($p.Id), exited after 20 s: $($p.HasExited)"
+            if ($p.HasExited) { Note 'estado.txt' ("exit code: {0} (0x{0:X8})" -f $p.ExitCode) }
+            Note 'estado.txt' (Get-Process -Name Janitor -ErrorAction SilentlyContinue | Select-Object Id, MainWindowTitle, Responding | Format-Table -AutoSize | Out-String)
+            if (-not $p.HasExited) { Read-Windows $p.Id $tag }
+            Get-Process -Name Janitor -ErrorAction SilentlyContinue | Stop-Process -Force
+            Start-Sleep -Seconds 2
+            foreach ($k in $extraEnv.Keys) { Remove-Item "Env:$k" -ErrorAction SilentlyContinue }
+            try {
+              Get-ChildItem -Path $sandbox -Recurse -File -ErrorAction SilentlyContinue |
+                Where-Object { $_.Name -like '*.log' -or $_.Directory.Name -eq 'logs' } |
+                ForEach-Object { Copy-Item $_.FullName -Destination (Join-Path $diag ("$tag--" + ($_.FullName.Substring($sandbox.Length + 1) -replace '[\\/]', '__'))) }
+            } catch { Note 'estado.txt' "sandbox logs ${tag}: $_" }
+            return $started
+          }
+
+          $first = Start-Janitor 'directo' @{}
+          [void](Start-Janitor 'traza' @{ NODE_OPTIONS = '--trace-uncaught --trace-warnings'; ELECTRON_ENABLE_STACK_DUMPING = '1' })
+          try {
+            $since = if ($first) { $first.AddMinutes(-15) } else { (Get-Date).AddMinutes(-20) }
+            Get-WinEvent -FilterHashtable @{ LogName = 'Application'; Level = 1, 2; StartTime = $since } -ErrorAction SilentlyContinue |
+              Where-Object { $_.Message -match 'Janitor|electron' } |
+              Select-Object TimeCreated, ProviderName, Id, Message | Format-List | Out-String -Width 400 |
+              Set-Content -Path "$diag\eventos-aplicacion.txt" -Encoding UTF8
+          } catch { Note 'estado.txt' "event log: $_" }
           Get-ChildItem $diag | Format-Table Name, Length -AutoSize
           exit 0
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
