@@ -1084,3 +1084,42 @@ def test_seeded_home_activation_passes_the_launcher_fail_safe(env, honcho_api):
     (env.home / "honcho.json").write_text(json.dumps(written), encoding="utf-8")
     blocked = _launcher_fail_safe(env.tmp)
     assert blocked.returncode == 1 and "janitor memory off" in blocked.stderr
+
+
+def _honcho_setup_module():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("janitor_honcho_setup_under_test", SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_a_port_published_on_every_address_is_busy():
+    """Docker publishes the API port on 0.0.0.0. With SO_REUSEADDR a bind to 127.0.0.1 alone
+    shares that port on macOS and takes it over on Windows, so the bind said "free" there."""
+    import socket
+
+    port_free = _honcho_setup_module().port_free
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+        listener.bind(("0.0.0.0", 0))
+        listener.listen()
+        assert port_free(listener.getsockname()[1]) is False
+
+
+def test_a_port_left_in_time_wait_by_a_stopped_api_is_free():
+    import socket
+
+    port_free = _honcho_setup_module().port_free
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)  # as a real server (uvicorn) sets it
+    listener.bind(("127.0.0.1", 0))
+    listener.listen()
+    port = listener.getsockname()[1]
+    client = socket.create_connection(("127.0.0.1", port))
+    served, _ = listener.accept()
+    served.close()  # the API closes first: its side of the connection stays in TIME_WAIT
+    listener.close()
+    client.close()
+
+    assert port_free(port) is True

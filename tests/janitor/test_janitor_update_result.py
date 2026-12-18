@@ -101,6 +101,30 @@ def test_without_the_variable_no_result_file_is_written(repo, children, tmp_path
     assert not list(tmp_path.glob("*.json"))
 
 
+
+def test_the_result_file_is_read_once_and_never_reaches_a_child(repo, children, tmp_path, monkeypatch):
+    """The steps' children (and through ``resume`` the gateways the update starts again) are
+    spawned from this process's environment: none of them may write this request's result."""
+    result = tmp_path / "result.json"
+    monkeypatch.setenv(juc.RESULT_FILE_ENV, str(result))
+    new = repo.publish("new.txt", "nuevo\n", "two")
+    seen: list = []
+    real = children.__call__
+
+    def child(step, root, payload, **kw):
+        seen.append((step, os.environ.get(juc.RESULT_FILE_ENV), (kw.get("env") or {}).get(juc.RESULT_FILE_ENV)))
+        return real(step, root, payload, **kw)
+
+    monkeypatch.setattr(juc, "_run_child", child)
+
+    assert update() == 0
+
+    assert seen and all(inherited is None and passed is None for _step, inherited, passed in seen)
+    assert "resume" in [step for step, _i, _p in seen]
+    mine = json.loads(result.read_text(encoding="utf-8"))
+    assert mine["exit"] == 0 and mine["committed"] == new
+    assert juc.RESULT_FILE_ENV not in os.environ
+
 # -- owner decision 2026-12-17: only the channel ------------------------------------------
 
 

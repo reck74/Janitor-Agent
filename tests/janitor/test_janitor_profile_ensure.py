@@ -143,9 +143,35 @@ def test_los_plugins_por_defecto_que_encendio_el_motor_se_apagan_sin_desinstalar
     assert config["plugins"]["enabled"] == ["spotify", "janitor"]
     assert {"google", "un-default-nuevo"} <= set(config["plugins"]["disabled"])
     assert (perfil / "plugins" / "google").is_dir() and (perfil / "plugins" / "un-default-nuevo").is_dir()
-    assert "Los encendió el motor al crear el agente" in err
+    assert "Los encendió el motor por su cuenta" in err
     assert "janitor -p raso plugins enable" in err
     assert "encendiste tú" not in err
+
+
+@pytest.mark.parametrize("registro", [
+    {},  # un agente de la app anterior a 1.0: su motor no encendía nada por su cuenta y no dejó registro
+    {"_left_core_installed": ["google"]},  # lo instaló la migración porque el agente usaba Gemini
+    {"_left_core_installed": ["google"], "_default_plugins_installed": ["google"]},
+])
+def test_sin_registro_del_motor_un_plugin_encendido_es_del_usuario_y_sigue_encendido(root, registro):
+    """Solo se apaga lo que el registro de plugins por defecto del motor dice que encendió él: un plugin
+    rechazado por la base (``google``) que el usuario encendió sigue encendido y no se anuncia apagado."""
+    perfil = root / "profiles" / "trabajo"
+    perfil.mkdir(parents=True)
+    _escribir(perfil, {"model": {"default": "gemini-2.5-pro", "provider": "gemini"},
+                       "plugins": {"enabled": ["google"], "disabled": []}, **registro})
+    (perfil / "SOUL.md").write_text("Eres mi asistente de trabajo.\n", encoding="utf-8")
+    (perfil / "plugins" / "google").mkdir(parents=True)
+
+    _notes, err = _pasada(root)
+
+    config = _config(perfil)
+    assert "google" in config["plugins"]["enabled"]
+    assert "google" not in config["plugins"]["disabled"]
+    assert {"hermes-mobile-app-connector", "qqbot", "weixin"} <= set(config["plugins"]["disabled"])
+    assert "pasan a plugins.disabled" not in err and "Los encendió el motor" not in err
+    assert "google está en plugins.enabled y sigue encendido" in err
+    assert (perfil / DONE).is_file()
 
 
 def test_en_un_agente_preparado_por_janitor_un_plugin_encendido_se_respeta_sin_atribuirlo(root):

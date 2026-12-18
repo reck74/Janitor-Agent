@@ -338,6 +338,13 @@ def probe_docker() -> dict:
 
 
 def port_free(port: int) -> bool:
+    # Something answering on loopback makes the port busy. The bind alone misses a listener on
+    # 0.0.0.0 (what Docker publishes) where SO_REUSEADDR lets a specific address share the port
+    # (macOS/BSD) or take it over (Windows).
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        probe.settimeout(1.0)
+        if probe.connect_ex(("127.0.0.1", port)) == 0:
+            return False
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     # Connections the stopped API closed sit in TIME_WAIT on this port for a minute; only a
     # listener makes the port busy.

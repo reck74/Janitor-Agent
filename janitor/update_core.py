@@ -641,15 +641,24 @@ def _ignored(_signum, _frame) -> None:
 #: Environment variable naming a result file of this request alone (the desktop app sets
 #: it): unlike the shared ``.update_exit_code`` / ``.update_engine_committed``, no other run
 #: writes it, so a refused run never reads as another one's end. An engine that predates it
-#: ignores the variable, and the app falls back to the shared files.
+#: ignores the variable, and the app falls back to the shared files. Read once per request
+#: and taken out of the environment (:func:`_claim_result_file`): the steps' children and the
+#: gateways the update resumes never inherit it.
 RESULT_FILE_ENV = "JANITOR_UPDATE_RESULT_FILE"
 _RESULT: dict = {}
+_RESULT_FILE: dict = {"path": ""}
+
+
+def _claim_result_file() -> None:
+    """This request's result file, from :data:`RESULT_FILE_ENV`, which leaves ``os.environ``."""
+    _RESULT.clear()
+    _RESULT_FILE["path"] = os.environ.pop(RESULT_FILE_ENV, "").strip()
 
 
 def _record_result(**fields: Any) -> None:
     """Merge ``fields`` into this request's result file (``{"schema": 1, "run_id", "committed",
     "exit", "reason"}``), written atomically at once; nothing without :data:`RESULT_FILE_ENV`."""
-    path = os.environ.get(RESULT_FILE_ENV, "").strip()
+    path = _RESULT_FILE["path"]
     if not path:
         return
     _RESULT.update(fields)
@@ -1821,7 +1830,7 @@ def run_janitor_update(args) -> int:
     ``keep_stash``, ``no_gateway_restart``, ``yes`` (ignored: the flow never prompts).
     Returns 0 updated, 1 failed, 2 refused, 130 cancelled.
     """
-    _RESULT.clear()
+    _claim_result_file()
     unsupported = _unsupported(args)
     if unsupported:
         _say(f"✗ `janitor update` no admite {', '.join(unsupported)}. "

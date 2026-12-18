@@ -24,9 +24,12 @@ value, and is reported; nothing is ever removed):
   never its ``model`` block, and Janitor's ``SOUL.md`` when the profile still has
   upstream's default one (one the user wrote is kept and reported).
 
-In a profile Janitor never set up, a default catalog plugin the engine turned on when it
-created the profile moves from ``plugins.enabled`` to ``plugins.disabled`` (still installed;
-owner, 2026-12-17). Upstream's skill pack, if a create copied it before Janitor reached the
+In a profile Janitor never set up, a default catalog plugin the engine turned on by itself
+moves from ``plugins.enabled`` to ``plugins.disabled`` (still installed; owner, 2026-12-17).
+Only the engine's own record says which: ``_default_plugins_installed`` in that profile's
+``config.yaml``. A plugin without that record (one the user turned on, as in an agent made
+with the pre-1.0 app, whose engine turned nothing on by itself) or one the left-core
+migration installed because the profile used the feature (``_left_core_installed``) stays on. Upstream's skill pack, if a create copied it before Janitor reached the
 profile, is only reported: ``janitor limpiar-skills`` (:mod:`janitor.limpiar_skills`) sends
 it to the trash when the user confirms.
 
@@ -158,24 +161,23 @@ def _seed_planner(home: Path) -> Callable:
 
 
 def _engine_defaults(config: dict) -> list[str]:
-    """The plugins upstream installs and turns on by itself in a new profile: the default ones of
-    the catalog (the four Janitor already refuses, those this profile's record says the engine
-    installed, ``_default_plugins_installed``, and any the on-disk catalog cache marks default,
-    read without network)."""
-    from hermes_cli.plugin_catalog import load_catalog_cached
+    """The plugins the engine installed and turned on by itself in this profile: those its default-plugin
+    installer recorded, ``_default_plugins_installed``. Never one the left-core migration recorded,
+    ``_left_core_installed``: that one was installed because the profile used the feature. Without the
+    record there is nothing to attribute to the engine."""
+    def recorded(key: str) -> list[str]:
+        names = config.get(key)
+        return [str(n) for n in names] if isinstance(names, list) else []
 
-    from janitor.migrations import v3
-
-    recorded = config.get("_default_plugins_installed")
-    names = [*v3.REFUSED_PLUGINS, *(str(n) for n in (recorded if isinstance(recorded, list) else ()))]
-    names += [entry.name for entry in load_catalog_cached() or () if getattr(entry, "default", False)]
-    return [n for i, n in enumerate(names) if n != "janitor" and n not in names[:i]]
+    used = set(recorded("_left_core_installed"))
+    names = [n for n in recorded("_default_plugins_installed") if n != "janitor" and n not in used]
+    return [n for i, n in enumerate(names) if n not in names[:i]]
 
 
 def _plan_engine_defaults_off(config: dict, plan_home, steps: list, home: Path) -> None:
-    """In a profile Janitor never set up, a default plugin in ``plugins.enabled`` was turned on by the
-    engine when it created the profile, not by the user: it moves to ``plugins.disabled`` (owner,
-    2026-12-17). Nothing is uninstalled."""
+    """In a profile Janitor never set up, a plugin in ``plugins.enabled`` that the engine's record says
+    it installed (:func:`_engine_defaults`) was turned on by the engine, not by the user: it moves to
+    ``plugins.disabled`` (owner, 2026-12-17). Nothing is uninstalled."""
     from janitor.migrations import v3
     from janitor.migrations import yaml_edit
     from janitor.migrations.yaml_edit import ExtendList, ReplaceList
@@ -193,8 +195,8 @@ def _plan_engine_defaults_off(config: dict, plan_home, steps: list, home: Path) 
     labels = [v3.PLUGIN_LABELS.get(n, n) for n in moving]
     plan_home.kept[:] = [k for k in plan_home.kept if not any(k.startswith(f"{label} {v3.KEPT_PLUGIN}")
                                                                for label in labels)]
-    message = (f"plugins: {', '.join(moving)} pasan a plugins.disabled. Los encendió el motor al crear el "
-               "agente, no tú; siguen instalados. Para reactivar uno: "
+    message = (f"plugins: {', '.join(moving)} pasan a plugins.disabled. Los encendió el motor por su cuenta "
+               "(así consta en su registro de plugins por defecto), no tú; siguen instalados. Para reactivar uno: "
                f"janitor -p {home.name} plugins enable <nombre>")
     steps.append((ReplaceList(("plugins", "enabled"), tuple(n for n in enabled if n not in moving)), [message]))
     add = tuple(n for n in moving if n not in (disabled or []))

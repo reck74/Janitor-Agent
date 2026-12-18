@@ -119,8 +119,16 @@ function Test-JanitorFresh([string]$Path) {
     return (Get-Item -LiteralPath $Path).LastWriteTimeUtc -gt $script:JanitorRunStartedUtc
 }
 
+# The engine has run: what it hands to the processes started after it (the gateways
+# relaunched, a later chat /update) must not name this request's result file
+# (janitor-app.sh unsets it too). $script:JanitorResultFile keeps the path for reading.
+function Clear-JanitorRunEnv {
+    Remove-Item -LiteralPath 'Env:JANITOR_UPDATE_RESULT_FILE' -ErrorAction SilentlyContinue
+}
+
 # The Spanish result of a `janitor update` that did not exit 0.
 function Get-JanitorEngineMessage([int]$Code, $Output, [bool]$GatewayMode) {
+    Clear-JanitorRunEnv
     $committed = $false
     $ended = ''
     $reason = ''
