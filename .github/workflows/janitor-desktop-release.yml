@@ -517,7 +517,7 @@ jobs:
                 -RedirectStandardOutput "$diag\stdout-$tag.txt" -RedirectStandardError "$diag\stderr-$tag.txt" -PassThru
             } catch { Note 'estado.txt' "Start-Process ${tag}: $_"; return }
             Start-Sleep -Seconds 20
-            Note 'estado.txt' "=== $tag: pid $($p.Id), exited after 20 s: $($p.HasExited)"
+            Note 'estado.txt' "=== ${tag}: pid $($p.Id), exited after 20 s: $($p.HasExited)"
             if ($p.HasExited) { Note 'estado.txt' ("exit code: {0} (0x{0:X8})" -f $p.ExitCode) }
             Note 'estado.txt' (Get-Process -Name Janitor -ErrorAction SilentlyContinue | Select-Object Id, MainWindowTitle, Responding | Format-Table -AutoSize | Out-String)
             if (-not $p.HasExited) { Read-Windows $p.Id $tag }
