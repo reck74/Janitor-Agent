@@ -179,16 +179,20 @@ jobs:
       CSC_FOR_PULL_REQUEST: 'true'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-      - name: Set up the locked Node toolchain (and, on Linux, the engine's Python)
+      - name: Set up the locked Node toolchain (and Python on Linux and macOS)
         # Upstream's setup-pm: the Node, npm and pnpm pinned in pm/lock.json
         # (the root package.json refuses npm and any other pnpm) and pnpm's
-        # store cache. The build itself runs no Python; the overlay tests do on
-        # Linux only (palette.test.mjs reads hermes_cli.commands, which needs
-        # ruamel.yaml; elsewhere those tests skip), so Linux also gets the
-        # engine's test environment, exported as HERMES_PYTHON.
+        # store cache. Python, exported as HERMES_PYTHON:
+        # - macOS: upstream's dmg packaging prepares its dmgbuild through pm with
+        #   that interpreter (prepare-dmgbuild.mjs -> scripts/build/python.mjs,
+        #   which refuses to run without HERMES_PYTHON); PM's bare Python is enough.
+        # - Linux: the overlay tests read the engine (palette.test.mjs imports
+        #   hermes_cli.commands, which needs ruamel.yaml), so the engine's test
+        #   environment. Elsewhere those tests skip.
+        # Windows' NSIS route (build.mjs packageNsis) runs no Python.
         uses: ./.github/actions/setup-pm
         with:
-          toolchain: ${{ runner.os == 'Linux' && 'all' || 'node' }}
+          toolchain: ${{ runner.os == 'Windows' && 'node' || 'all' }}
           extras: ${{ runner.os == 'Linux' && '[]' || '' }}
           test-environment: ${{ runner.os == 'Linux' && 'true' || 'false' }}
       - name: X11 headers for the HUD helper (Linux)

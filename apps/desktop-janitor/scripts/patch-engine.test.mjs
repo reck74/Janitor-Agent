@@ -158,6 +158,10 @@ test('a build killed with SIGKILL is restored by --restore and by the next build
   const before = snapshot(appDir)
   const engine = pathToFileURL(path.join(HERE, 'build.mjs')).href
   const patches = pathToFileURL(path.join(HERE, 'brand-patches.mjs')).href
+  // The patch ids go through a file: hundreds of them overflow Windows' 32 767-character
+  // command line, and the child then never starts (ENAMETOOLONG).
+  const idsFile = path.join(appDir, '..', `${path.basename(appDir)}-ids.json`)
+  fs.writeFileSync(idsFile, JSON.stringify(enginePatches().map(p => p.id)))
 
   const crash = () =>
     spawnSync(
@@ -165,9 +169,10 @@ test('a build killed with SIGKILL is restored by --restore and by the next build
       [
         '--input-type=module',
         '-e',
-        `const { applyOverlay } = await import(${JSON.stringify(engine)});
+        `const fs = await import('node:fs');
+         const { applyOverlay } = await import(${JSON.stringify(engine)});
          const { allPatches } = await import(${JSON.stringify(patches)});
-         const ids = new Set(${JSON.stringify(enginePatches().map(p => p.id))});
+         const ids = new Set(JSON.parse(fs.readFileSync(${JSON.stringify(idsFile)}, 'utf8')));
          applyOverlay(${JSON.stringify(appDir)}, undefined, { patches: allPatches().filter(p => ids.has(p.id)) });
          process.kill(process.pid, 'SIGKILL')`
       ],
@@ -175,6 +180,7 @@ test('a build killed with SIGKILL is restored by --restore and by the next build
     )
 
   const first = crash()
+  assert.equal(first.error, undefined, String(first.error))
   // Windows has no signals: process.kill(pid, 'SIGKILL') terminates the
   // process with exit code 1 and the parent sees no signal.
   if (process.platform === 'win32') assert.equal(first.status, 1, first.stderr)
@@ -194,6 +200,7 @@ test('a build killed with SIGKILL is restored by --restore and by the next build
   restore()
   assert.deepEqual(snapshot(appDir), before)
   fs.rmSync(appDir, { recursive: true, force: true })
+  fs.rmSync(idsFile, { force: true })
 })
 
 test('a journal held by a live build is not touched', () => {
