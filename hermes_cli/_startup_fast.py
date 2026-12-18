@@ -252,11 +252,10 @@ def print_fast_version_info(*, check_updates: bool = True) -> None:
 
         print(format_banner_version_label())
     except Exception:
-        from hermes_cli import __release_date__
         from hermes_cli.version_info import get_version_info
         from janitor_version import display_version  # JANITOR: banner
 
-        print(f"THE JANITOR v{display_version(get_version_info().derived_version)} ({__release_date__})")  # JANITOR: banner
+        print(f"THE JANITOR v{display_version(get_version_info().derived_version)}")  # JANITOR: banner (no upstream release date)
     print(_version_text("install_dir", "Install directory: {path}", path=project_root_str()))  # JANITOR: runtime-copy
     # Authoritative resolver first (code-scoped stamp → managed → nix → git → pip; also self-heals
     # poisoned shared-home 'docker' stamps); cheap stdlib stamp probe only if it fails.

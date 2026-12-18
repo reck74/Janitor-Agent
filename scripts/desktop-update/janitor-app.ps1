@@ -145,6 +145,9 @@ function Get-JanitorEngineMessage([int]$Code, $Output, [bool]$GatewayMode) {
         $detail = Get-JanitorText ' \u00daltimo mensaje del motor: {0}' @($line)
     }
     Write-HandoffLog "JANITOR: engine exit $Code, committed=$committed, exit file=$ended"
+    if ($Code -eq 2 -and $reason -eq 'not_published') {
+        return (Get-JanitorText 'No se actualiz\u00f3: la versi\u00f3n que trae la app todav\u00eda no est\u00e1 publicada en el canal de Janitor. No se cambi\u00f3 nada; vuelve a intentarlo m\u00e1s tarde.{0}' @($detail))
+    }
     if ($Code -eq 2 -and $reason -eq 'unsupported') {
         return (Get-JanitorText 'No se actualiz\u00f3: el motor no admite la petici\u00f3n de actualizaci\u00f3n que le hizo la app (salida 2).{0}' @($detail))
     }

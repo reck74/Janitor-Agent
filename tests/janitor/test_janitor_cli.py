@@ -756,3 +756,29 @@ class TestStartDuringAnUpdate:
         janitor_cli._warn_unfinished_update(["janitor"], root, limit=0.1)
 
         assert "quedó a medias" in capsys.readouterr().err
+
+
+class TestVersionLabel:
+    """`janitor --version` on v1.0.4 never shows the upstream release date (upstream's, not
+    this build's) nor `upstream <origin/main>` (the fork's main as of the clone)."""
+
+    def test_the_label_shows_neither_upstreams_date_nor_an_upstream_sha(self):
+        from hermes_cli import __release_date__
+        from hermes_cli.banner import format_banner_version_label
+
+        label = format_banner_version_label()
+
+        assert label.startswith("THE JANITOR v")
+        assert __release_date__ not in label and "upstream" not in label
+
+    def test_the_fallback_label_has_no_upstream_date_either(self, monkeypatch, capsys):
+        from hermes_cli import __release_date__, _startup_fast, banner
+
+        def broken():
+            raise RuntimeError("roto")
+
+        monkeypatch.setattr(banner, "format_banner_version_label", broken)
+        _startup_fast.print_fast_version_info(check_updates=False)
+
+        first = capsys.readouterr().out.splitlines()[0]
+        assert first.startswith("THE JANITOR v") and __release_date__ not in first

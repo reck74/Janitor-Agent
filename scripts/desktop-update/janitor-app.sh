@@ -289,6 +289,8 @@ janitor_engine_outcome() {
   FINAL_CODE="$CODE"
   if [ "$CODE" -eq 0 ]; then
     FINAL_MSG="Actualización completa."
+  elif [ "$CODE" -eq 2 ] && [ "$reason" = not_published ]; then
+    FINAL_MSG="No se actualizó: la versión que trae la app todavía no está publicada en el canal de Janitor. No se cambió nada; vuelve a intentarlo más tarde.$detail"
   elif [ "$CODE" -eq 2 ] && [ "$reason" = unsupported ]; then
     FINAL_MSG="No se actualizó: el motor no admite la petición de actualización que le hizo la app (salida 2).$detail"
   elif [ "$CODE" -eq 2 ]; then

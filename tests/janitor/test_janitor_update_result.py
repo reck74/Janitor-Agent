@@ -123,7 +123,7 @@ def test_a_commit_is_checked_against_the_channel_even_with_branch_main(repo, chi
     main_only = repo.publish("main-only.txt", "x\n", "main only", branch="main")
 
     assert update("--branch", "main", "--commit", main_only) == 2
-    assert update("--commit", main_only) == 1  # published only on main: not installed
+    assert update("--commit", main_only) == 2  # published only on main: refused, not installed
 
     assert children.calls == []
 

@@ -28,7 +28,7 @@ def test_a_commit_the_channel_never_published_changes_nothing(repo, children, ca
     before = repo.head()
     foreign = repo.publish("elsewhere.txt", "x\n", "elsewhere", branch="other")
 
-    assert update("--commit", foreign) == 1
+    assert update("--commit", foreign) == 2  # refused before anything changed (directive 13)
 
     assert repo.head() == before
     assert children.calls == []

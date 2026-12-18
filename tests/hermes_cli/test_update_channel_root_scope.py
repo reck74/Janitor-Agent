@@ -507,10 +507,11 @@ def test_banner_and_shared_metrics_read_root_channel_from_named_profile(official
         lambda: SimpleNamespace(branch="main", commit=env.installed_sha, commit_date=1700000000),
     )
 
-    # Root says main, the ignored worker record says stable: the banner shows main's upstream
-    # label, which neither the profile record nor an omitted label would produce.
+    # Root says main, the ignored worker record says stable: the banner shows main's label,
+    # which the profile record would not produce. JANITOR: on main the label names the commit
+    # the install runs, never "upstream <origin/main>" (AGENTS.md directive #12, touchpoint banner).
     label = banner.format_banner_version_label()
-    assert label.endswith("· upstream abc1234")
+    assert "· stable" not in label and "upstream" not in label
 
     # Snapshot must report the root's "main", not the worker's "stable".
     fields = shared_metrics_install.install_v4_snapshot_fields({})

@@ -356,3 +356,11 @@ def test_without_keep_stash_local_edits_are_restored(checkout, tmp_path, monkeyp
     assert (checkout / "tracked.txt").read_text(encoding="utf-8") == "local edit\n"
     assert parked == []
     assert _git(checkout, "stash", "list") == ""
+
+
+@pytest.mark.platforms("linux")
+def test_a_commit_not_yet_published_is_told_as_such(tmp_path):
+    seen = run_posix_handoff(tmp_path, env={"JANITOR_TEST_CORE_EXIT": "2", "JANITOR_TEST_CORE_REASON": "not_published"})
+
+    message = seen["result"]["message"]
+    assert "todavía no está publicada" in message and "otra actualización" not in message, message

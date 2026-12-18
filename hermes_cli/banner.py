@@ -68,7 +68,7 @@ def _skin_color(key: str, fallback: str) -> str:
 
 # === ASCII Art & Branding ===
 
-from hermes_cli import __release_date__ as RELEASE_DATE
+from hermes_cli import __release_date__ as RELEASE_DATE  # noqa: F401  # JANITOR: banner (the label no longer shows upstream's date; kept for importers)
 from hermes_cli.version_info import get_version_info
 
 HERMES_AGENT_LOGO = """[bold #FFD700]██╗  ██╗███████╗██████╗ ███╗   ███╗███████╗███████╗       █████╗  ██████╗ ███████╗███╗   ██╗████████╗[/]
@@ -226,7 +226,7 @@ def format_banner_version_label() -> str:
             return f"{label} · installer"
         return label
 
-    base = f"THE JANITOR v{display_version(get_version_info().derived_version)} ({RELEASE_DATE})"  # JANITOR: banner
+    base = f"THE JANITOR v{display_version(get_version_info().derived_version)}"  # JANITOR: banner (upstream's release date is not this build's)
     from hermes_cli.config_backend import ConfigBackendUnavailable, user_config_ignored
     from hermes_cli.update_channel import read_channel_config, resolve_update_channel
 
@@ -239,14 +239,10 @@ def format_banner_version_label() -> str:
     if channel != "main":
         head = source_check._git_stdout(["rev-parse", "HEAD"], cwd=get_project_root())
         return f"{base} · {channel}" + (f" · local {head[:12]}" if head else "")
-    state = get_git_banner_state()
-    if not state:
-        return base
-    upstream, local = state["upstream"], state["local"]
-    ahead = int(state.get("ahead") or 0)
-    if ahead <= 0 or upstream == local:
-        return f"{base} · upstream {upstream}"
-    return f"{base} · upstream {upstream} · local {local} (+{ahead} carried {_plural(ahead, 'commit')})"
+    # JANITOR: banner — a Janitor checkout follows its `stable` branch; origin/main is the fork's
+    # main as of the clone, not upstream: name the commit this install runs, never "upstream <sha>".
+    head = source_check._git_stdout(["rev-parse", "HEAD"], cwd=get_project_root())  # JANITOR: banner
+    return f"{base} · local {head[:12]}" if head else base  # JANITOR: banner
 
 
 # === Non-blocking update check ===

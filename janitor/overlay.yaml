@@ -77,8 +77,11 @@ touchpoints:
       - tests/e2e/core/windows_update/test_fresh_install_update.py
       - tests/e2e/core/windows_update/test_paths_and_acls.py
     why: >-
-      Version label reads `THE JANITOR v<display_version>`; upstream tests
-      asserting the label follow AGENTS.md directive #12.
+      Version label reads `THE JANITOR v<display_version>`, without upstream's release date
+      (`hermes_cli.__release_date__` is upstream's, not this build's) and, on a git checkout
+      whose channel resolves to main, with `· local <HEAD>` instead of `· upstream
+      <origin/main>` (on a Janitor checkout origin/main is the fork's main as of the clone,
+      not upstream); upstream tests asserting the label follow AGENTS.md directive #12.
     verify: test:banner
     merge: reapply
     upstream_candidate: true

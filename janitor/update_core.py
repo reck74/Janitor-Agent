@@ -38,8 +38,10 @@ The sequence:
     app's updater in every mode); the commit point leaves ``.update_engine_committed``
     before it. A run refused by the lock leaves neither: they belong to the holder.
 
-Exit codes: 0 updated, 1 failed, 2 refused (another update holds the lock, or an
-unsupported mode), 130 cancelled.
+Exit codes: 0 updated, 1 failed, 2 refused before anything changed (another update holds
+the lock, an unsupported request, or a ``--commit`` the channel never published; the
+request's result file says which: ``locked``, ``unsupported``, ``not_published``), 130
+cancelled.
 """
 
 from __future__ import annotations
@@ -871,7 +873,34 @@ def _remove_created(root: Path, created: set[str]) -> None:
             _say(f"   ⚠ No se pudo quitar {path}: quedó de una reaplicación que no terminó.")
 
 
-def _apply_stashes(root: Path, shas: list[str]) -> bool:
+_CLASH_PATTERNS = (
+    re.compile(r"CONFLICT \([^)]*\): (?:Merge conflict in )?(.+)$"),
+    re.compile(r"^(.+) already exists, no checkout$"),
+)
+
+
+def _clashing_paths(output: str) -> list[str]:
+    """The files a failed ``git stash apply`` names: merge conflicts, untracked files in the
+    way, and the indented list after "would be overwritten"."""
+    found: list[str] = []
+    listing = False
+    for line in output.splitlines():
+        if "would be overwritten" in line:
+            listing = True
+            continue
+        if listing and line.startswith("\t"):
+            found.append(line.strip())
+            continue
+        listing = False
+        for pattern in _CLASH_PATTERNS:
+            match = pattern.search(line.strip())
+            if match:
+                found.append(match.group(1).strip())
+                break
+    return list(dict.fromkeys(found))
+
+
+def _apply_stashes(root: Path, shas: list[str], clashes: Optional[list[str]] = None) -> bool:
     """Re-apply the user's saved changes, oldest first, all or nothing.
 
     Runs only on a clean tree (the caller saved whatever was there in a stash of its own),
@@ -896,7 +925,10 @@ def _apply_stashes(root: Path, shas: list[str]) -> bool:
     created = {rel for sha in present for rel in _stash_untracked(root, sha)
                if not (root / rel).exists() and not (root / rel).is_symlink()}
     for sha in present:
-        if not _git_ok(root, "stash", "apply", sha):
+        applied = _git(root, "stash", "apply", sha)
+        if applied.returncode != 0:
+            if clashes is not None:
+                clashes.extend(_clashing_paths(f"{applied.stdout}\n{applied.stderr}"))
             # The tree was clean before the first apply and every stash is still saved:
             # the undo drops only what the applies wrote.
             _git(root, "reset", "--hard", "HEAD")
@@ -994,6 +1026,20 @@ def _gateway_restart_command(profile: Any) -> str:
     return f"janitor -p {profile} gateway restart"
 
 
+def _user_detail(error: str) -> list[str]:
+    """What the user reads of an engine error (the whole text is in the update log): its
+    first line without the raw output tail upstream appends to "exited N:" (cut at a fixed
+    length, it starts mid-path), the ``error:`` lines and the hint, with upstream's
+    ``hermes`` commands named as this install runs them (``janitor pm doctor`` works through
+    the launcher; no ``hermes`` command is on a Janitor install's PATH)."""
+    lines = [line.strip() for line in error.strip().splitlines() if line.strip()]
+    if not lines:
+        return []
+    first = re.sub(r"(exited \d+):\s.*$", r"\1", lines[0])
+    kept = [first] + [line for line in lines[1:] if line.startswith(("error:", "hint:"))][:5]
+    return [line.replace("`hermes ", "`janitor ") for line in kept]
+
+
 #: Time limits of the cleanup's steps (seconds): a hung step must not keep a rollback, or
 #: the gateways it would resume, waiting for ever.
 _CLEANUP_TIMEOUTS = {"state": 120, "sync": 1800, "probe": 300, "resume": 600}
@@ -1075,6 +1121,10 @@ class _Updater:
         self.moved = False
         self.contract_before: Optional[int] = None
         self.rollback_result: Optional[str] = None  # verified | code_only | failed
+        self.clashes: list[str] = []  # files the user's saved changes clash with
+        self.unapplied: list[str] = []  # stashes that stayed saved, oldest first
+        self.finishing = False  # this run finishes what a committed run left
+        self.refusal: Optional[str] = None  # why a request was refused before anything changed
         self.started = time.time()
         self._stash_count = 0
 
@@ -1214,6 +1264,10 @@ class _Updater:
             return self._resume_carried(0)
         target = self._target()
         if target is None:
+            if self.refusal:
+                # A request refused before anything changed (directive 13: 2, not a failure).
+                _record_result(reason=self.refusal)
+                return self._resume_carried(2)
             return self._resume_carried(1)
         head = _head(root)
         if head == target and not any(self.carried.values()):
@@ -1315,16 +1369,38 @@ class _Updater:
             self._save(pending="gateway_restart", stashes=[])
             return 1
         _clear_transaction(root)
-        if stash_failed or not _clear_incomplete_marker():
-            return 1
         version = _installed_version(root)
+        if stash_failed:
+            self._report_unapplied(target, version)
+            _clear_incomplete_marker()
+            return 1
+        if not _clear_incomplete_marker():
+            return 1
         _say()
+        if not (moving or self.finishing):
+            # Nothing moved: say what was checked, not that anything was updated.
+            shown = f" {version}" if version else ""
+            _say(f"✓ Ya estabas en la versión{shown} ({target[:10]}); comprobé la instalación y está en orden.")
+            return 0
         _say(f"{_SUCCESS_LINE}{f' a la versión {version}' if version else ''}.")
         _say("  Reinicia Janitor para usar la versión nueva.")
         notice = _app_update_notice(self.contract_before, root) if moving else None
         if notice:
             _say(notice)
         return 0
+
+    def _report_unapplied(self, target: str, version: Optional[str]) -> None:
+        """The closing of an update whose engine is installed but whose local changes clashed."""
+        shown = f"{version}, " if version else ""
+        _say()
+        _say(f"✗ El motor ya está en la versión nueva ({shown}commit {target[:10]}), pero tus cambios "
+             "locales no se reaplicaron.")
+        if self.clashes:
+            _say(f"  Chocan con la versión nueva en: {', '.join(self.clashes)}.")
+        _say("  No están en el disco: siguen guardados, ninguno se perdió. Para recuperarlos:")
+        for sha in self.unapplied:
+            ref = _stash_ref_of(self.root, sha)
+            _say(f"    cd {self.root} && git stash apply {sha}" + (f"   (guardado en {ref})" if ref else ""))
 
     # -- steps ---------------------------------------------------------------
 
@@ -1333,6 +1409,7 @@ class _Updater:
         if self.commit:
             if not _commit_published(root, self.branch, self.commit):
                 _say(_COMMIT_NOT_PUBLISHED_MESSAGE.format(short=self.commit[:10], branch=self.branch))
+                self.refusal = "not_published"
                 return None
             head = _head(root)
             if head != self.commit and _git_ok(root, "merge-base", "--is-ancestor", self.commit, "HEAD"):
@@ -1466,8 +1543,11 @@ class _Updater:
     def _report_failure(self, result: dict) -> None:
         step = result.get("failed_step") or ""
         _say(_FAILED_STEP_MESSAGES.get(step, "✗ Falló un paso de la actualización."))
-        if result.get("error"):
-            _say(f"  {_DETAIL_PREFIX}{result['error']}")
+        detail = _user_detail(result.get("error") or "")
+        if detail:
+            _say(f"  {_DETAIL_PREFIX}{detail[0]}")
+            for line in detail[1:]:
+                _say(f"    {line}")
         _say(f"  Registro completo: {_update_log()}")
 
     # -- rollback ------------------------------------------------------------
@@ -1621,6 +1701,7 @@ class _Updater:
             _say("  Revísalo o bórralo y vuelve a ejecutar `janitor update`.")
             return 1
         _say("→ Una actualización anterior quedó a medias: se resuelve antes de seguir.")
+        self.finishing = tx.get("phase") == _COMMITTED
         if tx.get("phase") in (_COMMITTED, "resume_pending"):
             # Committed: finish what it left. resume_pending: its rollback is done, only the
             # gateways it paused are still down; this run resumes them on its way out.
@@ -1657,7 +1738,10 @@ class _Updater:
             self._save(stashes=[])
             return False
         self._guard_tree()  # edits made while the update ran are saved first, never reset away
-        failed = not _apply_stashes(self.root, list(reversed(self.tx["stashes"])))
+        shas = list(reversed(self.tx["stashes"]))
+        failed = not _apply_stashes(self.root, shas, self.clashes)
+        if failed:
+            self.unapplied = shas
         self._save(stashes=[])
         return failed
 
@@ -1670,8 +1754,10 @@ class _Updater:
                                         "gateway_mode": self.gateway_mode}, dependencies=True,
                              timeout=_CLEANUP_TIMEOUTS["resume"])
         if result.get("ok"):
+            paused = self.tx.get("paused") or []
             self._save(gateway=None, paused=[])
-            _say("  ▶ Gateways reanudados.")
+            if paused:
+                _say(f"  ▶ Gateways reanudados: {len(paused)}.")
             return
         # The token stays in the transaction: the next `janitor update` resumes them.
         _say("  ⚠ No se pudieron reanudar los gateways pausados; el próximo `janitor update` lo reintenta.")
@@ -1682,9 +1768,11 @@ class _Updater:
     def _restart(self) -> bool:
         assert self.tx is not None  # recorded by _begin (or _resolve_pending) before any step
         if self.no_restart:
-            _say("→ Los gateways no se reinician (--no-gateway-restart).")
+            if self.moved:
+                _say("→ Los gateways no se reinician (--no-gateway-restart).")
             return True
-        _say("→ Reanudando los gateways con el código nuevo...")
+        if self.moved or self.tx.get("paused"):
+            _say("→ Reanudando los gateways con el código nuevo...")
         result = self._child("resume", {"token": self.tx.get("gateway"), "paused": self.tx.get("paused") or [],
                                         "restart_fleet": self.moved, "check_stale": not self.moved,
                                         "gateway_mode": self.gateway_mode}, dependencies=True)
