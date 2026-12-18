@@ -267,7 +267,10 @@ def test_fresh_home_gets_no_refused_default_plugin_but_keeps_lazy_downloads(home
     monkeypatch.delenv("HERMES_DISABLE_LAZY_INSTALLS", raising=False)
     refused = set(config["plugins"].get("disabled") or [])
     defaults = _intree_default_plugins()
-    assert refused and {e.name for e in defaults} <= refused
+    # Every known default is refused but `google` (the Gemini provider; owner, 2026-12-18): it is not
+    # downloaded either (the pass below), and the left-core migration installs it, on, for a Gemini user.
+    assert refused and {e.name for e in defaults} - {"google"} <= refused
+    assert "google" not in refused
     assert config["plugins"]["install_defaults"] is False
     assert config["plugins"]["auto_update_check_hours"] == 0
     nueva = dataclasses.replace(defaults[0], name="un-plugin-por-defecto-nuevo")

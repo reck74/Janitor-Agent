@@ -267,6 +267,80 @@ def check_runtime_copy(tmp_path):
 
 
 
+def check_left_core_copy(tmp_path):
+    """The left-core migration's hints name `janitor` and speak Spanish with Janitor's catalog (the
+    command they print exists: the launcher passes `plugins install|enable` to upstream); upstream's
+    catalog keeps every word, `hermes` included."""
+    import os
+    from pathlib import Path
+
+    from agent.i18n import reset_language_cache
+    from hermes_cli.left_core_migration import provider_install_hint
+    from hermes_cli.memory_provider_migration import kept_off_sentence
+    from janitor import locales
+
+    home = Path(os.environ["HERMES_HOME"])
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "config.yaml").write_text("display:\n  language: es\nplugins:\n  disabled: [google]\n",
+                                      encoding="utf-8")
+    saved = os.environ.pop(locales.ENV_VAR, None)
+    try:
+        reset_language_cache()
+        hint = provider_install_hint("gemini")
+        assert "moved out of core into the 'google' plugin: install it with `hermes " in hint, hint
+        assert hint.endswith(" plugins install google`."), hint
+        assert kept_off_sentence("google", home).startswith("plugins.disabled lists 'google', so it is installed")
+        os.environ[locales.ENV_VAR] = str(locales.build(tmp_path / "locales"))
+        reset_language_cache()
+        hint = provider_install_hint("gemini")
+        assert re.search(r"salió del núcleo al plugin 'google': instálalo con `janitor (-p \S+ )?plugins install "
+                         r"google`\.$", hint), hint
+        off = kept_off_sentence("google", home)
+        assert re.fullmatch(r"plugins\.disabled incluye 'google', así que está instalado pero apagado: actívalo con "
+                            r"`janitor (-p \S+ )?plugins enable google`\.", off), off
+        (home / "plugins" / "google").mkdir(parents=True)
+        (home / "plugins" / "google" / "plugin.yaml").write_text("name: google\nkind: model-provider\n")
+        hint = provider_install_hint("gemini")
+        assert "que está instalado pero apagado: actívalo con `janitor " in hint and "hermes" not in hint, hint
+    finally:
+        os.environ.pop(locales.ENV_VAR, None)
+        if saved is not None:
+            os.environ[locales.ENV_VAR] = saved
+        reset_language_cache()
+
+
+def check_left_core_provider_recheck(tmp_path, monkeypatch):
+    """A process that already tried a home tries again on the next resolution of a left-core provider once
+    the home's settings changed (the user picked Gemini while the gateway ran); unchanged, it does not."""
+    import os
+    from pathlib import Path
+
+    from hermes_cli.left_core_migration import migrate
+
+    home = Path(os.environ["HERMES_HOME"])
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "config.yaml").write_text("model:\n  provider: minimax\n", encoding="utf-8")
+    tries: list[str] = []
+    monkeypatch.setattr(migrate, "_attempted", set())
+    monkeypatch.setattr(migrate, "_attempted_with", {})
+    real = migrate.recover_at_startup
+
+    def counted(**kw):
+        tries.append("try")
+        return real(**kw)
+
+    monkeypatch.setattr(migrate, "recover_at_startup", counted)
+    monkeypatch.setattr(migrate, "_pending", lambda *_a, **_k: [])  # no install: only whether it tries
+    migrate.recover_at_startup()
+    assert tries == ["try"]
+    (home / "config.yaml").write_text("model:\n  provider: gemini\n", encoding="utf-8")
+    (home / ".env").write_text("GEMINI_API_KEY=AIzaFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKE12\n", encoding="utf-8")
+    migrate.recover_for_provider("gemini")
+    assert tries == ["try", "try"]
+    migrate.recover_for_provider("gemini")  # same settings: no new attempt
+    assert tries == ["try", "try"]
+
+
 def check_dashboard_update_janitor():
     """The panel's update button never runs upstream's `hermes update` on a Janitor checkout."""
     import tempfile
@@ -429,6 +503,8 @@ CHECKS = {
     "agents-md-fork-block": check_agents_md_fork_block,
     "backend-user-copy": check_backend_user_copy,
     "runtime-copy": check_runtime_copy,
+    "left-core-copy": check_left_core_copy,
+    "left-core-provider-recheck": check_left_core_provider_recheck,
     "version": check_version,
     "packaging": check_packaging,
     "banner": check_banner,
@@ -469,10 +545,10 @@ def test_touchpoint_contract(check_id, capsys, tmp_path, monkeypatch):
     if check is check_banner:
         check(capsys)
     elif check in (check_install_sh, check_desktop_update_posix, check_desktop_update_ui, check_backend_user_copy,
-                   check_runtime_copy, check_install_ps1,
+                   check_runtime_copy, check_left_core_copy, check_install_ps1,
                    check_desktop_update_windows, check_plugin_skill_offer_gate, check_default_plugins_off):
         check(tmp_path)
-    elif check is check_profile_create_hooks:
+    elif check in (check_profile_create_hooks, check_left_core_provider_recheck):
         check(tmp_path, monkeypatch)
     else:
         check()

@@ -63,7 +63,10 @@ def recover_for_provider(name: Optional[str]) -> None:
     if feature is not None and say is not None:
         for message in _claim_notices(home):
             say(message)
-    if hermes_home_key(home) in _attempted:  # this process already tried: skip the config/auth/.env reads
+    key = hermes_home_key(home)  # JANITOR: left-core-provider-recheck
+    # This process already tried with these settings: skip the config/auth reads. Settings changed since
+    # (the user picked this provider or added its key after boot) are tried again, as at agent start.
+    if key in _attempted and _attempted_with.get(key) == settings_fingerprint(home):  # JANITOR: left-core-provider-recheck
         return
     if feature is None:
         feature = _implicit_provider_feature(home, get_provider_profile)
@@ -376,8 +379,11 @@ def _say_post_split(home: Path, feature: LeftCoreFeature, *, say: Callable[[str]
     if plugin_present(feature.plugin, home) or (backoff and _failed_recently(home, feature.plugin)):
         return
     _note_failure(home, feature.plugin)
-    say(_noticed(f"  ⚠ {feature.label} moved out of core into the '{feature.plugin}' plugin, which this profile "
-                 f"does not have, so it is off. Run `{_install_command(feature.plugin, home)}`.",
+    from agent.i18n import t_default  # JANITOR: left-core-copy
+    say(_noticed(t_default("runtime_copy.left_core.post_split",  # JANITOR: left-core-copy
+                           "  ⚠ {label} moved out of core into the '{plugin}' plugin, which this profile "
+                           "does not have, so it is off. Run `{command}`.", label=feature.label,
+                           plugin=feature.plugin, command=_install_command(feature.plugin, home)),
                  home, feature, process_env))
 
 
@@ -484,31 +490,40 @@ def _install_locked(home: Path, feature: LeftCoreFeature, *, install: Callable[[
         _placed(home, feature.plugin).touch()
     marker.unlink(missing_ok=True)  # the install returned: a refused tree's placed marker now governs
     default = _ships_by_default(feature)
+    from agent.i18n import t_default  # JANITOR: left-core-copy
+    words = {"label": feature.label, "plugin": feature.plugin, "unchanged": feature.unchanged,  # JANITOR: left-core-copy
+             "command": _install_command(feature.plugin, home)}  # JANITOR: left-core-copy
     if result.get("ok"):
         from hermes_cli.default_plugins import forget_unfinished
         _placed(home, feature.plugin).unlink(missing_ok=True)
         forget_unfinished(home, feature.plugin)  # under the installer lock: an interrupted default install of it is done
         _record_installed(home, feature)
         if result.get("kept_disabled"):
-            say(_noticed(f"  ⚠ {feature.label}: installed the '{feature.plugin}' plugin from the catalog "
-                         f"({feature.unchanged}), but {kept_off_sentence(feature.plugin, home)}",
+            say(_noticed(t_default("runtime_copy.left_core.installed_kept_off",  # JANITOR: left-core-copy
+                                   "  ⚠ {label}: installed the '{plugin}' plugin from the catalog "
+                                   "({unchanged}), but {kept_off}", **words,
+                                   kept_off=kept_off_sentence(feature.plugin, home)),
                          home, feature, process_env))
             return True
-        say(_noticed(f"  ✓ Installed the '{feature.plugin}' plugin from the catalog for {feature.label}, which this "
-                     f"profile is set up for ({feature.unchanged})." if default else
-                     f"  ✓ {feature.label} moved out of core — installed the '{feature.plugin}' plugin from the "
-                     f"catalog ({feature.unchanged}).", home, feature, process_env))
+        say(_noticed(t_default("runtime_copy.left_core.installed_default",  # JANITOR: left-core-copy
+                               "  ✓ Installed the '{plugin}' plugin from the catalog for {label}, which this "
+                               "profile is set up for ({unchanged}).", **words) if default else
+                     t_default("runtime_copy.left_core.installed_moved",  # JANITOR: left-core-copy
+                               "  ✓ {label} moved out of core — installed the '{plugin}' plugin from the "
+                               "catalog ({unchanged}).", **words), home, feature, process_env))
         return True
     if not result.get("raced"):  # an enable that only lost to other selection writers waits out no backoff
         _note_failure(home, feature.plugin)
     error = _first_cause(str(result.get("error") or ""))
     subject = (f"{feature.label} is set up in this profile, but its" if default
                else f"{feature.label} moved out of core and its")
-    say(_noticed(f"  ⚠ {subject} '{feature.plugin}' plugin could not be installed automatically: {error}. "
-                 f"Hermes retries at the next gateway start; `{_install_command(feature.plugin, home)}` installs "
-                 "it now." if feature.platform else
-                 f"  ⚠ {subject} '{feature.plugin}' plugin could not be installed automatically: {error}. "
-                 f"Run `{_install_command(feature.plugin, home)}`.", home, feature, process_env))
+    say(_noticed(t_default("runtime_copy.left_core.install_failed_platform",  # JANITOR: left-core-copy
+                           "  ⚠ {subject} '{plugin}' plugin could not be installed automatically: {error}. "
+                           "Hermes retries at the next gateway start; `{command}` installs "
+                           "it now.", **words, subject=subject, error=error) if feature.platform else
+                 t_default("runtime_copy.left_core.install_failed",  # JANITOR: left-core-copy
+                           "  ⚠ {subject} '{plugin}' plugin could not be installed automatically: {error}. "
+                           "Run `{command}`.", **words, subject=subject, error=error), home, feature, process_env))
     return False
 
 

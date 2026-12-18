@@ -68,7 +68,7 @@ def _skin_color(key: str, fallback: str) -> str:
 
 # === ASCII Art & Branding ===
 
-from hermes_cli import __release_date__ as RELEASE_DATE  # noqa: F401  # JANITOR: banner (the label no longer shows upstream's date; kept for importers)
+from hermes_cli import __release_date__ as RELEASE_DATE  # JANITOR: banner (the label no longer shows upstream's date; kept for importers)
 from hermes_cli.version_info import get_version_info
 
 HERMES_AGENT_LOGO = """[bold #FFD700]██╗  ██╗███████╗██████╗ ███╗   ███╗███████╗███████╗       █████╗  ██████╗ ███████╗███╗   ██╗████████╗[/]

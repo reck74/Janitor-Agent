@@ -166,6 +166,42 @@ touchpoints:
     merge: reapply
     upstream_candidate: true
 
+  - id: left-core-copy
+    files:
+      - hermes_cli/memory_provider_migration.py
+      - hermes_cli/left_core_migration/migrate.py
+      - hermes_cli/left_core_migration/hints.py
+    why: >-
+      Upstream's migration of features that left core into catalog plugins runs in Janitor
+      (owner, 2026-12-18, directive #8): it installs, at the catalog's pin, the plugin of a
+      feature the user already used. Its notices and install hints are English literals that
+      name `hermes`, a command a Janitor install does not have. `_profile_command` (the one
+      builder of every `hermes [-p <profile>] plugins install|enable|update <name>` those
+      notices print, memory providers included) takes the command name from the catalog key
+      `runtime_copy.cli_command` (`janitor` in Janitor's Spanish overlay), and the notices a
+      user of a moved feature reads (installed, installed but off, install failed, feature off,
+      the provider hints appended to «unknown provider») ask the catalog first through
+      `agent.i18n.t_default` (keys `runtime_copy.left_core.*`, janitor/locales/es.yaml), the
+      same mechanism as touchpoint runtime-copy. Without those keys the English prints byte
+      for byte. Every changed statement is marked `# JANITOR: left-core-copy`.
+    verify: test:left-core-copy
+    merge: reapply
+    upstream_candidate: true
+
+  - id: left-core-provider-recheck
+    files: [hermes_cli/left_core_migration/migrate.py]
+    why: >-
+      `recover_for_provider` (runtime resolution, before any agent exists) skipped a home this
+      process had already tried even when its config.yaml or .env changed since, although the
+      package promises a retry then (`recover_at_startup` already compares
+      `settings_fingerprint`). Upstream every home has the Gemini plugin by default; a Janitor
+      home gets it only when it uses Gemini (owner, 2026-12-18), so a user who picks Gemini while
+      the app's gateway runs hit «unknown provider» until a restart. The early return now also
+      requires the same fingerprint. Two marked lines.
+    verify: test:left-core-provider-recheck
+    merge: reapply
+    upstream_candidate: true
+
   - id: tui-branding-hook
     files:
       - ui-tui/src/theme.ts

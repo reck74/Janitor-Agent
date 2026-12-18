@@ -180,3 +180,20 @@ runtime_copy:
     update_behind: "Hay una actualización: vas {behind} cambio(s) por detrás. Ejecuta `janitor update`"
     up_to_date: "Al día"
     rollback: "Esta versión es más nueva que la publicada (v{version}): `janitor update` vuelve a ella"
+  # The command name in every install/enable hint of upstream's left-core and memory-provider
+  # migrations (hermes_cli/memory_provider_migration.py::_profile_command; touchpoint left-core-copy).
+  cli_command: "janitor"
+  # Notices of upstream's migration of features that left core into catalog plugins
+  # (hermes_cli/left_core_migration/; owner, 2026-12-18: allowed in Janitor). {command} already
+  # carries `janitor [-p <agente>] plugins …`.
+  left_core:
+    kept_off: "plugins.disabled incluye '{listed}', así que está instalado pero apagado: actívalo con `{enable}`."
+    installed_kept_off: "  ⚠ {label}: instalé el plugin '{plugin}' del catálogo (tus claves y ajustes siguen igual), pero {kept_off}"
+    installed_default: "  ✓ Instalé el plugin '{plugin}' del catálogo para {label}, que este agente ya usa (tus claves y ajustes siguen igual)."
+    installed_moved: "  ✓ {label} salió del núcleo: instalé el plugin '{plugin}' del catálogo (tus claves y ajustes siguen igual)."
+    install_failed_platform: "  ⚠ {label}: no pude instalar el plugin '{plugin}' por mi cuenta: {error}. Lo reintento en el próximo arranque del gateway; `{command}` lo instala ya."
+    install_failed: "  ⚠ {label}: no pude instalar el plugin '{plugin}' por mi cuenta: {error}. Ejecuta `{command}`."
+    post_split: "  ⚠ {label} salió del núcleo al plugin '{plugin}', que este agente no tiene, así que está apagado. Ejecuta `{command}`."
+    install_sentence: "{label} salió del núcleo al plugin '{plugin}': instálalo con `{command}`"
+    provider_disabled: "{label} salió del núcleo al plugin '{plugin}', que está instalado pero apagado: actívalo con `{command}`."
+    provider_load_failed: "{label} salió del núcleo al plugin '{plugin}', que está instalado pero no cargó{detail}: ejecuta `{command}` o mira `{logs}` para ver la causa."

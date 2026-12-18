@@ -29,7 +29,7 @@ from tests.janitor.skill_index import skill_index
 DONE = ".janitor-agente"
 _REGISTRAR_DE_VERDAD = getattr(__import__("hermes_cli.profile_provision", fromlist=["_"]),
                                "register_create_hook", None)
-REFUSED = ["hermes-mobile-app-connector", "google", "qqbot", "weixin"]
+REFUSED = ["hermes-mobile-app-connector", "qqbot", "weixin"]
 
 
 @pytest.fixture
@@ -152,10 +152,14 @@ def test_los_plugins_por_defecto_que_encendio_el_motor_se_apagan_sin_desinstalar
     {},  # un agente de la app anterior a 1.0: su motor no encendía nada por su cuenta y no dejó registro
     {"_left_core_installed": ["google"]},  # lo instaló la migración porque el agente usaba Gemini
     {"_left_core_installed": ["google"], "_default_plugins_installed": ["google"]},
+    # Lo puso el pase por defecto del motor, pero el agente usa Gemini (dueño, 2026-12-18): apagarlo lo
+    # dejaría sin proveedor, aunque la migración de upstream aún no lo haya registrado como suyo.
+    {"_default_plugins_installed": ["google"]},
 ])
 def test_sin_registro_del_motor_un_plugin_encendido_es_del_usuario_y_sigue_encendido(root, registro):
-    """Solo se apaga lo que el registro de plugins por defecto del motor dice que encendió él: un plugin
-    rechazado por la base (``google``) que el usuario encendió sigue encendido y no se anuncia apagado."""
+    """Solo se apaga lo que el registro de plugins por defecto del motor dice que encendió él, y nunca el
+    plugin de una función que el agente usa: ``google`` de un agente con Gemini sigue encendido y no se
+    anuncia apagado. ``google`` ya no es un plugin que la base rechace: no se informa de él."""
     perfil = root / "profiles" / "trabajo"
     perfil.mkdir(parents=True)
     _escribir(perfil, {"model": {"default": "gemini-2.5-pro", "provider": "gemini"},
@@ -170,22 +174,22 @@ def test_sin_registro_del_motor_un_plugin_encendido_es_del_usuario_y_sigue_encen
     assert "google" not in config["plugins"]["disabled"]
     assert {"hermes-mobile-app-connector", "qqbot", "weixin"} <= set(config["plugins"]["disabled"])
     assert "pasan a plugins.disabled" not in err and "Los encendió el motor" not in err
-    assert "google está en plugins.enabled y sigue encendido" in err
+    assert "google está en plugins.enabled" not in err
     assert (perfil / DONE).is_file()
 
 
 def test_en_un_agente_preparado_por_janitor_un_plugin_encendido_se_respeta_sin_atribuirlo(root):
     perfil = _crear("gemelo", clone_from="default", clone_config=True)
     config = _config(perfil)
-    config["plugins"]["enabled"].append("google")
-    config["plugins"]["disabled"].remove("google")
+    config["plugins"]["enabled"].append("qqbot")
+    config["plugins"]["disabled"].remove("qqbot")
     _escribir(perfil, config)
 
     _notes, err = _pasada(root)
 
-    assert "google" in _config(perfil)["plugins"]["enabled"]
-    assert "google está en plugins.enabled y sigue encendido" in err
-    assert "janitor -p gemelo plugins disable google" in err
+    assert "qqbot" in _config(perfil)["plugins"]["enabled"]
+    assert "qqbot está en plugins.enabled y sigue encendido" in err
+    assert "janitor -p gemelo plugins disable qqbot" in err
     assert "encendiste" not in err
 
 

@@ -14,7 +14,11 @@ home seeded before the Hermes v1.0.4 sync lacks what that seed added (plan
   plugin; an agent made from upstream's «Agentes» page is born without it), unless the user
   put it in ``plugins.disabled`` (reported);
 * ``plugins.disabled`` gains the default catalog plugins the base refuses (nothing is
-  removed from it); one the user lists in ``plugins.enabled`` is kept on and reported;
+  removed from it); one the user lists in ``plugins.enabled`` is kept on and reported.
+  ``google`` (the Gemini provider) is not refused (owner, 2026-12-18): upstream's
+  left-core migration installs it, at the catalog's pin, only into a home that uses
+  Gemini, and a ``plugins.disabled`` entry would leave that user without a provider;
+  a home that does not use Gemini never downloads it (``plugins.install_defaults: false``);
 * ``agent.disabled_toolsets`` gains ``catalog`` (the desktop chat's ``manage_catalog``, which
   searches and installs from upstream's Skills Hub and plugin catalog; directive #19, task
   F10-52) when it lacks it; nothing is removed from the list, and a value that is not a list
@@ -60,10 +64,9 @@ SETTINGS: tuple[tuple[tuple[str, ...], object], ...] = (
     (("plugins", "install_defaults"), False),
 )
 OWN_PLUGIN = "janitor"
-REFUSED_PLUGINS: tuple[str, ...] = ("hermes-mobile-app-connector", "google", "qqbot", "weixin")
+REFUSED_PLUGINS: tuple[str, ...] = ("hermes-mobile-app-connector", "qqbot", "weixin")
 PLUGIN_LABELS = {
     "hermes-mobile-app-connector": "el conector de la app móvil",
-    "google": "google",
     "qqbot": "qqbot",
     "weixin": "weixin",
 }

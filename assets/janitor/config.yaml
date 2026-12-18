@@ -79,13 +79,15 @@ plugins:
   # Google provider and the QQ and WeChat adapters), and the live catalog can add
   # more at any time. The base downloads no plugin (owner, 2026-12-14):
   # `install_defaults: false` (Janitor touchpoint `default-plugins-off`) turns that
-  # whole pass off, and the four known ones are also listed as disabled.
+  # whole pass off, and three of the four known ones are also listed as disabled.
+  # `google` (the Gemini provider) is not (owner, 2026-12-18): upstream's left-core
+  # migration installs it, at the catalog's pin, only into a home that uses Gemini,
+  # and leaves it on there; a home that never uses Gemini never downloads it.
   # `security.allow_lazy_installs` stays on: on-demand downloads still work, like
   # the browser the first time the agent browses (plan decision 2.10).
   install_defaults: false
   disabled:
     - hermes-mobile-app-connector
-    - google
     - qqbot
     - weixin
   # Catalog plugins Janitor installs (holographic, Honcho) stay at the commit

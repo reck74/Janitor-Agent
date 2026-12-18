@@ -176,7 +176,27 @@ def test_a_key_the_user_set_is_respected_whatever_its_value(home):
     assert config["plugins"]["enabled"] == ["janitor", "google", "qqbot"]
     assert config["plugins"]["disabled"] == ["weixin", "hermes-mobile-app-connector"]
     assert "nous.guest ya vale true" in report
-    assert "google está en plugins.enabled" in report and "qqbot está en plugins.enabled" in report
+    assert "qqbot está en plugins.enabled" in report
+    assert "google está" not in report  # not refused by the base (owner, 2026-12-18): nothing to report
+
+
+@pytest.mark.parametrize("model", ["  provider: gemini\n  default: gemini-2.5-pro\n", "  provider: minimax\n"])
+def test_google_is_never_refused_so_a_gemini_home_keeps_its_provider(home, model):
+    """Owner, 2026-12-18: the Gemini provider plugin (``google``) is off only while it is not used. v3
+    never lists it in ``plugins.disabled``: upstream's left-core migration installs it only into a home
+    that uses Gemini (and turns it on there), and ``plugins.install_defaults: false`` keeps it off every
+    other home's disk, so an entry would only leave a Gemini user, today or later, without a provider."""
+    path = home / "config.yaml"
+    path.write_text(f"_config_version: 30\nmodel:\n{model}plugins:\n  enabled:\n  - janitor\n", encoding="utf-8")
+    (home / ".env").write_text("GEMINI_API_KEY=AIzaFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKE12\n", encoding="utf-8")
+
+    report = _run(home)
+
+    plugins = _config(path)["plugins"]
+    assert "google" not in plugins["disabled"] and "google" not in plugins["enabled"]
+    assert plugins["disabled"] == ["hermes-mobile-app-connector", "qqbot", "weixin"]  # (d): still refused
+    assert plugins["install_defaults"] is False
+    assert "google" not in report.replace(str(home), "")
 
 
 def test_a_spelled_out_null_survives_and_counts_as_set(home):

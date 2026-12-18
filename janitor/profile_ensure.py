@@ -29,7 +29,8 @@ moves from ``plugins.enabled`` to ``plugins.disabled`` (still installed; owner, 
 Only the engine's own record says which: ``_default_plugins_installed`` in that profile's
 ``config.yaml``. A plugin without that record (one the user turned on, as in an agent made
 with the pre-1.0 app, whose engine turned nothing on by itself) or one the left-core
-migration installed because the profile used the feature (``_left_core_installed``) stays on. Upstream's skill pack, if a create copied it before Janitor reached the
+migration installed because the profile used the feature (``_left_core_installed``) stays on, and so
+does one whose feature the profile uses (``google`` with Gemini; owner, 2026-12-18). Upstream's skill pack, if a create copied it before Janitor reached the
 profile, is only reported: ``janitor limpiar-skills`` (:mod:`janitor.limpiar_skills`) sends
 it to the trash when the user confirms.
 
@@ -160,18 +161,34 @@ def _seed_planner(home: Path) -> Callable:
     return plan
 
 
-def _engine_defaults(config: dict) -> list[str]:
+def _engine_defaults(config: dict, home: Path) -> list[str]:
     """The plugins the engine installed and turned on by itself in this profile: those its default-plugin
     installer recorded, ``_default_plugins_installed``. Never one the left-core migration recorded,
-    ``_left_core_installed``: that one was installed because the profile used the feature. Without the
-    record there is nothing to attribute to the engine."""
+    ``_left_core_installed``: that one was installed because the profile used the feature. Nor one, other
+    than those the base refuses, whose left-core feature this profile uses (Gemini for ``google``; owner,
+    2026-12-18), even before that migration has recorded it: turning it off would leave the agent without
+    it. Without the record there is nothing to attribute to the engine."""
     def recorded(key: str) -> list[str]:
         names = config.get(key)
         return [str(n) for n in names] if isinstance(names, list) else []
 
     used = set(recorded("_left_core_installed"))
     names = [n for n in recorded("_default_plugins_installed") if n != "janitor" and n not in used]
-    return [n for i, n in enumerate(names) if n not in names[:i]]
+    names = [n for i, n in enumerate(names) if n not in names[:i]]
+    return [n for n in names if not _feature_used(n, home)]
+
+
+def _feature_used(plugin: str, home: Path) -> bool:
+    """``home`` uses the feature that left upstream's core into ``plugin`` (upstream's own read-only
+    predicate, ``hermes_cli.left_core_migration``; the profile's files only, never this process'
+    environment). Always false for a plugin the base refuses."""
+    from janitor.migrations import v3
+
+    if plugin in v3.REFUSED_PLUGINS:
+        return False
+    from hermes_cli.left_core_migration import LEFT_CORE, feature_in_use
+
+    return any(f.plugin == plugin and feature_in_use(f, home, process_env=False) for f in LEFT_CORE)
 
 
 def _plan_engine_defaults_off(config: dict, plan_home, steps: list, home: Path) -> None:
@@ -188,7 +205,7 @@ def _plan_engine_defaults_off(config: dict, plan_home, steps: list, home: Path) 
     disabled = plugins.get("disabled") if isinstance(plugins, dict) else None
     if not isinstance(enabled, list) or not isinstance(disabled, (list, type(None))):
         return
-    defaults = _engine_defaults(config)
+    defaults = _engine_defaults(config, home)
     moving = [n for n in enabled if n in defaults]
     if not moving:
         return

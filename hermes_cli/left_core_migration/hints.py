@@ -18,9 +18,12 @@ from hermes_cli.left_core_migration.rows import LeftCoreFeature
 
 
 def _install_sentence(feature: LeftCoreFeature, home: Optional[Path] = None) -> str:
+    from agent.i18n import t_default  # JANITOR: left-core-copy
     from hermes_constants import get_hermes_home
-    return (f"{feature.label} moved out of core into the '{feature.plugin}' plugin: install it with "
-            f"`{_install_command(feature.plugin, Path(home or get_hermes_home()))}`")
+    return t_default("runtime_copy.left_core.install_sentence",  # JANITOR: left-core-copy
+                     "{label} moved out of core into the '{plugin}' plugin: install it with `{command}`",
+                     label=feature.label, plugin=feature.plugin,
+                     command=_install_command(feature.plugin, Path(home or get_hermes_home())))
 
 
 def _platform_feature(platform: str) -> Optional[LeftCoreFeature]:
@@ -105,14 +108,20 @@ def provider_install_hint(name: str) -> str:
     if not plugin_present(feature.plugin, home):
         return f"{_install_sentence(feature)}."
     command = _install_command(feature.plugin, home)
+    from agent.i18n import t_default  # JANITOR: left-core-copy
     if _plugin_lists(home, feature.plugin)[1]:
-        return (f"{feature.label} moved out of core into the '{feature.plugin}' plugin, which is installed but "
-                f"disabled: run `{command.replace(' install ', ' enable ')}`.")
+        return t_default("runtime_copy.left_core.provider_disabled",  # JANITOR: left-core-copy
+                         "{label} moved out of core into the '{plugin}' plugin, which is installed but "
+                         "disabled: run `{command}`.", label=feature.label, plugin=feature.plugin,
+                         command=command.replace(' install ', ' enable '))
     # A model-provider plugin loads without plugins.enabled: present, not disabled and no profile = its load failed.
     error = _load_error(feature)
-    return (f"{feature.label} moved out of core into the '{feature.plugin}' plugin, which is installed but failed "
-            f"to load{f' ({error})' if error else ''}: run `{command.replace(' install ', ' update ')}`, or "
-            f"see `hermes logs` for the cause.")
+    return t_default("runtime_copy.left_core.provider_load_failed",  # JANITOR: left-core-copy
+                     "{label} moved out of core into the '{plugin}' plugin, which is installed but failed "
+                     "to load{detail}: run `{command}`, or see `{logs}` for the cause.", label=feature.label,
+                     plugin=feature.plugin, detail=f' ({error})' if error else '',
+                     command=command.replace(' install ', ' update '),
+                     logs=t_default("runtime_copy.cli_command", "hermes") + " logs")  # JANITOR: left-core-copy
 
 
 def _load_error(feature: LeftCoreFeature) -> str:

@@ -224,12 +224,14 @@ def _profile_command(command: str, home: Path) -> str:
     """``hermes <command>`` aimed at *home*. ``-p`` is dropped only for the default home while no
     sticky profile is set: a bare command run from a shell targets the sticky profile, never the
     home of the agent (Desktop, gateway, ``hermes -p``) that printed it."""
+    from agent.i18n import t_default  # JANITOR: left-core-copy
     from hermes_cli.profiles import get_active_profile
     from hermes_constants import profile_name_for_home
+    cli = t_default("runtime_copy.cli_command", "hermes")  # JANITOR: left-core-copy
     profile = profile_name_for_home(home)
     if profile is None or (profile == "default" and get_active_profile() == "default"):
-        return f"hermes {command}"
-    return f"hermes -p {profile} {command}"
+        return f"{cli} {command}"  # JANITOR: left-core-copy
+    return f"{cli} -p {profile} {command}"  # JANITOR: left-core-copy
 
 
 def kept_off_sentence(name: str, home: Path) -> str:
@@ -241,7 +243,10 @@ def kept_off_sentence(name: str, home: Path) -> str:
     disabled = ((read_home_selection(home) or {}).get("plugins") or {}).get("disabled") or ()
     listed = next((str(n) for n in disabled if str(n) in _plugin_aliases(name, entries=[])), name)
     enable = _install_command(name, home).replace(" plugins install ", " plugins enable ")
-    return f"plugins.disabled lists '{listed}', so it is installed but off: run `{enable}` to turn it on."
+    from agent.i18n import t_default  # JANITOR: left-core-copy
+    return t_default("runtime_copy.left_core.kept_off",  # JANITOR: left-core-copy
+                     "plugins.disabled lists '{listed}', so it is installed but off: run `{enable}` to turn it on.",
+                     listed=listed, enable=enable)
 
 
 def _install_pending(home: Path, name: str, *, install: Callable[[str], dict],
