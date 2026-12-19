@@ -9,6 +9,23 @@ retiró.
 
 ## Sin publicar
 
+## `0.21.5+janitor.7` — pendiente de etiqueta `v0.21.5-janitor.7`
+
+Versión de corte: la última de la línea `0.21.5`. Solo añade el freno.
+
+### Cambiado
+- `janitor update` (terminal, botón de la app y `/update` desde el chat) ya no
+  instala una versión publicada que exige reinstalar, como la siguiente, que
+  cambia el motor entero. Lo comprueba después de descargar y antes de tocar
+  nada, instala exactamente la versión que comprobó, sale con código 2 y
+  explica qué hacer: instalar la app nueva encima de esta y dejar que prepare
+  el motor (a una instalación antigua por terminal le dice cómo apartarla).
+  `janitor update --check` lo dice también. La app tampoco instala la app
+  nueva sola, deja de anunciar esa versión y en Windows vuelve a arrancar los
+  gateways. La reparación desde la app (`install.sh`, `install.ps1`) tampoco
+  la instala. Una versión lo declara con `install_line` en
+  `janitor/desktop-compat.json`.
+
 ## `0.21.5+janitor.6` — etiqueta `v0.21.5-janitor.6` (2026-12-12)
 
 ### Añadido

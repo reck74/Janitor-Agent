@@ -1636,6 +1636,11 @@ try {
     if ($janitorCheckout) { $updateArgs = @("-m", "janitor.cli", "update", "--yes") + $gatewayArg + $janitorBranchArgs + @("--keep-stash") }
     # JANITOR: a remote-served Desktop owns no local gateway: janitor update must not restart running ones either.
     if ($janitorCheckout -and $NoGateway) { $updateArgs += "--no-gateway-restart" }
+    # JANITOR: F10-35: the core writes this file only when the published release needs a
+    # JANITOR: reinstall (the signal for that refusal; its exit 2 alone is not). The app reads it
+    # JANITOR: to stop offering the same target on its own (brand/app-update.mjs).
+    $janitorVerdictFile = Join-Path (Join-Path $HermesHome "desktop-update") "reinstalar.json"  # JANITOR:
+    if ($janitorCheckout) { Remove-Item -LiteralPath $janitorVerdictFile -Force -ErrorAction SilentlyContinue; $updateArgs += @("--verdict-file", $janitorVerdictFile) }  # JANITOR:
     # --keep-stash: never re-apply local source edits after the update (they
     # stay parked in git stash). Probe --help first: the flag ships with newer
     # backends and an unknown flag would abort argparse with exit 2, which
@@ -1730,6 +1735,15 @@ try {
         }
     }
 
+    # JANITOR: F10-35: a release that needs a reinstall changed nothing, but the app stopped every
+    # JANITOR: gateway before handing off: they come back, or Telegram stays dead after the notice.
+    $janitorReinstall = $janitorCheckout -and $res.Code -eq 2 -and (Test-Path -LiteralPath $janitorVerdictFile)  # JANITOR:
+    $janitorGatewayNote = ""  # JANITOR:
+    if ($janitorReinstall -and -not $NoGateway) {  # JANITOR:
+        $gatewayRestart = Invoke-HermesStep $pythonExe $janitorGatewayArgs "gateway restart"  # JANITOR:
+        if ($gatewayRestart.Code -ne 0) { $janitorGatewayNote = (Get-JanitorText " Los gateways de mensajer\u00eda no volvieron a arrancar: ejecuta ``janitor gateway start --all`` en un terminal.") }  # JANITOR:
+    }  # JANITOR:
+
     if ($res.Code -eq 0 -and -not $desktopBuildFailed) {
         $finalCode = 0
         $finalMsg = (Get-JanitorText "Actualizaci\u00f3n completa.")  # JANITOR:
@@ -1741,6 +1755,8 @@ try {
         $finalMsg = (Get-JanitorText "La actualizaci\u00f3n fall\u00f3 (salida {0}). Ejecuta ``janitor debug share`` en un terminal para enviar un informe." @($res.Code))  # JANITOR:
         # JANITOR: exit 2 = `janitor update` refused because another live update holds the lock (directive 13).
         if ($janitorCheckout -and $res.Code -eq 2) { $finalMsg = (Get-JanitorText "No se actualiz\u00f3: ya hay otra actualizaci\u00f3n de Janitor en curso. Espera a que termine y vuelve a intentarlo.") }
+        # JANITOR: exit 2 with the verdict file is the refusal of a release that needs a reinstall (F10-35, janitor/update_core.py).
+        if ($janitorReinstall) { $finalMsg = (Get-JanitorText "Alto ah\u00ed: la versi\u00f3n publicada de Janitor exige reinstalar y no se instala encima de esta. No se cambi\u00f3 nada. Descarga la app nueva de {0}, ejecuta su instalador (se pone encima de esta) y \u00e1brela para que prepare el motor nuevo. No borres {1}: tu configuraci\u00f3n, tu memoria y tus sesiones siguen ah\u00ed.{2}" @("https://github.com/reck74/Janitor-Agent/releases/latest", $HermesHome, $janitorGatewayNote)) }  # JANITOR:
     }
     exit $finalCode
 } finally {

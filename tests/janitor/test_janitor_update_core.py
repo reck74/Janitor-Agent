@@ -22,6 +22,9 @@ import pytest
 import janitor.update_core as juc
 from janitor.release_channel import RELEASE_BRANCH
 
+# What `origin/<channel>` resolves to in the faked git (F10-35: resolved once, then pinned).
+CHANNEL_SHA = "c" * 40
+
 
 # ---------------------------------------------------------------------------
 # Helpers (mirror _make_update_side_effect from the official test file)
@@ -58,6 +61,10 @@ def _make_side_effect(
                     returncode=128,
                 )
             return SimpleNamespace(stdout="", stderr="", returncode=0)
+
+        if "rev-parse" in joined and "^{commit}" in joined:
+            # The channel's tip, resolved once after the fetch (F10-35).
+            return SimpleNamespace(stdout=f"{CHANNEL_SHA}\n", stderr="", returncode=0)
 
         if "rev-parse" in joined and "--abbrev-ref" in joined:
             return SimpleNamespace(
@@ -170,10 +177,10 @@ def test_ff_only_failure_falls_back_to_reset_hard_on_the_channel(monkeypatch, tm
     reset_calls = [c for c in recorded if "reset" in c and "--hard" in c]
     assert len(reset_calls) == 1
     # Windows prepends `-c windows.appendAtomically=false` before the
-    # subcommand; assert the invariant (a hard reset to origin/<channel>)
+    # subcommand; assert the invariant (a hard reset to the channel's tip)
     # without pinning platform-specific `-c` config flags.
     argv = reset_calls[0]
-    assert argv[argv.index("reset") :] == ["reset", "--hard", f"origin/{RELEASE_BRANCH}"]
+    assert argv[argv.index("reset") :] == ["reset", "--hard", CHANNEL_SHA]  # the tip resolved once after the fetch (F10-35)
     assert rc == 0  # fallback succeeded
 
 
@@ -333,6 +340,8 @@ def test_keyboard_interrupt_restores_stash_and_exits_130(monkeypatch, tmp_path):
     def raise_interrupt(cmd, **kwargs):
         if "rev-list" in " ".join(str(c) for c in cmd):
             raise KeyboardInterrupt()
+        if "^{commit}" in " ".join(str(c) for c in cmd):
+            return SimpleNamespace(returncode=0, stdout=f"{CHANNEL_SHA}\n", stderr="")
         return SimpleNamespace(returncode=0, stdout="0\n", stderr="")
 
     monkeypatch.setattr(juc.subprocess, "run", raise_interrupt)

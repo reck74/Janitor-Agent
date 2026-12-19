@@ -265,6 +265,120 @@ janitor_refuse_legacy_home() {  # JANITOR: legacy-home guard
     return 1
 }
 
+# JANITOR: install lines (F10-35, same rule as janitor/update_core.py
+# _published_install_line). This installer installs line 1 (0.21.5-janitor.N); a
+# tree with a top-level pm/ directory, or `install_line` above 1 in its
+# janitor/desktop-compat.json, belongs to a later line and is installed by the new
+# app only. Plain git, so it works on a checkout whose Python is broken (a repair).
+JANITOR_INSTALL_LINE=1
+JANITOR_EXIT_LATER_LINE=42  # the stage protocol shows janitor_later_line_message for it
+JANITOR_EXIT_UNREADABLE_LINE=43  # ... and janitor_unreadable_line_message for this one
+JANITOR_TARGET=""
+JANITOR_FRESH_CLONE=false  # set by clone_repo itself, never inherited from the environment
+JANITOR_REFUSAL="$JANITOR_EXIT_LATER_LINE"
+
+janitor_later_line_message() {
+    if [ "$(uname -s 2>/dev/null)" = Darwin ] && [ "$(uname -m 2>/dev/null)" = x86_64 ]; then
+        # Mac Intel: the next line publishes no app for it (owner decision, macOS x64 retired).
+        printf '%s' "Alto ahí: la versión publicada de Janitor exige reinstalar, y no existe para Mac Intel. No hay app nueva para este equipo. No toqué nada: te quedas en esta versión, que ya no recibe actualizaciones."
+        return 0
+    fi
+    printf '%s' "Alto ahí: la versión publicada de Janitor exige reinstalar y este instalador no sabe instalarla encima de lo que tienes. No toqué nada. Descarga la app nueva de https://github.com/reck74/Janitor-Agent/releases/latest, instálala encima de esta y ábrela: ella prepara el motor nuevo. No borres $HERMES_HOME."
+}
+
+janitor_unreadable_line_message() {
+    printf '%s' "No se pudo comprobar si la versión publicada se puede instalar encima de esta (su janitor/desktop-compat.json no se entiende). No toqué nada. Vuelve a intentarlo más tarde; si se repite, descarga la app nueva de https://github.com/reck74/Janitor-Agent/releases/latest."
+}
+
+# The tree at a commit-ish: 0 = this installer's line, 1 = a later line, 2 = cannot be
+# told (git cannot read it, or its compat file is not a JSON object with, if present, a
+# positive integer `install_line`). Strict like Python: BOM, "2", true, 0, -1, 2.0, 1.5
+# and broken JSON are unreadable -- unless a top-level pm/ already says "later line".
+janitor_install_line_of() {
+    local ref="$1" line=1 raw compact explicit=""
+    git cat-file -e "$ref^{tree}" 2>/dev/null || return 2
+    if git ls-tree --full-tree "$ref" -- pm 2>/dev/null | awk '$2 == "tree" { found = 1 } END { exit !found }'; then
+        line=2
+    fi
+    if git cat-file -e "$ref:janitor/desktop-compat.json" 2>/dev/null; then
+        raw="$(git cat-file -p "$ref:janitor/desktop-compat.json" 2>/dev/null; printf x)"
+        raw="${raw%x}"
+        compact="$(printf '%s' "$raw" | tr -d ' \t\r\n')"
+        case "$raw" in $'\xef\xbb\xbf'*) compact="" ;; esac  # a BOM: Python's json rejects it
+        case "$compact" in
+            "{"*"}") ;;
+            *) [ "$line" -gt "$JANITOR_INSTALL_LINE" ] && return 1; return 2 ;;
+        esac
+        case "$compact" in
+            *'"install_line":'*)
+                explicit="${compact#*\"install_line\":}"
+                explicit="${explicit%%[,\}]*}"
+                case "$explicit" in
+                    [1-9]|[1-9][0-9]|[1-9][0-9][0-9]|[1-9][0-9][0-9][0-9]) ;;
+                    [1-9][0-9][0-9][0-9][0-9]*) case "$explicit" in *[!0-9]*) explicit="" ;; *) explicit=99999 ;; esac ;;
+                    *) explicit="" ;;
+                esac
+                if [ -z "$explicit" ]; then
+                    [ "$line" -gt "$JANITOR_INSTALL_LINE" ] && return 1
+                    return 2
+                fi
+                [ "$explicit" -gt "$line" ] && line="$explicit"
+                ;;
+        esac
+    fi
+    [ "$line" -le "$JANITOR_INSTALL_LINE" ] && return 0
+    return 1
+}
+
+janitor_same_install_line() {  # commit-ish → 0 iff its tree is of this installer's line
+    janitor_install_line_of "$1"
+}
+
+# What a repair of an existing checkout moves to, read once after the fetch: the
+# channel's tip if it is of this line, else the commit the app pinned (--commit) if
+# that one is, else nothing (return 1, JANITOR_REFUSAL says why: the caller refuses
+# before anything moves). INSTALL_COMMIT is already validated (janitor_valid_commit).
+janitor_pick_target() {
+    local tip pinned verdict=2
+    tip="$(git rev-parse --verify --quiet "origin/$BRANCH^{commit}" 2>/dev/null)" || tip=""
+    if [ -n "$tip" ]; then
+        janitor_install_line_of "$tip"; verdict=$?
+        if [ "$verdict" -eq 0 ]; then JANITOR_TARGET="$tip"; return 0; fi
+    fi
+    JANITOR_REFUSAL="$JANITOR_EXIT_LATER_LINE"
+    [ "$verdict" -eq 2 ] && JANITOR_REFUSAL="$JANITOR_EXIT_UNREADABLE_LINE"
+    [ -n "$INSTALL_COMMIT" ] || return 1
+    git cat-file -e "$INSTALL_COMMIT^{commit}" 2>/dev/null || git fetch origin "$INSTALL_COMMIT" >/dev/null 2>&1 || return 1
+    pinned="$(git rev-parse --verify --quiet "$INSTALL_COMMIT^{commit}" 2>/dev/null)" || return 1
+    janitor_same_install_line "$pinned" || return 1
+    JANITOR_TARGET="$pinned"
+}
+
+# Exit (42 later line, 43 unreadable) unless the tree at $1 is of this line. Before
+# exiting, a fresh clone is removed (nothing of the user's is in it) and an existing
+# checkout goes back to where this run found it (JANITOR_START_SHA). Runs inside
+# clone_repo, in the checkout.
+janitor_refuse_unless_this_line() {
+    local verdict=0
+    janitor_install_line_of "$1" || verdict=$?
+    [ "$verdict" -eq 0 ] && return 0
+    if [ "$JANITOR_FRESH_CLONE" = true ]; then
+        cd / && rm -rf "$INSTALL_DIR"
+    elif [ -n "${JANITOR_START_SHA:-}" ]; then
+        git checkout -q -f --detach "$JANITOR_START_SHA" 2>/dev/null || true
+    fi
+    if [ "$verdict" -eq 2 ]; then
+        log_error "$(janitor_unreadable_line_message)"
+        exit "$JANITOR_EXIT_UNREADABLE_LINE"
+    fi
+    log_error "$(janitor_later_line_message)"
+    exit "$JANITOR_EXIT_LATER_LINE"
+}
+
+janitor_valid_commit() {  # upstream's own rule for --commit, applied before git ever sees it
+    [ -z "$INSTALL_COMMIT" ] || printf '%s' "$INSTALL_COMMIT" | grep -qE '^[0-9a-fA-F]{7,40}$'
+}
+
 json_escape() {
     # Enough for short installer status strings; avoids requiring jq during
     # pre-install bootstrap.
@@ -1549,6 +1663,11 @@ show_manual_install_hint() {
 
 clone_repo() {
     log_info "Installing to $INSTALL_DIR..."
+    # JANITOR: F10-35 reads --commit before the pin block below does: validate it first.
+    if ! janitor_valid_commit; then  # JANITOR:
+        log_error "--commit expects a hex SHA (7-40 chars), got: $INSTALL_COMMIT"  # JANITOR:
+        return 1  # JANITOR:
+    fi  # JANITOR:
 
     # An interrupted previous clone leaves a .git with no initial commit, where
     # the update path's `git stash` / `git checkout` abort with "You do not
@@ -1566,6 +1685,16 @@ clone_repo() {
         if [ -d "$INSTALL_DIR/.git" ]; then
             log_info "Existing installation found, updating..."
             cd "$INSTALL_DIR"
+            # JANITOR: F10-35 -- the channel is read once, before the churn cleanup and the
+            # JANITOR: stash: a release of a later line is refused with nothing moved, and the
+            # JANITOR: update below goes to exactly the commit checked here (no second download).
+            git remote set-branches origin "$BRANCH" 2>/dev/null || true  # JANITOR:
+            git fetch origin "$BRANCH"  # JANITOR:
+            if ! janitor_pick_target; then  # JANITOR:
+                if [ "$JANITOR_REFUSAL" = "$JANITOR_EXIT_UNREADABLE_LINE" ]; then log_error "$(janitor_unreadable_line_message)"; else log_error "$(janitor_later_line_message)"; fi  # JANITOR:
+                exit "$JANITOR_REFUSAL"  # JANITOR:
+            fi  # JANITOR:
+            JANITOR_START_SHA="$(git rev-parse --verify HEAD)"  # JANITOR: where the safety net returns to
 
             local autostash_ref=""
             discard_update_lockfile_churn "$INSTALL_DIR"
@@ -1595,21 +1724,21 @@ clone_repo() {
             # branches — on a non-single-branch checkout that turns each update
             # into a multi-minute download that can stall the installer.
             git remote set-branches origin "$BRANCH" 2>/dev/null || true
-            git fetch origin "$BRANCH"
-            git checkout "$BRANCH"
+            # JANITOR: no second fetch: the channel was read once above (F10-35)
+            if git rev-parse --verify --quiet "refs/heads/$BRANCH" >/dev/null; then git checkout "$BRANCH"; else git checkout -b "$BRANCH" "$JANITOR_TARGET"; fi  # JANITOR: never let git derive the branch from origin/$BRANCH (F10-35)
             # Managed installs should follow origin/$BRANCH exactly. If the
             # checkout has diverged (or has local-only commits), ff-only pull
             # cannot succeed — mirror ``hermes update`` and reset to the
             # fetched remote so bootstrap/install can recover.
-            if ! git pull --ff-only origin "$BRANCH"; then
+            if ! git merge --ff-only "$JANITOR_TARGET"; then  # JANITOR: the commit checked above (F10-35), not a fresh pull
                 log_warn "Fast-forward not possible; resetting managed install to origin/$BRANCH..."
                 # Park commits the reset drops behind a rescue ref, same namespace
                 # as ``hermes update`` (which also prunes these refs).
                 local dropped rescue_kind rescue_ref
-                dropped="$(git rev-list --count "origin/$BRANCH..HEAD" 2>/dev/null || echo 0)"
+                dropped="$(git rev-list --count "$JANITOR_TARGET..HEAD" 2>/dev/null || echo 0)"  # JANITOR:
                 if [ "${dropped:-0}" -gt 0 ]; then
                     rescue_kind="diverged"
-                    git merge-base HEAD "origin/$BRANCH" >/dev/null 2>&1 || rescue_kind="orphan"
+                    git merge-base HEAD "$JANITOR_TARGET" >/dev/null 2>&1 || rescue_kind="orphan"  # JANITOR:
                     rescue_ref="refs/hermes-update-backups/$rescue_kind-$BRANCH-$(date -u +%Y%m%d-%H%M%S)-$(git rev-parse --short=12 HEAD)"
                     if git update-ref "$rescue_ref" HEAD; then
                         log_warn "$dropped commit(s) not on origin/$BRANCH backed up to $rescue_ref"
@@ -1618,7 +1747,7 @@ clone_repo() {
                         log_warn "Could not back up local commits (HEAD was $(git rev-parse HEAD))"
                     fi
                 fi
-                git reset --hard "origin/$BRANCH"
+                git reset --hard "$JANITOR_TARGET"  # JANITOR: the commit checked above (F10-35)
             fi
 
             if [ -n "$autostash_ref" ]; then
@@ -1682,6 +1811,7 @@ EOF
             exit 1
         fi
     else
+        JANITOR_FRESH_CLONE=true  # JANITOR: F10-35, checked once the clone exists
         # Try SSH first (for private repo access), fall back to HTTPS
         # GIT_SSH_COMMAND disables interactive prompts and sets a short timeout
         # so SSH fails fast instead of hanging when no key is configured.
@@ -1753,6 +1883,20 @@ EOF
 
     cd "$INSTALL_DIR"
 
+    # JANITOR: F10-35 -- what this run leaves checked out (the pin, or a fresh clone's
+    # JANITOR: tip) must be of this installer's line. A fresh clone holds nothing of the
+    # JANITOR: user's, so it goes; an existing checkout was already checked above.
+    if [ -n "$INSTALL_COMMIT" ] && ! git cat-file -e "$INSTALL_COMMIT^{commit}" 2>/dev/null; then  # JANITOR:
+        git fetch origin "$INSTALL_COMMIT" >/dev/null 2>&1 || true  # JANITOR: the pin block below reports a miss
+    fi  # JANITOR:
+    local janitor_checked=""  # JANITOR:
+    if [ -n "$INSTALL_COMMIT" ] && git cat-file -e "$INSTALL_COMMIT^{commit}" 2>/dev/null; then  # JANITOR:
+        janitor_checked="$INSTALL_COMMIT"  # JANITOR: a pin that cannot be fetched is the pin block's own error
+    elif [ "$JANITOR_FRESH_CLONE" = true ] && [ -z "$INSTALL_COMMIT" ]; then  # JANITOR:
+        janitor_checked=HEAD  # JANITOR:
+    fi  # JANITOR:
+    [ -z "$janitor_checked" ] || janitor_refuse_unless_this_line "$janitor_checked"  # JANITOR:
+
     if [ -n "$INSTALL_COMMIT" ]; then
         # Validate the commit argument: must look like a hex SHA (full 40-char
         # or abbreviated 7-39 char). Reject anything else early so the user
@@ -1799,6 +1943,7 @@ EOF
         fi
     fi
 
+    janitor_refuse_unless_this_line HEAD  # JANITOR: safety net (F10-35): what is checked out now must be of this line
     log_success "Repository ready"
 }
 
@@ -4134,7 +4279,10 @@ run_stage_protocol() {
         if [ "$code" -eq 0 ]; then
             emit_stage_json "$stage" true false
         else
-            emit_stage_json "$stage" false false "código de salida $code"  # JANITOR: the app shows this reason
+            local reason="código de salida $code"  # JANITOR: the app shows this reason
+            [ "$code" -ne "$JANITOR_EXIT_LATER_LINE" ] || reason="$(janitor_later_line_message)"  # JANITOR: F10-35
+            [ "$code" -ne "$JANITOR_EXIT_UNREADABLE_LINE" ] || reason="$(janitor_unreadable_line_message)"  # JANITOR: F10-35
+            emit_stage_json "$stage" false false "$reason"  # JANITOR:
         fi
     fi
     return "$code"

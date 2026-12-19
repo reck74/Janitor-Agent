@@ -6,7 +6,10 @@ fake install root has a ``venv/bin/hermes`` that only records its argv, and —
 unless ``with_janitor=False`` — a ``venv/bin/janitor`` that runs the REAL
 ``janitor update`` intercept (``janitor/cli.py`` → ``janitor/update_bootstrap.py``
 → ``parse_update_args``) with ``run_janitor_update`` replaced by a recorder, so
-the exact argv the hand-off passes is parsed by the real Janitor parser.
+the exact argv the hand-off passes is parsed by the real Janitor parser. The
+``--check`` the hand-off asks first (F10-35) is recorded apart: it prints
+``JANITOR_TEST_CHECK_OUTPUT`` and exits ``JANITOR_TEST_CHECK_EXIT`` (default 0);
+``JANITOR_TEST_CHECK_VERDICT`` (or ``_CORE_``) writes the reinstall verdict file.
 Nothing is pulled or installed and nothing outside ``root`` is written.
 """
 
@@ -33,9 +36,13 @@ _RECORDING_CORE = (
     "sys.argv = ['janitor', *sys.argv[1:]]\n"
     "import janitor.update_core as core\n"
     "def _record(args):\n"
-    "    with open(os.environ['JANITOR_TEST_CORE_ARGS'], 'a', encoding='utf-8') as fh:\n"
+    "    kind = 'CHECK' if args.check else 'CORE'\n"
+    "    with open(os.environ[f'JANITOR_TEST_{kind}_ARGS'], 'a', encoding='utf-8') as fh:\n"
     "        fh.write(json.dumps(vars(args), sort_keys=True) + '\\n')\n"
-    "    return int(os.environ.get('JANITOR_TEST_CORE_EXIT', '0'))\n"
+    "    print(os.environ.get(f'JANITOR_TEST_{kind}_OUTPUT', ''))\n"
+    "    if os.environ.get(f'JANITOR_TEST_{kind}_VERDICT') and args.verdict_file:\n"
+    "        core._write_verdict(core.Path(args.verdict_file), 'b' * 40)\n"
+    "    return int(os.environ.get(f'JANITOR_TEST_{kind}_EXIT', '0'))\n"
     "core.run_janitor_update = _record\n"
     "import janitor.cli\n"
 )
@@ -55,19 +62,22 @@ def handoff_env(root: Path, **overrides: str) -> dict:
 
 def run_posix_handoff(
     root: Path, *extra_args: str, with_janitor: bool = True, env: dict | None = None,
-    script: Path = POSIX_SH,
+    script: Path = POSIX_SH, with_python: bool = False,
 ) -> dict:
     """Run the real hand-off end to end; return what each entry point received.
 
     ``script`` is the hand-off to run (a copy with a constant replaced, for a
     test that cannot use a system path). ``env`` adds variables to the environment the app would pass (e.g. ``APPIMAGE``);
     ``JANITOR_TEST_CORE_EXIT`` there makes the recorded ``janitor update`` fail
-    with that exit code.
+    with that exit code. ``with_python`` gives the venv a ``python3`` that boots
+    (this interpreter), so a failed update is not reported as a dead venv.
     """
     install_root = root / "hermes-agent"
     bin_dir = install_root / "venv" / "bin"
     bin_dir.mkdir(parents=True)
     _write_exe(bin_dir / "hermes", _FAKE_HERMES)
+    if with_python:
+        (bin_dir / "python3").symlink_to(sys.executable)
     if with_janitor:
         _write_exe(
             bin_dir / "janitor",
@@ -76,12 +86,14 @@ def run_posix_handoff(
 
     hermes_argv = root / "hermes-argv.txt"
     core_args = root / "core-args.jsonl"
+    check_args = root / "check-args.jsonl"
     run_env = handoff_env(root, **(env or {}))
     run_env.update({
         "PYTHONPATH": str(REPO_ROOT),
         "JANITOR_TEST_CORE": _RECORDING_CORE,
         "JANITOR_TEST_HERMES_ARGV": str(hermes_argv),
         "JANITOR_TEST_CORE_ARGS": str(core_args),
+        "JANITOR_TEST_CHECK_ARGS": str(check_args),
     })
     subprocess.run(
         ["/bin/bash", str(script), "--install-root", str(install_root), "--no-ui", *extra_args],
@@ -102,11 +114,13 @@ def run_posix_handoff(
         time.sleep(0.1)
     assert not any(root.glob("hermes-update-status.*")), "hand-off never finished"
 
+    def _records(path: Path) -> list:
+        lines = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+        return [json.loads(line) for line in lines]
+
     return {
         "result": json.loads(result.read_text(encoding="utf-8")),
+        "checks": _records(check_args),
         "hermes": hermes_argv.read_text(encoding="utf-8").splitlines() if hermes_argv.exists() else [],
-        "core": [
-            json.loads(line)
-            for line in (core_args.read_text(encoding="utf-8").splitlines() if core_args.exists() else [])
-        ],
+        "core": _records(core_args),
     }

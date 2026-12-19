@@ -443,6 +443,94 @@ function Test-JanitorLegacyHome {
     return (Test-Path -LiteralPath (Join-Path $HermesHome "janitor-core"))
 }
 
+# JANITOR: install lines (F10-35, the rule of janitor/update_core.py and install.sh):
+# JANITOR: this installer installs line 1 (0.21.5-janitor.N). A tree with a top-level pm/
+# JANITOR: directory, or install_line above 1 in janitor/desktop-compat.json, is of a later
+# JANITOR: line and only the new app installs it. Plain git: works with a broken venv.
+function Get-JanitorLaterLineMessage {
+    return (Get-JanitorText "Alto ah\u00ed: la versi\u00f3n publicada de Janitor exige reinstalar y este instalador no sabe instalarla encima de lo que tienes. No toqu\u00e9 nada. Descarga la app nueva de https://github.com/reck74/Janitor-Agent/releases/latest, ejecuta su instalador (se pone encima de esta) y \u00e1brela: ella prepara el motor nuevo. No borres {0}." @($HermesHome))
+}
+
+function Get-JanitorUnreadableLineMessage {
+    return (Get-JanitorText "No se pudo comprobar si la versi\u00f3n publicada se puede instalar encima de esta (su janitor/desktop-compat.json no se entiende). No toqu\u00e9 nada. Vuelve a intentarlo m\u00e1s tarde; si se repite, descarga la app nueva de https://github.com/reck74/Janitor-Agent/releases/latest.")
+}
+
+# JANITOR: 0 = this line, 1 = a later line, 2 = cannot be told. Strict like Python and
+# JANITOR: install.sh: the compat file must be a JSON object and `install_line`, if present,
+# JANITOR: a positive integer in plain digits (BOM, "2", true, 0, -1, 2.0, 1.5: unreadable),
+# JANITOR: unless a top-level pm/ already says "later line".
+function Get-JanitorInstallLine {
+    param([string]$Ref)
+    $ErrorActionPreference = "Continue"  # JANITOR: function-local; git's stderr is never a terminating error here (PS 5.1)
+    $global:LASTEXITCODE = 0
+    & git -c windows.appendAtomically=false cat-file -e "$Ref^{tree}" 2>$null
+    if ($LASTEXITCODE -ne 0) { return 2 }
+    $line = 1
+    $pm = (& git -c windows.appendAtomically=false ls-tree --full-tree $Ref -- pm 2>$null | Out-String)
+    if ($pm -match '(?m)^\d+ tree ') { $line = 2 }
+    & git -c windows.appendAtomically=false cat-file -e "${Ref}:janitor/desktop-compat.json" 2>$null
+    if ($LASTEXITCODE -eq 0) {
+        $raw = (& git -c windows.appendAtomically=false cat-file -p "${Ref}:janitor/desktop-compat.json" 2>$null | Out-String)
+        $unreadable = if ($line -gt 1) { 1 } else { 2 }
+        # JANITOR: ordinal: .NET compares strings by culture, where U+FEFF is ignorable, so a
+        # JANITOR: culture StartsWith(U+FEFF) is true for ANY text (the CI failure of F10-35). The
+        # JANITOR: BOM is looked for as the console decoded its bytes (UTF-8: U+FEFF; OEM 437: three chars).
+        $bomText = [Console]::OutputEncoding.GetString([byte[]](0xEF, 0xBB, 0xBF))
+        $ordinal = [System.StringComparison]::Ordinal
+        if ($raw.StartsWith([string][char]0xFEFF, $ordinal) -or ($bomText -and $raw.StartsWith($bomText, $ordinal))) { return $unreadable }
+        $compact = $raw -replace '\s', ''
+        if (-not ($compact.StartsWith("{", $ordinal) -and $compact.EndsWith("}", $ordinal))) { return $unreadable }
+        if ($compact.Contains('"install_line":')) {
+            if ($compact -notmatch '"install_line":([1-9][0-9]*)[,}]') { return $unreadable }
+            $explicit = $Matches[1]
+            if ($explicit.Length -gt 4) { $line = 99999 } elseif ([int]$explicit -gt $line) { $line = [int]$explicit }
+        }
+    }
+    if ($line -le 1) { return 0 }
+    return 1
+}
+
+function Test-JanitorSameInstallLine {
+    param([string]$Ref)
+    return ((Get-JanitorInstallLine $Ref) -eq 0)
+}
+
+# JANITOR: throw the right refusal unless the tree at $Ref is of this line.
+function Assert-JanitorThisLine {
+    param([string]$Ref)
+    $verdict = Get-JanitorInstallLine $Ref
+    if ($verdict -eq 2) { throw (Get-JanitorUnreadableLineMessage) }
+    if ($verdict -ne 0) { throw (Get-JanitorLaterLineMessage) }
+}
+
+# JANITOR: the same for what is checked out, in the current folder; a tree without a HEAD
+# JANITOR: (a ZIP install whose fetch failed) has nothing to check and is left as before.
+function Assert-JanitorHeadThisLine {
+    $ErrorActionPreference = "Continue"  # JANITOR: function-local; git's stderr is never a terminating error here (PS 5.1)
+    & git -c windows.appendAtomically=false rev-parse --verify --quiet HEAD 2>$null | Out-Null
+    if ($LASTEXITCODE -eq 0) { Assert-JanitorThisLine "HEAD" }
+}
+
+# JANITOR: what a repair moves to, read once after the fetch: the channel's tip if it is of
+# JANITOR: this line, else the -Commit the app pinned if that one is, else $null (refuse;
+# JANITOR: $script:JanitorRefusal says why: 1 later line, 2 unreadable).
+$script:JanitorRefusal = 1
+function Get-JanitorInstallTarget {
+    $ErrorActionPreference = "Continue"  # JANITOR: function-local; git's stderr is never a terminating error here (PS 5.1)
+    $tip = ((& git -c windows.appendAtomically=false rev-parse --verify --quiet "origin/$Branch^{commit}" 2>$null) | Out-String).Trim()
+    $script:JanitorRefusal = 2
+    if ($tip) {
+        $script:JanitorRefusal = Get-JanitorInstallLine $tip
+        if ($script:JanitorRefusal -eq 0) { return $tip }
+    }
+    if (-not $Commit) { return $null }
+    & git -c windows.appendAtomically=false cat-file -e "$Commit^{commit}" 2>$null
+    if ($LASTEXITCODE -ne 0) { & git -c windows.appendAtomically=false fetch origin $Commit 2>$null | Out-Null }
+    $pinned = ((& git -c windows.appendAtomically=false rev-parse --verify --quiet "$Commit^{commit}" 2>$null) | Out-String).Trim()
+    if ($pinned -and (Test-JanitorSameInstallLine $pinned)) { return $pinned }
+    return $null
+}
+
 # JANITOR: seed the Janitor home (minimal config.yaml, SOUL.md, skin) and mark it
 # JANITOR: .no-bundled-skills: upstream's bundled skills are never copied in. The
 # JANITOR: seed never touches .env nor a file the user edited.
@@ -2377,6 +2465,13 @@ function Install-Repository {
                 # users hit on update. Pin autocrlf=false so the dirt is never
                 # created in the first place.
                 git -c windows.appendAtomically=false config core.autocrlf false 2>$null
+                # JANITOR: F10-35: the channel is read once, before the churn cleanup and the stash:
+                # JANITOR: a release of a later line is refused with nothing moved, and the update
+                # JANITOR: below goes to exactly the commit checked here (no second download).
+                git -c windows.appendAtomically=false fetch origin $Branch  # JANITOR:
+                if ($LASTEXITCODE -ne 0) { throw "git fetch failed (exit $LASTEXITCODE)" }  # JANITOR:
+                $janitorTarget = Get-JanitorInstallTarget  # JANITOR:
+                if (-not $janitorTarget) { if ($script:JanitorRefusal -eq 2) { throw (Get-JanitorUnreadableLineMessage) } else { throw (Get-JanitorLaterLineMessage) } }  # JANITOR:
                 Discard-LockfileChurn $InstallDir
                 # Preserve any real local changes before the checkout instead of
                 # discarding them with `reset --hard HEAD`. The old hard reset
@@ -2438,6 +2533,7 @@ function Install-Repository {
                         Write-Warn "Ignoring -Commit $Commit`: the checkout is already newer."
                         Write-Warn "Pinning to it would roll this install back. Pass -ForceCommit to override."
                     } else {
+                        Assert-JanitorThisLine $Commit  # JANITOR: F10-35
                         git -c windows.appendAtomically=false checkout --detach $Commit
                         if ($LASTEXITCODE -ne 0) { throw "git checkout $Commit failed (exit $LASTEXITCODE)" }
                     }
@@ -2446,22 +2542,22 @@ function Install-Repository {
                     git -c windows.appendAtomically=false checkout --detach "refs/tags/$Tag"
                     if ($LASTEXITCODE -ne 0) { throw "git checkout tag $Tag failed (exit $LASTEXITCODE)" }
                 } else {
-                    git -c windows.appendAtomically=false checkout $Branch
+                    & git -c windows.appendAtomically=false rev-parse --verify --quiet "refs/heads/$Branch" 2>$null | Out-Null; if ($LASTEXITCODE -eq 0) { git -c windows.appendAtomically=false checkout $Branch } else { git -c windows.appendAtomically=false checkout -b $Branch $janitorTarget }  # JANITOR: never let git derive the branch from origin/$Branch (F10-35)
                     if ($LASTEXITCODE -ne 0) { throw "git checkout $Branch failed (exit $LASTEXITCODE)" }
                     # Managed installs should follow origin/$Branch exactly. If
                     # the checkout has diverged (or has local-only commits),
                     # ff-only pull cannot succeed -- mirror ``hermes update`` and
                     # reset to the fetched remote so bootstrap/install can recover.
-                    git -c windows.appendAtomically=false pull --ff-only origin $Branch
+                    git -c windows.appendAtomically=false merge --ff-only $janitorTarget  # JANITOR: the commit checked above (F10-35), not a fresh pull
                     if ($LASTEXITCODE -ne 0) {
                         Write-Warn "Fast-forward not possible; resetting managed install to origin/$Branch..."
                         # Park commits the reset drops behind a rescue ref, same namespace
                         # as ``hermes update`` (which also prunes these refs).
                         $dropped = 0
-                        $droppedText = ((& git -c windows.appendAtomically=false rev-list --count "origin/$Branch..HEAD" 2>$null) | Out-String).Trim()
+                        $droppedText = ((& git -c windows.appendAtomically=false rev-list --count "$janitorTarget..HEAD" 2>$null) | Out-String).Trim()  # JANITOR:
                         [void][int]::TryParse($droppedText, [ref]$dropped)
                         if ($dropped -gt 0) {
-                            git -c windows.appendAtomically=false merge-base HEAD "origin/$Branch" 2>$null | Out-Null
+                            git -c windows.appendAtomically=false merge-base HEAD $janitorTarget 2>$null | Out-Null  # JANITOR:
                             $rescueKind = if ($LASTEXITCODE -eq 0) { "diverged" } else { "orphan" }
                             $preResetSha = ((& git -c windows.appendAtomically=false rev-parse HEAD 2>$null) | Out-String).Trim()
                             $rescueStamp = [DateTime]::UtcNow.ToString("yyyyMMdd-HHmmss")
@@ -2474,7 +2570,7 @@ function Install-Repository {
                                 Write-Warn "Could not back up local commits (HEAD was $preResetSha)"
                             }
                         }
-                        git -c windows.appendAtomically=false reset --hard "origin/$Branch"
+                        git -c windows.appendAtomically=false reset --hard $janitorTarget  # JANITOR: the commit checked above (F10-35)
                         if ($LASTEXITCODE -ne 0) { throw "git reset --hard origin/$Branch failed (exit $LASTEXITCODE)" }
                     }
                 }
@@ -2729,6 +2825,7 @@ function Install-Repository {
             if ($Commit) {
                 Write-Info "Pinning to commit $Commit..."
                 git -c windows.appendAtomically=false fetch origin $Commit
+                & git -c windows.appendAtomically=false cat-file -e "$Commit^{commit}" 2>$null; if ($LASTEXITCODE -eq 0) { Assert-JanitorThisLine $Commit }  # JANITOR: F10-35; a pin that could not be fetched fails below with its own error
                 git -c windows.appendAtomically=false checkout --detach $Commit
                 if ($LASTEXITCODE -ne 0) {
                     throw "git checkout $Commit failed (exit $LASTEXITCODE)"
@@ -2740,12 +2837,15 @@ function Install-Repository {
                 if ($LASTEXITCODE -ne 0) {
                     throw "git checkout tag $Tag failed (exit $LASTEXITCODE)"
                 }
+            } else {  # JANITOR: F10-35, a fresh clone of a later line is refused (the next run refuses it too)
+                Assert-JanitorHeadThisLine  # JANITOR:
             }
         } finally {
             $ErrorActionPreference = $prevEAP
         }
     }
 
+    Assert-JanitorHeadThisLine  # JANITOR: safety net (F10-35): what is checked out now must be of this line
     Write-Success "Repository ready"
 }
 

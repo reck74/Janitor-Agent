@@ -212,6 +212,14 @@ touchpoints:
       processes running from THAT venv and only gateway tasks whose action
       points into this home (no system-wide `taskkill /IM hermes.exe`); the
       repository/path stage titles are Spanish; -IncludeDesktop is refused.
+      Install lines (F10-35): a repair reads the channel once, before the
+      stash, and moves only to a commit of this installer's line (the tip, or
+      else the -Commit the app pinned), with `merge --ff-only`/`reset --hard`
+      to that sha instead of a second pull; a -Commit or a fresh clone of a
+      later line (top-level `pm/`, or `install_line` above 1) is refused with
+      the reinstall message (an unreadable compat file with its own); a
+      missing local branch is created on that commit; HEAD's line is checked
+      once more before "Repository ready".
     verify: test:install-ps1
     merge: reapply
 
@@ -236,8 +244,19 @@ touchpoints:
       `--branch` it installs the latest tagged version, never `main` (F1-28). One fork block after `print_success` redefines the
       banner, the final summary and the log helpers so what the app shows reads in
       Spanish with `janitor` commands (a message the table does not list prints
-      upstream's English); a failed stage's JSON reason is Spanish. Every changed
-      hunk carries a `# JANITOR:` comment.
+      upstream's English); a failed stage's JSON reason is Spanish. Install
+      lines (F10-35): a repair of an existing checkout fetches the channel
+      once, before the churn cleanup and the stash, and moves only to a commit
+      of this installer's line (the tip, or else the `--commit` the app pinned)
+      with `merge --ff-only`/`reset --hard` to that sha instead of a second
+      pull; a pinned commit or a fresh clone of a later line (top-level `pm/`,
+      or `install_line` above 1) is refused (exit 42, the reinstall message as
+      the stage's reason; 43 and its own message when the compat file cannot
+      be read, as strictly as the engine) and a fresh clone is removed. A
+      missing local branch is created on that commit, never derived from
+      origin/<branch>; the upstream second fetch is gone; `--commit` is
+      validated before git sees it; a last check of HEAD's line runs before
+      "Repository ready". Every changed hunk carries a `# JANITOR:` comment.
     verify: test:install-sh
     merge: reapply
 
@@ -268,7 +287,15 @@ touchpoints:
       and the notification title — is Spanish, plus a message of its own for
       exit 2 (another update holds the lock); macOS-only bundle-swap copy and
       log lines stay upstream's. repro.sh's launch matrix matches the Spanish
-      messages. Each line carries `# JANITOR:`.
+      messages. Before the new app or the engine is touched, a Janitor
+      checkout runs `janitor update --check` (with the delivery's commit and
+      `--verdict-file $HERMES_HOME/desktop-update/reinstalar.json`): exit 2
+      plus that file means the published release needs a reinstall (F10-35),
+      and the hand-off ends with the engine's own message and nothing changed
+      (any other failed check also stops it when a new app is pending); the
+      update itself gets the same flag, and exit 2 with the file replaces the
+      lock text. The file stays for the app, which then neither announces nor
+      starts that target on its own. Each line carries `# JANITOR:`.
     verify: test:desktop-update-posix
     merge: reapply
 
@@ -286,7 +313,12 @@ touchpoints:
       gateway start --all`. Upstream's lines stay in place, overridden right
       after (`if ($janitorCheckout)`). Result messages, stage names and the
       WinForms card are Spanish, with a message of its own for exit 2
-      (another update holds the lock). New text is ASCII (Get-JanitorText).
+      (another update holds the lock) and another for exit 2 with the
+      `--verdict-file` (`<home>\desktop-update\reinstalar.json`) the update
+      writes when the published release needs a reinstall (F10-35); in that
+      case the gateways the app stopped before the hand-off are started again
+      (`janitor gateway start --all`, not with -NoGateway). New text is
+      ASCII (Get-JanitorText).
       Each changed line carries `# JANITOR:`. A Janitor checkout is recognised
       by janitor\cli.py (not by its launcher), so upstream's updater never runs
       on one; without -Branch no --branch is passed (the engine follows its

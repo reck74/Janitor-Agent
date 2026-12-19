@@ -55,6 +55,37 @@ janitor_args_valid() { # the app builds these; anything else is refused before a
   return 0
 }
 
+janitor_is_checkout() { # the engine updates through `janitor update` (posix.sh picks the same launcher)
+  [ -x "$INSTALL_ROOT/venv/bin/janitor" ]
+}
+
+# Where `janitor update --verdict-file` records a release that needs a reinstall
+# (F10-35): the hand-off's only signal for that refusal, and what the app reads to
+# stop offering the same target on its own (brand/app-update.mjs, REINSTALL_NAME).
+JANITOR_VERDICT_FILE=""  # posix.sh sets it once HERMES_HOME is known
+
+janitor_reinstall_verdict() { # → 0 iff the last run recorded a reinstall verdict
+  [ -s "$JANITOR_VERDICT_FILE" ] && grep -q '"reinstall_required": true' "$JANITOR_VERDICT_FILE" 2>/dev/null
+}
+
+# The engine's own words when the published release needs a reinstall (F10-35,
+# janitor/update_core.py _REINSTALL_MESSAGE): from the line that says so to the end.
+janitor_reinstall_message() { # output
+  local msg
+  msg="$(printf '%s\n' "$1" | sed -n '/exige reinstalar/,$p')"
+  [ -n "$msg" ] || msg="La versión publicada de Janitor exige reinstalar: no se instala encima de esta y no se cambió nada. Ejecuta janitor update en un terminal para ver qué hacer en este equipo."
+  printf '%s' "$msg"
+}
+
+# `janitor update --check` failed before a new app was installed: its own Spanish
+# lines (without the progress line) and the fact that nothing changed.
+janitor_check_failure_message() { # output
+  local msg
+  msg="$(printf '%s\n' "$1" | grep -v '^→' | sed '/^[[:space:]]*$/d')"
+  printf 'No se instaló nada: no se pudo comprobar la versión publicada.%s' "${msg:+
+$msg}"
+}
+
 janitor_note_step() { # step -- where this delivery got to, for people (nothing reads it back)
   local dir="$HERMES_HOME/desktop-update"
   mkdir -p "$dir" 2>/dev/null || return 0
